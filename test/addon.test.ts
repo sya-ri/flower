@@ -1,0 +1,59 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { analyze } from "../src/analyze.ts";
+import { runProcess } from "../src/addon.ts";
+import { linkRequests } from "../src/link.ts";
+import { httpResolver } from "../src/resolvers/http.ts";
+import { fixture } from "./helpers.ts";
+
+test("a non-web executable add-on returns native entrypoints through JSON", async t => {
+  const root = await mkdtemp(join(tmpdir(), "flower-addon-"));
+  t.after(async () => { assert.ok(root.startsWith(resolve(tmpdir()))); await rm(root, { recursive: true, force: true }); });
+  await mkdir(join(root, "app"));
+  await writeFile(join(root, "app", "build.gradle.kts"), "// project marker");
+  await writeFile(join(root, "app", "Main.kt"), "fun onStart() {}\n");
+  const script = `let data='';for await(const chunk of process.stdin)data+=chunk;const input=JSON.parse(data),file=input.files[0];console.log(JSON.stringify({protocolVersion:1,analysis:{nodes:[{id:'start',kind:'entrypoint',label:'onStart',runtime:'android',layer:'client',language:'kotlin',file:file.path,line:1,projectId:file.projectId,serviceId:file.serviceId}],edges:[],requests:[],unresolved:[],diagnostics:[],analyzedFiles:[file.path]}}));`;
+  const config = { addons: [{ id: "native-test", command: [process.execPath, "-e", script], extensions: [".kt"] }] };
+  await assert.rejects(analyze(root, { config }), /--allow-addons/);
+  const snapshot = await analyze(root, { config, allowAddons: true });
+  assert.equal(snapshot.nodes[0].runtime, "android");
+  assert.equal(snapshot.coverage.analyzed, 1);
+  assert.equal(snapshot.projects.find(project => project.id === snapshot.nodes[0].projectId)!.root, "app");
+  assert.equal(snapshot.sources, undefined);
+  const detailed = await analyze(root, { config, allowAddons: true, details: true });
+  assert.equal(detailed.sources!["app/Main.kt"], "fun onStart() {}\n");
+});
+
+test("analyzer processes fail on malformed output, nonzero exits and timeouts", async () => {
+  await assert.rejects(runProcess([process.execPath, "-e", "console.log('bad')"], {}, process.cwd()), /single JSON/);
+  await assert.rejects(runProcess([process.execPath, "-e", "process.exit(3)"], {}, process.cwd()), /exited with 3/);
+  await assert.rejects(runProcess([process.execPath, "-e", "setTimeout(()=>{},10000)"], {}, process.cwd(), 30), /timed out/);
+});
+
+test("HTTP links by configured origin and never guesses among identical endpoints", () => {
+  const snapshot = fixture();
+  snapshot.services.push({ ...snapshot.services[0], id: "api-service", name: "api", addresses: { http: ["https://api.example/v1"] } });
+  snapshot.nodes.push({ ...snapshot.nodes[0], id: "api", kind: "api", serviceId: "api-service", endpoint: { protocol: "http", method: "GET", path: "/users/:id" } });
+  linkRequests(snapshot, [{ from: "event", protocol: "http", method: "GET", address: "https://api.example/v1/users/{param}?token=secret", serviceId: "s", evidence: "fetch", file: "src/Main.java", line: 2 }], [httpResolver]);
+  assert.ok(snapshot.edges.some(edge => edge.from === "event" && edge.to === "api"));
+  snapshot.nodes.push({ ...snapshot.nodes.at(-1)!, id: "second-api", serviceId: "s" });
+  linkRequests(snapshot, [{ from: "event", protocol: "http", method: "GET", address: "/users/{param}", serviceId: "s", evidence: "fetch", file: "src/Main.java", line: 3 }], [httpResolver]);
+  assert.match(snapshot.unresolved.at(-1)!.reason, /ambiguous/);
+  assert.ok(!snapshot.edges.some(edge => edge.line === 3 && edge.to === "second-api"));
+  assert.ok(!JSON.stringify(snapshot).includes("token=secret"));
+});
+
+test("unknown protocols remain visible and custom resolvers can link them", () => {
+  const request = { from: "event", protocol: "ipc", method: "send", address: "inventory/get", serviceId: "s", evidence: "native-addon", file: "src/Main.java", line: 2 };
+  const unknown = fixture();
+  linkRequests(unknown, [request]);
+  assert.equal(unknown.nodes.at(-1)!.kind, "external");
+  assert.match(unknown.unresolved.at(-1)!.reason, /unsupported-protocol:ipc/);
+  const linked = fixture();
+  linkRequests(linked, [request], [{ protocol: "ipc", resolve: () => ({ targets: ["handler"] }) }]);
+  assert.equal(linked.edges.at(-1)!.kind, "ipc");
+  assert.equal(linked.edges.at(-1)!.to, "handler");
+});

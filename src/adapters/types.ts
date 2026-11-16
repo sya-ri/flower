@@ -1,16 +1,16 @@
-import type { Diagnostic, Endpoint, GraphEdge, GraphNode, Project, Service, SourceLocation, UnresolvedReference } from "../model.ts";
+import type { Diagnostic, GraphEdge, GraphNode, Project, Service, SourceLocation, UnresolvedReference } from "../model.ts";
 
 /** Source contents are supplied by discovery; adapters never execute the project. */
 export interface SourceFile { path: string; absolute: string; text: string; projectId: string; serviceId: string }
 
-/** HTTP requests are linked only after all language adapters have completed. */
-export interface HttpRequest extends SourceLocation { from: string; method: string; url: string; serviceId: string; targetServiceId?: string; evidence: string }
+/** Protocol resolvers run after every language adapter, including cross-language calls. */
+export interface BoundaryRequest extends SourceLocation { from: string; protocol: string; method: string; address: string; serviceId: string; targetServiceId?: string; evidence: string }
 
 /** The fragment boundary contains portable evidence, never parser-owned AST nodes. */
 export interface AnalysisFragment {
   nodes: GraphNode[];
   edges: GraphEdge[];
-  requests: HttpRequest[];
+  requests: BoundaryRequest[];
   diagnostics: Diagnostic[];
   unresolved: UnresolvedReference[];
   analyzedFiles: string[];

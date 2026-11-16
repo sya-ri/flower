@@ -1,0 +1,43 @@
+import { extname } from "node:path";
+import { discover, type FlowerConfig } from "./workspace.ts";
+import { executableAddon } from "./addon.ts";
+import { linkRequests, type RequestResolver } from "./link.ts";
+import { parseSnapshot, type Snapshot } from "./model.ts";
+import type { BoundaryRequest, LanguageAdapter } from "./adapters/types.ts";
+
+/** Applications may supply in-process adapters or trust explicit executable add-ons. */
+export interface AnalyzeOptions { config?: FlowerConfig; adapters?: LanguageAdapter[]; resolvers?: RequestResolver[]; allowAddons?: boolean; details?: boolean }
+
+/** Coordinate discovery, language adapters and protocol resolvers without web assumptions. */
+export async function analyze(root: string, options: AnalyzeOptions = {}): Promise<Snapshot> {
+  const workspace = await discover(root, options.config);
+  if (workspace.config.addons?.length && !options.allowAddons) throw new Error("Executable add-ons require --allow-addons (review flower.config.json first)");
+  const adapters = [...options.adapters ?? [], ...(workspace.config.addons ?? []).map(executableAddon)];
+  const snapshot: Snapshot = { schemaVersion: 1, project: workspace.name, projects: workspace.projects, services: workspace.services, nodes: [], edges: [], diagnostics: [...workspace.diagnostics], unresolved: [], coverage: { files: workspace.files.length, analyzed: 0, languages: {} } };
+  const requests: BoundaryRequest[] = [];
+  const analyzed = new Set<string>();
+  for (const adapter of adapters) {
+    const files = workspace.files.filter(file => adapter.extensions.includes(extname(file.path).toLowerCase()));
+    if (!files.length) continue;
+    const fragment = await adapter.analyze({ ...workspace, files });
+    snapshot.nodes.push(...fragment.nodes);
+    snapshot.edges.push(...fragment.edges);
+    snapshot.diagnostics.push(...fragment.diagnostics);
+    snapshot.unresolved.push(...fragment.unresolved);
+    requests.push(...fragment.requests);
+    for (const file of fragment.analyzedFiles) analyzed.add(file);
+  }
+  for (const file of workspace.files) {
+    if (!analyzed.has(file.path)) snapshot.diagnostics.push({ code: "NO_ANALYZER", message: `No analyzer claimed ${extname(file.path)}`, file: file.path });
+    else {
+      const language = extname(file.path).toLowerCase();
+      snapshot.coverage.languages[language] = (snapshot.coverage.languages[language] ?? 0) + 1;
+    }
+  }
+  snapshot.coverage.analyzed = analyzed.size;
+  linkRequests(snapshot, requests, options.resolvers);
+  snapshot.nodes.sort((a, b) => a.id.localeCompare(b.id));
+  snapshot.edges = [...new Map(snapshot.edges.map(edge => [edge.id, edge])).values()].sort((a, b) => a.id.localeCompare(b.id));
+  if (options.details) snapshot.sources = Object.fromEntries(workspace.files.filter(file => analyzed.has(file.path)).map(file => [file.path, file.text]));
+  return parseSnapshot(snapshot);
+}

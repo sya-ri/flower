@@ -14,7 +14,7 @@ export interface FlowerConfig {
   exclude?: string[];
   includeTests?: boolean;
   projects?: { root: string; name?: string; runtime?: string; layer?: Layer }[];
-  services?: { root: string; name: string; baseUrls?: string[]; bindings?: string[] }[];
+  services?: { root: string; name: string; addresses?: Record<string, string[]>; bindings?: string[] }[];
   addons?: AddonConfig[];
 }
 
@@ -41,14 +41,10 @@ export function parseConfig(input: unknown): FlowerConfig {
   if (!object(input)) throw new Error("flower.config.json must be an object");
   if (input.name !== undefined && typeof input.name !== "string" || input.exclude !== undefined && !strings(input.exclude) || input.includeTests !== undefined && typeof input.includeTests !== "boolean") throw new Error("Invalid FLOWer config");
   if (input.projects !== undefined && (!Array.isArray(input.projects) || !input.projects.every(item => object(item) && typeof item.root === "string" && (item.name === undefined || typeof item.name === "string") && (item.runtime === undefined || typeof item.runtime === "string") && (item.layer === undefined || ["client", "service", "data", "external", "local", "unknown"].includes(item.layer as string))))) throw new Error("Invalid project configuration");
-  if (input.services !== undefined && (!Array.isArray(input.services) || !input.services.every(item => object(item) && typeof item.root === "string" && typeof item.name === "string" && item.name.length > 0 && (item.baseUrls === undefined || strings(item.baseUrls)) && (item.bindings === undefined || strings(item.bindings))))) throw new Error("Invalid service configuration");
+  if (input.services !== undefined && (!Array.isArray(input.services) || !input.services.every(item => object(item) && typeof item.root === "string" && typeof item.name === "string" && item.name.length > 0 && (item.addresses === undefined || object(item.addresses) && Object.values(item.addresses).every(strings)) && (item.bindings === undefined || strings(item.bindings))))) throw new Error("Invalid service configuration");
   if (input.addons !== undefined && (!Array.isArray(input.addons) || !input.addons.every(item => object(item) && typeof item.id === "string" && strings(item.command) && item.command.length > 0 && strings(item.extensions) && item.extensions.every(extension => /^\.[\w]+$/.test(extension))))) throw new Error("Invalid add-on configuration");
   const config = input as FlowerConfig;
   for (const item of [...config.projects ?? [], ...config.services ?? []]) item.root = configRoot(item.root);
-  for (const service of config.services ?? []) for (const base of service.baseUrls ?? []) {
-    const url = new URL(base);
-    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error(`Service base URL must be HTTP(S), without credentials, query or fragment: ${service.name}`);
-  }
   for (const [label, values] of [["project roots", config.projects?.map(item => item.root)], ["service roots", config.services?.map(item => item.root)], ["service names", config.services?.map(item => item.name)], ["add-on IDs", config.addons?.map(item => item.id)]] as const) {
     if (values && new Set(values).size !== values.length) throw new Error(`Duplicate ${label}`);
   }
@@ -110,9 +106,10 @@ export async function discover(rootPath: string, configInput?: FlowerConfig): Pr
     }
     projects.push({ id: `project:${projectRoot}`, name, root: projectRoot, runtime, layer });
   }
-  const owner = (path: string) => projects.filter(item => within(path, item.root)).sort((a, b) => b.root.length - a.root.length)[0]!;
-  const services: Service[] = (config.services ?? []).map(item => ({ id: `service:${item.name}`, name: item.name, root: item.root, projectId: owner(item.root).id, baseUrls: item.baseUrls ?? [], bindings: item.bindings ?? [] }));
-  for (const project of projects) if (!services.some(service => service.root === project.root)) services.push({ id: `service:default:${project.root}`, name: project.name, root: project.root, projectId: project.id, baseUrls: [], bindings: [] });
+  const scopeSize = (path: string) => path === "." ? 0 : path.length;
+  const owner = (path: string) => projects.filter(item => within(path, item.root)).sort((a, b) => scopeSize(b.root) - scopeSize(a.root))[0]!;
+  const services: Service[] = (config.services ?? []).map(item => ({ id: `service:${item.name}`, name: item.name, root: item.root, projectId: owner(item.root).id, addresses: item.addresses ?? {}, bindings: item.bindings ?? [] }));
+  for (const project of projects) if (!services.some(service => service.root === project.root)) services.push({ id: `service:default:${project.root}`, name: project.name, root: project.root, projectId: project.id, addresses: {}, bindings: [] });
   const files: SourceFile[] = [];
   const sourceExtensions = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".java", ".kt", ".swift", ".m", ".mm", ".cs", ".go", ".rs", ".c", ".cpp", ".h", ".rb", ".php", ".vue", ".svelte", ...config.addons?.flatMap(addon => addon.extensions) ?? []]);
   for (const path of paths) {
@@ -124,7 +121,7 @@ export async function discover(rootPath: string, configInput?: FlowerConfig): Pr
       if (local.startsWith("../") || isAbsolute(local)) { diagnostics.push({ code: "OUTSIDE_ROOT", message: "Skipped source outside the analyzed root", file: path }); continue; }
       if ((await stat(absolute)).size > 1024 * 1024) { diagnostics.push({ code: "FILE_TOO_LARGE", message: "Skipped source larger than 1 MiB", file: path }); continue; }
       const project = owner(path);
-      const service = services.filter(item => within(path, item.root)).sort((a, b) => b.root.length - a.root.length)[0]!;
+      const service = services.filter(item => within(path, item.root)).sort((a, b) => scopeSize(b.root) - scopeSize(a.root))[0]!;
       files.push({ path, absolute, text: await readFile(absolute, "utf8"), projectId: project.id, serviceId: service.id });
     } catch (error) { diagnostics.push({ code: "SOURCE_READ", message: (error as NodeJS.ErrnoException).code ?? "Source read failed", file: path }); }
   }

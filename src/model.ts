@@ -18,8 +18,8 @@ export interface Snapshot {
 /** Source ownership and deployment ownership are intentionally separate. */
 export interface Project { id: string; name: string; root: string; runtime?: string; layer?: Layer }
 
-/** Origins and worker bindings disambiguate cross-service HTTP requests. */
-export interface Service { id: string; name: string; projectId: string; root: string; baseUrls: string[]; bindings: string[] }
+/** Protocol-specific addresses and dependency bindings identify deployed units. */
+export interface Service { id: string; name: string; projectId: string; root: string; addresses: Record<string, string[]>; bindings: string[] }
 
 /** Execution contexts are evidence about placement, not recommendations. */
 export type Runtime = string;
@@ -95,7 +95,7 @@ export function parseSnapshot(value: unknown): Snapshot {
   if (!projects.every(item => record(item) && [item.id, item.name, item.root].every(text))) throw new Error("Invalid projects");
   const projectIds = new Set(projects.map(item => (item as Project).id));
   const services = value.services as unknown[];
-  if (!services.every(item => record(item) && [item.id, item.name, item.root, item.projectId].every(text) && projectIds.has(item.projectId as string) && Array.isArray(item.baseUrls) && item.baseUrls.every(text) && Array.isArray(item.bindings) && item.bindings.every(text))) throw new Error("Invalid services");
+  if (!services.every(item => record(item) && [item.id, item.name, item.root, item.projectId].every(text) && projectIds.has(item.projectId as string) && record(item.addresses) && Object.values(item.addresses).every(addresses => Array.isArray(addresses) && addresses.every(text)) && Array.isArray(item.bindings) && item.bindings.every(text))) throw new Error("Invalid services");
   const serviceIds = new Set(services.map(item => (item as Service).id));
   const nodes = value.nodes as unknown[];
   if (!nodes.every(item => record(item) && span(item) && [item.id, item.label, item.language, item.runtime].every(text) && projectIds.has(item.projectId as string) && serviceIds.has(item.serviceId as string) && ["screen", "entrypoint", "api", "function", "store", "external"].includes(item.kind as string) && ["client", "service", "data", "external", "local", "unknown"].includes(item.layer as string) && (item.endpoint === undefined || record(item.endpoint) && text(item.endpoint.protocol) && text(item.endpoint.method) && text(item.endpoint.path)) && (item.metrics === undefined || record(item.metrics) && [item.metrics.lines, item.metrics.branches, item.metrics.dataTransforms].every(natural)) && (item.properties === undefined || record(item.properties) && Object.values(item.properties).every(property => ["string", "number", "boolean"].includes(typeof property))))) throw new Error("Invalid nodes");

@@ -1,0 +1,44 @@
+import { edgeId, type GraphNode, type Snapshot } from "./model.ts";
+import type { BoundaryRequest } from "./adapters/types.ts";
+
+/** Resolvers translate a protocol address into evidence-backed graph targets. */
+export interface RequestResolver {
+  protocol: string;
+  resolve(request: BoundaryRequest, snapshot: Snapshot): { targets: string[]; reason?: string };
+}
+
+/** Strip secrets from resource labels even when source code contains literal credentials. */
+function publicAddress(address: string): string {
+  if (/^https?:\/\//.test(address)) {
+    try { const url = new URL(address); return `${url.origin}${url.pathname}`; } catch { /* A dynamic address is still useful as an unresolved reference. */ }
+  }
+  return address.split(/[?#]/)[0].slice(0, 300);
+}
+
+/** Unknown protocols and ambiguous endpoints remain inspectable boundary nodes. */
+export function linkRequests(snapshot: Snapshot, requests: BoundaryRequest[], resolvers: RequestResolver[] = []): void {
+  const byId = new Map(snapshot.nodes.map(node => [node.id, node]));
+  for (const request of requests) {
+    const resolver = resolvers.find(item => item.protocol === request.protocol);
+    const resolution = resolver?.resolve(request, snapshot) ?? { targets: [], reason: `unsupported-protocol:${request.protocol}` };
+    let targets = resolution.targets;
+    if (!targets.length) {
+      const source = byId.get(request.from);
+      if (!source) throw new Error(`Request source is missing: ${request.from}`);
+      const address = publicAddress(request.address);
+      const id = `external:${request.protocol}:${request.method}:${address}:${request.serviceId}`;
+      if (!byId.has(id)) {
+        const node: GraphNode = { id, projectId: source.projectId, serviceId: source.serviceId, kind: "external", label: `${request.method} ${address}`.trim(), file: request.file, line: request.line, runtime: request.protocol, layer: "external", language: source.language, properties: { protocol: request.protocol, address, resolution: resolution.reason ?? "unresolved", sourceRole: "reference" } };
+        snapshot.nodes.push(node);
+        byId.set(id, node);
+      }
+      targets = [id];
+      if (resolution.reason !== "external-origin") snapshot.unresolved.push({ from: request.from, file: request.file, line: request.line, expression: `${request.protocol}:${request.method} ${address}`, reason: resolution.reason ?? "unresolved-request" });
+    }
+    for (const target of targets) {
+      if (!byId.has(target)) throw new Error(`Resolver returned an unknown node: ${target}`);
+      const edge = { from: request.from, to: target, kind: request.protocol, confidence: "inferred" as const, evidence: request.evidence, file: request.file, line: request.line };
+      snapshot.edges.push({ id: edgeId(edge), ...edge });
+    }
+  }
+}
