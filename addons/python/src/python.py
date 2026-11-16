@@ -237,7 +237,7 @@ def analyze(context):
                     if callback:
                         edge(self.owner, callback, path, argument, evidence='python-callback-reference', confidence='inferred')
                 if not handled:
-                    result['unresolved'].append({'from': self.owner['id'], 'expression': ast.unparse(node.func)[:180], 'reason': 'external-library-or-dynamic-call', **span(path, node)})
+                    result['unresolved'].append({'from': self.owner['id'], 'fallback': True, 'expression': ast.unparse(node.func)[:180], 'reason': 'external-library-or-dynamic-call', **span(path, node)})
             self.generic_visit(node)
     for path, tree in trees.items():
         Calls(path).visit(tree)

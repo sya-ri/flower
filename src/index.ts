@@ -1,4 +1,4 @@
-export { parseSnapshot, nodeId, edgeId } from "./model.ts";
+export { parseSnapshot, nodeId, edgeId, nodeKinds } from "./model.ts";
 export type * from "./model.ts";
 export { trace, project, neighbors, inspect } from "./graph.ts";
 export { discover, parseConfig } from "./workspace.ts";

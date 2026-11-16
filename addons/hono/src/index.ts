@@ -1,5 +1,5 @@
 import ts from "typescript";
-import { nodeId } from "flower-code-analysis";
+import { nodeId, type GraphNode } from "flower-code-analysis";
 import {
   walk,
   type TypeScriptContext,
@@ -11,6 +11,35 @@ import { joinPath, factoryReturns, connectHandlers } from "@flower-code-analysis
  * Extract Hono routes, middleware, and typed RPC calls without contributing language syntax to the core.
  */
 export function honoRules(c: TypeScriptContext): TypeScriptRule {
+  const instances = new Map<
+    ts.Node,
+    {
+      /**
+       * Factory-call identity separates independently constructed apps.
+       */
+      key: string;
+
+      /**
+       * Mounting the returned app contributes its own prefix through ancestry.
+       */
+      prefix: string;
+    }
+  >();
+  const inherited = new Map<string, string>();
+  const scopedRoutes = new Map<
+    string,
+    {
+      /**
+       * Addressable route contributed during preparation.
+       */
+      node: GraphNode;
+
+      /**
+       * Mount ancestors distinguish separately constructed clients sharing an HTTP path.
+       */
+      roots: Set<string>;
+    }
+  >();
   const routers = new Map<
     string,
     {
@@ -90,6 +119,11 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
      * Handler expressions retained for symbol linking and unresolved-call evidence.
      */
     handlers: readonly ts.Expression[];
+
+    /**
+     * Error callbacks receive their context after the error argument.
+     */
+    contextIndex: number;
   }[] = [];
 
   /**
@@ -141,11 +175,20 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
       }
     }
     if (ts.isCallExpression(node)) {
+      const existing = instances.get(node);
+      if (existing) return existing;
       const returned = factoryReturns(c.declaration(node.expression)).map((expression) =>
         router(expression, visited),
       );
-      if (returned.length && returned.every((item) => item && item.key === returned[0]?.key))
-        return returned[0];
+      if (returned.length && returned.every((item) => item && item.key === returned[0]?.key)) {
+        const base = returned[0]!;
+        const result = { key: identity(node), prefix: "" };
+        instances.set(node, result);
+        routers.set(result.key, result);
+        inherited.set(result.key, base.key);
+        mounts.push({ parent: result.key, child: base.key, path: "" });
+        return result;
+      }
     }
     const decl = c.declaration(node);
     if (decl && ts.isVariableDeclaration(decl) && decl.initializer)
@@ -187,6 +230,129 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
   };
 
   /**
+   * Follow source-declared Hono types without guessing a destination from a client variable name.
+   */
+  const typeRouters = (node: ts.Node, seen = new Set<ts.Node>()): string[] | undefined => {
+    if (seen.has(node)) return;
+    const visited = new Set([...seen, node]);
+    if (ts.isParenthesizedTypeNode(node)) return typeRouters(node.type, visited);
+    if (ts.isTypeQueryNode(node)) {
+      const value = router(node.exprName);
+      if (value) return [value.key];
+      const returned = factoryReturns(c.declaration(node.exprName)).map((expression) =>
+        router(expression),
+      );
+      if (returned.length && returned.every(Boolean))
+        return [...new Set(returned.map((item) => item!.key))];
+    }
+    if (ts.isTypeReferenceNode(node)) {
+      const imported = c.imported(node.typeName);
+      if (
+        (node.typeName.getText() === "ReturnType" ||
+          (imported?.module === "hono/client" && imported.name === "ApplyGlobalResponse")) &&
+        node.typeArguments?.[0]
+      )
+        return typeRouters(node.typeArguments[0], visited);
+      const declaration = c.declaration(node.typeName);
+      if (declaration && ts.isTypeAliasDeclaration(declaration))
+        return typeRouters(declaration.type, visited);
+    }
+    if (ts.isUnionTypeNode(node)) {
+      const roots = node.types.map((type) => typeRouters(type, visited));
+      if (roots.every((items) => items !== undefined))
+        return [...new Set(roots.flatMap((items) => items!))];
+    }
+  };
+
+  const contexts = new Set<ts.Declaration>();
+  const nextCallbacks = new Set<ts.Declaration>();
+  const contextMethods = new Set([
+    "json",
+    "text",
+    "html",
+    "body",
+    "redirect",
+    "notFound",
+    "status",
+    "header",
+    "get",
+    "set",
+    "newResponse",
+  ]);
+  const requestMethods = new Set([
+    "param",
+    "query",
+    "queries",
+    "header",
+    "parseBody",
+    "valid",
+    "json",
+    "text",
+    "arrayBuffer",
+    "blob",
+    "formData",
+  ]);
+
+  /**
+   * Framework registrations establish context identity without relying on a parameter's spelling.
+   */
+  const rememberContext = (handler: ts.Node, index = 0, seen = new Set<ts.Node>()): void => {
+    if (seen.has(handler)) return;
+    const visited = new Set([...seen, handler]);
+    if (ts.isArrayLiteralExpression(handler)) {
+      for (const item of handler.elements) rememberContext(item, index, visited);
+      return;
+    }
+    if (ts.isCallExpression(handler)) {
+      const imported = c.imported(handler.expression);
+      if (imported?.module === "hono/factory" && imported.name === "createMiddleware") {
+        if (handler.arguments[0]) rememberContext(handler.arguments[0], index, visited);
+      } else
+        for (const returned of factoryReturns(c.declaration(handler.expression)))
+          rememberContext(returned, index, visited);
+      return;
+    }
+    const declaration = c.declaration(handler);
+    const implementation =
+      declaration && ts.isVariableDeclaration(declaration)
+        ? declaration.initializer
+        : (declaration ?? handler);
+    if (
+      implementation &&
+      (ts.isFunctionDeclaration(implementation) ||
+        ts.isFunctionExpression(implementation) ||
+        ts.isArrowFunction(implementation) ||
+        ts.isMethodDeclaration(implementation))
+    ) {
+      if (implementation.parameters[index]) contexts.add(implementation.parameters[index]);
+      if (index === 0 && implementation.parameters[1])
+        nextCallbacks.add(implementation.parameters[1]);
+    } else if (implementation && implementation !== handler)
+      rememberContext(implementation, index, visited);
+  };
+
+  /**
+   * Exact declaration identity keeps ordinary objects with json/get methods outside Hono rules.
+   */
+  const isContext = (node: ts.Node, seen = new Set<ts.Node>()): boolean => {
+    if (seen.has(node)) return false;
+    const declaration = c.declaration(node);
+    if (declaration && contexts.has(declaration)) return true;
+    if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer)
+      return isContext(declaration.initializer, new Set([...seen, node]));
+    if (
+      declaration &&
+      ts.isParameter(declaration) &&
+      declaration.type &&
+      ts.isTypeReferenceNode(declaration.type)
+    ) {
+      const imported = c.imported(declaration.type.typeName);
+      return imported?.module === "hono" && imported.name === "Context";
+    }
+    return false;
+  };
+
+  /**
    * Resolve supported Hono clients and factories to their static URL prefixes.
    */
   const rpcClient = (
@@ -198,6 +364,11 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
          * Static client URL prefix, or an empty string when only a relative address is known.
          */
         base: string;
+
+        /**
+         * Source-declared app instances admitted by this client's exported route type.
+         */
+        roots?: string[];
       }
     | undefined => {
     if (seen.has(node)) return;
@@ -207,12 +378,20 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
     if (ts.isCallExpression(node)) {
       const imported = c.imported(node.expression);
       if (imported?.module === "hono/client" && imported.name === "hc")
-        return { base: c.value(node.arguments[0]) ?? "" };
+        return {
+          base: c.value(node.arguments[0]) ?? "",
+          roots: node.typeArguments?.[0] ? typeRouters(node.typeArguments[0]) : undefined,
+        };
       const returned = factoryReturns(c.declaration(node.expression)).map((expression) =>
         rpcClient(expression, visited),
       );
       if (returned.length && returned.every((item) => item && item.base === returned[0]?.base))
-        return returned[0];
+        return {
+          base: returned[0]!.base,
+          roots: returned.every((item) => item!.roots !== undefined)
+            ? [...new Set(returned.flatMap((item) => item!.roots!))]
+            : undefined,
+        };
     }
     const decl = c.declaration(node);
     if (decl && ts.isVariableDeclaration(decl) && decl.initializer)
@@ -224,6 +403,18 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
      * Register static routes and inherited handlers before extracting calls.
      */
     prepare() {
+      for (const file of c.files)
+        walk(file, (node) => {
+          if (!ts.isCallExpression(node)) return;
+          router(node);
+          const imported = c.imported(node.expression);
+          if (
+            imported?.module === "hono/client" &&
+            imported.name === "hc" &&
+            node.typeArguments?.[0]
+          )
+            typeRouters(node.typeArguments[0]);
+        });
       for (const file of c.files)
         walk(file, (node) => {
           if (!ts.isCallExpression(node)) return;
@@ -272,9 +463,22 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
               path: path ?? "*",
               node,
               handlers: node.arguments.slice(path === undefined ? 0 : 1),
+              contextIndex: 0,
+            });
+          } else if (method === "onError" || method === "notFound") {
+            middleware.push({
+              router: app.key,
+              path: "*",
+              node,
+              handlers: node.arguments,
+              contextIndex: method === "onError" ? 1 : 0,
             });
           }
         });
+
+      for (const route of routes) for (const handler of route.handlers) rememberContext(handler);
+      for (const item of middleware)
+        for (const handler of item.handlers) rememberContext(handler, item.contextIndex);
 
       for (const route of routes)
         for (const prefix of prefixes(route.router)) {
@@ -292,6 +496,17 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
           });
           connectHandlers(c, entry, route.handlers, "http-route-handler");
           const keys = ancestors(route.router);
+          const scoped = scopedRoutes.get(entry.id) ?? { node: entry, roots: new Set<string>() };
+          for (const key of keys) scoped.roots.add(key);
+          scopedRoutes.set(entry.id, scoped);
+          const pending = [...keys];
+          while (pending.length) {
+            const base = inherited.get(pending.pop()!);
+            if (base && !keys.has(base)) {
+              keys.add(base);
+              pending.push(base);
+            }
+          }
           for (const item of middleware.filter((item) => keys.has(item.router))) {
             if (
               item.node.getSourceFile() === route.node.getSourceFile() &&
@@ -314,6 +529,20 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
       const expression = node.expression;
 
       const method = ts.isPropertyAccessExpression(expression) ? expression.name.text : "";
+      const callbackDeclaration = c.declaration(expression);
+      if (callbackDeclaration && nextCallbacks.has(callbackDeclaration)) return true;
+
+      if (ts.isPropertyAccessExpression(expression)) {
+        const receiver = expression.expression;
+        if (contextMethods.has(method) && isContext(receiver)) return true;
+        if (
+          requestMethods.has(method) &&
+          ts.isPropertyAccessExpression(receiver) &&
+          receiver.name.text === "req" &&
+          isContext(receiver.expression)
+        )
+          return true;
+      }
 
       if (ts.isPropertyAccessExpression(expression) && router(expression.expression)) return true;
 
@@ -339,7 +568,14 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
             method: method.slice(1).toUpperCase(),
             address: `${client.base.replace(/\/$/, "")}${joinPath(...segments)}`,
             serviceId: c.source(node).serviceId,
-            evidence: "hono-rpc",
+            ...(client.roots
+              ? {
+                  candidateTargetIds: [...scopedRoutes.values()]
+                    .filter((route) => client.roots!.some((key) => route.roots.has(key)))
+                    .map((route) => route.node.id),
+                }
+              : {}),
+            evidence: client.roots ? "hono-rpc-type" : "hono-rpc",
             ...c.location(node),
           });
           return true;

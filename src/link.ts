@@ -26,6 +26,11 @@ export interface RequestResolver {
      * Explanation for retaining a call or destination as unresolved.
      */
     reason?: string;
+
+    /**
+     * Explicit protocol evidence that the destination is external to the analyzed system.
+     */
+    external?: boolean;
   };
 }
 
@@ -55,27 +60,36 @@ export function linkRequests(
   const byId = new Map(snapshot.nodes.map((node) => [node.id, node]));
   for (const request of requests) {
     const resolver = resolvers.find((item) => item.protocol === request.protocol);
-    const resolution = resolver?.resolve(request, snapshot) ?? {
+    const resolution: ReturnType<RequestResolver["resolve"]> = resolver?.resolve(
+      request,
+      snapshot,
+    ) ?? {
       targets: [],
       reason: `unsupported-protocol:${request.protocol}`,
     };
     let targets = resolution.targets;
+    if (
+      request.candidateTargetIds &&
+      targets.some((id) => !request.candidateTargetIds!.includes(id))
+    )
+      throw new Error("Resolver returned a target outside the analyzer's destination scope");
     if (!targets.length) {
       const source = byId.get(request.from);
       if (!source) throw new Error(`Request source is missing: ${request.from}`);
       const address = publicAddress(request.address);
-      const id = `external:${request.protocol}:${request.method}:${address}:${request.serviceId}`;
+      const kind = resolution.external ? "external" : "boundary";
+      const id = `${kind}:${request.protocol}:${request.method}:${address}:${request.serviceId}`;
       if (!byId.has(id)) {
         const node: GraphNode = {
           id,
           projectId: source.projectId,
           serviceId: source.serviceId,
-          kind: "external",
+          kind,
           label: `${request.method} ${address}`.trim(),
           file: request.file,
           line: request.line,
           runtime: request.protocol,
-          layer: "external",
+          layer: resolution.external ? "external" : "unknown",
           language: source.language,
           properties: {
             protocol: request.protocol,
@@ -88,7 +102,7 @@ export function linkRequests(
         byId.set(id, node);
       }
       targets = [id];
-      if (resolution.reason !== "external-origin")
+      if (!resolution.external)
         snapshot.unresolved.push({
           from: request.from,
           file: request.file,

@@ -21,6 +21,7 @@ const kindLabels: Record<NodeKind, string> = {
   function: "メソッド",
   store: "保存先",
   external: "外部",
+  boundary: "未解決",
 };
 
 /**
@@ -53,9 +54,10 @@ function locationLabel(location: SourceLocation): string {
  */
 function unresolvedTarget(node: GraphNode): boolean {
   return (
-    node.kind === "external" &&
-    typeof node.properties?.resolution === "string" &&
-    node.properties.resolution !== "external-origin"
+    node.kind === "boundary" ||
+    (node.kind === "external" &&
+      typeof node.properties?.resolution === "string" &&
+      node.properties.resolution !== "external-origin")
   );
 }
 
@@ -290,6 +292,15 @@ const styles: StylesheetStyle[] = [
       "border-width": 0,
       "text-wrap": "ellipsis",
       "text-max-width": "204px",
+    },
+  },
+  {
+    selector: "node[kind = 'boundary']",
+    style: {
+      "border-style": "dashed",
+      "background-color": "#fafbfc",
+      width: 252,
+      "text-max-width": "230px",
     },
   },
   {
@@ -745,7 +756,8 @@ function select(id: string) {
     }
   }
   const source = snapshot.sources?.[node.file];
-  element("source-tab").hidden = source === undefined;
+  element("source-tab").hidden =
+    source === undefined || node.properties?.sourceRole === "reference";
   const callers = callersFor(id);
   buildCallsites(callers);
   switchTab("connections");
@@ -812,7 +824,7 @@ function fillGroupItems(container: HTMLElement, nodes: GraphNode[]) {
     const context = document.createElement("span");
     context.className = "relation";
     context.textContent =
-      container.id === "members" || node.kind === "store" || node.kind === "external"
+      container.id === "members" || ["store", "external", "boundary"].includes(node.kind)
         ? kindLabels[node.kind]
         : (snapshot.services.find((item) => item.id === node.serviceId)?.name ?? node.projectId);
     const label = document.createElement("span");

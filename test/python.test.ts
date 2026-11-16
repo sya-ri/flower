@@ -39,7 +39,7 @@ test("TypeScript -> FastAPI -> imported Python function -> SQL -> external HTTP 
   const nodes = snapshot.nodes.filter((node) => path.nodes.has(node.id));
   assert.ok(nodes.some((node) => node.label === "GET /api/items"));
   assert.ok(nodes.some((node) => node.kind === "store" && node.label === "items"));
-  assert.ok(nodes.some((node) => node.kind === "external"));
+  assert.ok(nodes.some((node) => node.kind === "boundary"));
   const call = snapshot.edges.find(
     (edge) => edge.file === "api/app/routes.py" && edge.evidence === "python-symbol",
   )!;

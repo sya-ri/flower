@@ -16,7 +16,7 @@ Source projects and deployed services are independent scopes. Node identities re
 
 The coordinator discovers generic input paths using Git's ignore handling or directory traversal. Analyzers select extensions and may provide ecosystem-specific ownership and exclusion hints. Explicit configuration overrides hints. Input capture rejects files outside the root and files larger than 1 MiB. `coverage` measures processed input files, not complete execution-path coverage.
 
-Language add-ons run first. Overlays can reference earlier node identities without duplicating definitions. Protocol resolvers run after all languages and overlays, allowing callers and destinations from different languages to share one graph. Unsupported protocols and ambiguous destinations retain unresolved evidence.
+Language add-ons run first. Overlays can reference earlier node identities without duplicating definitions. Protocol resolvers run after all languages and overlays, allowing callers and destinations from different languages to share one graph. Analyzer-provided destination scopes constrain resolver matches. Unsupported protocols, unmapped origins, and ambiguous destinations produce unresolved boundary nodes; only confirmed integrations are classified as external.
 
 The viewer groups by source project or deployed service and traverses the same graph as the CLI. Collapsed display edges retain their original source-edge IDs. Definitions and call sites are independent. Source is displayed literally; the core has no syntax grammars. Reports omit source bodies unless explicitly requested and embed their assets for offline use.
 
@@ -52,6 +52,8 @@ Analyzers can mark implementation bookkeeping with `properties.display: "detail"
 ## Interpreting evidence
 
 Resolved symbol references identify known source definitions. Framework callbacks, generated clients, configured defaults, and protocol matching can support inferred relationships. Retain that distinction when investigating or making proposals. Settings defaults can be overridden at runtime; runtime behavior is not established by a static candidate edge.
+
+Unresolved references include unsupported platform operations and external library calls as well as unknown application destinations. Inspect their reasons before treating the count as missing network or database paths. An overlay can replace generic fallback records, but explicit framework failures survive partial evidence.
 
 `inspect` reports syntax metrics, incoming and outgoing dependencies, client data transformations, and service coupling. A transformation count does not establish that work belongs on a server. Architectural changes also require requirements, ownership, authorization rules, and performance constraints.
 

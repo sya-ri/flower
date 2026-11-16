@@ -95,7 +95,7 @@ test("Hono RPC, worker bindings and raw SQL retain distinct extraction evidence"
   );
   assert.ok(
     [...path.nodes].some(
-      (id) => snapshot.nodes.find((node) => node.id === id)?.kind === "external",
+      (id) => snapshot.nodes.find((node) => node.id === id)?.kind === "boundary",
     ),
   );
 });
@@ -165,4 +165,18 @@ test("default-exported router factories and server routes retain API identities"
   assert.ok(snapshot.nodes.some((node) => node.label === "GET /health" && node.kind === "api"));
   assert.ok(!snapshot.nodes.some((node) => node.kind === "screen" && node.label === "/health"));
   assert.ok(!snapshot.diagnostics.some((item) => item.code === "DYNAMIC_ROUTER_MOUNT"));
+});
+
+test("ECMAScript calls resolve separately from dynamic application behavior", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts":
+      "export function run(values:number[]){const doubled=values.map(value=>value*2);return JSON.stringify(doubled)}export function dynamic(code:string){return eval(code)}",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  const run = snapshot.nodes.find((node) => node.label === "run")!;
+  assert.ok(!snapshot.unresolved.some((item) => item.from === run.id));
+  assert.ok(snapshot.diagnostics.some((item) => item.code === "STANDARD_LIBRARY_CALLS"));
+  assert.ok(snapshot.edges.some((edge) => edge.evidence === "callback-reference"));
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "eval"));
 });

@@ -51,7 +51,7 @@ export function viewGroups(snapshot: Snapshot, grouping: "project" | "service"):
   const ownerMap = new Map(owners.map((item) => [item.id, item]));
   const layerNames = new Map(snapshot.layers?.map((item) => [item.id, item.name]));
   for (const node of snapshot.nodes) {
-    const resources = node.kind === "store" || node.kind === "external";
+    const resources = ["store", "external", "boundary"].includes(node.kind);
     const owner = ownerMap.get(grouping === "service" ? node.serviceId : node.projectId)!;
     const id = resources ? `resources:${node.layer}` : `group:${owner.id}:${node.layer}`;
     const group = result.get(id) ?? {

@@ -172,7 +172,20 @@ export interface GraphLayer {
 /**
  * Every source-derived node can be revisited without embedding source code.
  */
-export type NodeKind = "screen" | "entrypoint" | "api" | "function" | "store" | "external";
+export type NodeKind = (typeof nodeKinds)[number];
+
+/**
+ * Shared graph roles distinguish unresolved destinations from confirmed external systems.
+ */
+export const nodeKinds = [
+  "screen",
+  "entrypoint",
+  "api",
+  "function",
+  "store",
+  "external",
+  "boundary",
+] as const;
 
 /**
  * A one-based source span; calls and definitions keep independent spans.
@@ -344,6 +357,12 @@ export interface GraphEdge extends SourceLocation {
  */
 export interface UnresolvedReference extends SourceLocation {
   /**
+   * Generic extraction may be replaced by a later add-on claiming this source occurrence.
+   * Explicit framework and protocol failures remain unresolved alongside partial evidence.
+   */
+  fallback?: boolean;
+
+  /**
    * Source node identity for a relationship or boundary request.
    */
   from: string;
@@ -509,9 +528,7 @@ export function parseSnapshot(value: unknown): Snapshot {
         [item.id, item.label, item.language, item.runtime].every(text) &&
         projectIds.has(item.projectId as string) &&
         serviceIds.has(item.serviceId as string) &&
-        ["screen", "entrypoint", "api", "function", "store", "external"].includes(
-          item.kind as string,
-        ) &&
+        nodeKinds.includes(item.kind as NodeKind) &&
         text(item.layer) &&
         (item.endpoint === undefined ||
           (record(item.endpoint) &&
@@ -581,7 +598,8 @@ export function parseSnapshot(value: unknown): Snapshot {
         span(item) &&
         ids.has(item.from as string) &&
         text(item.expression) &&
-        text(item.reason),
+        text(item.reason) &&
+        (item.fallback === undefined || typeof item.fallback === "boolean"),
     )
   )
     throw new Error("Invalid unresolved references");

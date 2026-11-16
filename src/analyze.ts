@@ -122,7 +122,12 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
   const definedLayers = new Set(config.layers?.map((item) => item.id));
   for (const node of snapshot.nodes) {
     const owner = owners.get(node.projectId);
-    if (owner?.layer && definedLayers.has(owner.layer)) node.layer = owner.layer;
+    if (
+      owner?.layer &&
+      definedLayers.has(owner.layer) &&
+      node.properties?.sourceRole !== "reference"
+    )
+      node.layer = owner.layer;
     for (const rule of config.layerRules ?? [])
       if (
         (!rule.project || rule.project === owner?.root) &&
@@ -159,7 +164,9 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
   const unresolved = new Map(
     snapshot.unresolved
       .filter(
-        (item) => !occurrences.has([item.from, item.file, item.line, item.column ?? 0].join(":")),
+        (item) =>
+          !item.fallback ||
+          !occurrences.has([item.from, item.file, item.line, item.column ?? 0].join(":")),
       )
       .map((item) => [
         [item.from, item.file, item.line, item.column ?? 0, item.expression, item.reason].join(":"),

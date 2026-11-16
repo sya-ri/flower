@@ -1,7 +1,8 @@
 import ts from "typescript";
+import { workspaceModules } from "./modules.ts";
 import { readFile } from "node:fs/promises";
 import { listWorkspacePaths } from "flower-code-analysis";
-import { dirname, relative, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import {
   edgeId,
   nodeId,
@@ -301,6 +302,7 @@ export function createTypeScriptAdapter(
     async analyze(workspace) {
       const fragment = emptyFragment();
       const sourceByPath = new Map(workspace.files.map((file) => [resolve(file.absolute), file]));
+      const localModule = await workspaceModules(workspace, sourceByPath);
       const scopes = new Map<string, SourceFile[]>();
       for (const file of workspace.files) {
         const config = ts.findConfigFile(dirname(file.absolute), ts.sys.fileExists) ?? "";
@@ -319,7 +321,8 @@ export function createTypeScriptAdapter(
         allowJs: true,
         noEmit: true,
         skipLibCheck: true,
-        noLib: true,
+        noLib: false,
+        lib: ["lib.es2023.d.ts"],
         noResolve: true,
       };
       for (const [configPath, inputs] of scopes) {
@@ -350,9 +353,22 @@ export function createTypeScriptAdapter(
         for (const input of inputs) optionsByFile.set(resolve(input.absolute), options);
       }
       const host = ts.createCompilerHost(defaults, true);
+      const libraryRoot = dirname(ts.getDefaultLibFilePath(defaults));
+
+      /**
+       * Only the analyzer's ECMAScript declarations augment captured application inputs.
+       */
+      const standardLibrary = (filename: string) => {
+        const path = relative(libraryRoot, filename);
+        return !isAbsolute(path) && !path.startsWith("..") && filename.endsWith(".d.ts");
+      };
       host.getSourceFile = (fileName, languageVersion) => {
         const input = sourceByPath.get(resolve(fileName));
-        return input ? ts.createSourceFile(fileName, input.text, languageVersion, true) : undefined;
+        const text =
+          input?.text ?? (standardLibrary(fileName) ? ts.sys.readFile(fileName) : undefined);
+        return text !== undefined
+          ? ts.createSourceFile(fileName, text, languageVersion, true)
+          : undefined;
       };
       host.resolveModuleNames = (moduleNames, containingFile) => {
         const options = optionsByFile.get(resolve(containingFile)) ?? defaults;
@@ -365,9 +381,12 @@ export function createTypeScriptAdapter(
           );
           caches.set(options, cache);
         }
-        return moduleNames.map(
-          (name) =>
+        return moduleNames.map((name) =>
+          localModule(
+            name,
+            options,
             ts.resolveModuleName(name, containingFile, options, ts.sys, cache).resolvedModule,
+          ),
         );
       };
       const program = ts.createProgram(
@@ -639,6 +658,7 @@ export function createTypeScriptAdapter(
       const rules = ruleFactories.map((factory) => factory(context));
       for (const rule of rules) rule.prepare?.();
       for (const file of parsed.values()) {
+        let standardCalls = 0;
         walk(file, (node) => {
           if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
             let handled = false;
@@ -652,15 +672,29 @@ export function createTypeScriptAdapter(
                 addEdge(owner(node), callback, argument, "call", "inferred", "callback-reference");
             }
             if (!handled && !called && !ts.isNewExpression(node)) {
+              const callee = declaration(node.expression);
+              const dynamic =
+                node.expression.getText() === "eval" ||
+                (ts.isPropertyAccessExpression(node.expression) &&
+                  ["call", "apply", "bind", "construct"].includes(node.expression.name.text));
+              if (callee && standardLibrary(callee.getSourceFile().fileName) && !dynamic) {
+                standardCalls++;
+                return;
+              }
               const from = functionOwner(node);
               const expression = expressionLabel(node.expression).slice(0, 180);
+              const dependency = imported(node.expression);
               if (from)
                 fragment.unresolved.push({
+                  fallback: true,
                   from: from.id,
-                  file: source(node).path,
-                  line: location(node).line,
+                  ...location(node),
                   expression,
-                  reason: "external-library-or-dynamic-call",
+                  reason:
+                    dependency &&
+                    (!callee || !sourceByPath.has(resolve(callee.getSourceFile().fileName)))
+                      ? `external-library-call:${dependency.module}`
+                      : "dynamic-call",
                 });
               else
                 fragment.diagnostics.push({
@@ -672,6 +706,12 @@ export function createTypeScriptAdapter(
             }
           }
         });
+        if (standardCalls)
+          fragment.diagnostics.push({
+            code: "STANDARD_LIBRARY_CALLS",
+            message: `${standardCalls} calls resolve to ECMAScript declarations; library implementations are outside the source graph.`,
+            file: sourceByPath.get(resolve(file.fileName))!.path,
+          });
         fragment.analyzedFiles.push(sourceByPath.get(resolve(file.fileName))!.path);
       }
       fragment.edges = [...new Map(fragment.edges.map((edge) => [edge.id, edge])).values()];

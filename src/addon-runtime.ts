@@ -82,6 +82,15 @@ function boundary(value: unknown, snapshot: Snapshot): BoundaryRequest {
     !snapshot.services.some((service) => service.id === serviceId)
   )
     throw new Error("Invalid resolver source");
+  const candidates = value.candidateTargetIds;
+  if (
+    candidates !== undefined &&
+    (!Array.isArray(candidates) ||
+      !candidates.every(
+        (id) => typeof id === "string" && snapshot.nodes.some((node) => node.id === id),
+      ))
+  )
+    throw new Error("Invalid request destination scope");
   return {
     from,
     serviceId,
@@ -91,6 +100,7 @@ function boundary(value: unknown, snapshot: Snapshot): BoundaryRequest {
     evidence: field(value, "evidence"),
     file: field(value, "file"),
     line: value.line,
+    ...(candidates !== undefined ? { candidateTargetIds: candidates } : {}),
     ...(typeof value.targetServiceId === "string"
       ? { targetServiceId: value.targetServiceId }
       : {}),
@@ -191,7 +201,8 @@ export async function configuredResolvers(
         value === null ||
         !Array.isArray(value.targets) ||
         !value.targets.every((target: unknown) => typeof target === "string") ||
-        (value.reason !== undefined && typeof value.reason !== "string")
+        (value.reason !== undefined && typeof value.reason !== "string") ||
+        (value.external !== undefined && typeof value.external !== "boolean")
       )
         throw new Error("Invalid resolver decision");
       decisions.set(batch[index], value);

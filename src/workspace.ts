@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, matchesGlob, relative, resolve, sep } from "node:path";
 import type { Diagnostic, GraphLayer, Layer, NodeKind, Project, Service } from "./model.ts";
+import { nodeKinds } from "./model.ts";
 import type { AnalysisContext, SourceFile } from "./analysis-types.ts";
 
 /**
@@ -300,10 +301,7 @@ export function parseConfig(input: unknown): FlowerConfig {
           object(item) &&
           layerIds.has(item.layer as string) &&
           (item.project === undefined || typeof item.project === "string") &&
-          (item.kind === undefined ||
-            ["screen", "entrypoint", "api", "function", "store", "external"].includes(
-              item.kind as string,
-            )),
+          (item.kind === undefined || nodeKinds.includes(item.kind as NodeKind)),
       ))
   )
     throw new Error("Invalid layer placement rules");

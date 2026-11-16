@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { analyze } from "../src/analyze.ts";
 import { runProcess } from "../src/addon.ts";
 import { linkRequests } from "../src/link.ts";
-import { httpResolver } from "../addons/http/src/index.ts";
+import { httpResolver, createHttpResolver } from "../addons/http/src/index.ts";
 import { fixture } from "./helpers.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 
@@ -119,12 +119,33 @@ test("unknown protocols remain visible and custom resolvers can link them", () =
   };
   const unknown = fixture();
   linkRequests(unknown, [request]);
-  assert.equal(unknown.nodes.at(-1)!.kind, "external");
+  assert.equal(unknown.nodes.at(-1)!.kind, "boundary");
   assert.match(unknown.unresolved.at(-1)!.reason, /unsupported-protocol:ipc/);
   const linked = fixture();
   linkRequests(linked, [request], [{ protocol: "ipc", resolve: () => ({ targets: ["handler"] }) }]);
   assert.equal(linked.edges.at(-1)!.kind, "ipc");
   assert.equal(linked.edges.at(-1)!.to, "handler");
+});
+
+test("unmapped origins remain uncertain and confirmed integrations are explicitly external", () => {
+  const request = {
+    from: "event",
+    protocol: "http",
+    method: "GET",
+    address: "https://integration.example/records",
+    serviceId: "s",
+    evidence: "fetch",
+    file: "src/Main.java",
+    line: 2,
+  };
+  const unknown = fixture();
+  linkRequests(unknown, [request], [httpResolver]);
+  assert.equal(unknown.nodes.at(-1)!.kind, "boundary");
+  assert.equal(unknown.unresolved.at(-1)!.reason, "unmapped-origin");
+  const known = fixture();
+  linkRequests(known, [request], [createHttpResolver(["https://integration.example"])]);
+  assert.equal(known.nodes.at(-1)!.kind, "external");
+  assert.equal(known.unresolved.length, 0);
 });
 
 test("framework add-ons overlay existing symbols without duplicating language parsers", async (t) => {
@@ -158,4 +179,32 @@ test("framework add-ons overlay existing symbols without duplicating language pa
   });
   assert.equal(disabled.coverage.analyzed, 0);
   assert.ok(disabled.diagnostics.some((item) => item.code === "NO_ANALYZER"));
+});
+
+test("an overlay replaces only the generic unresolved call at its exact source occurrence", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "flower-occurrence-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(
+    join(root, "main.ts"),
+    "export function load(){fetch('/items');unknownOperation()}",
+  );
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter()],
+    allowAddons: true,
+    config: {
+      addons: [
+        {
+          id: "fetch",
+          command: [process.execPath, resolve("addons/fetch/dist/cli.js")],
+          extensions: [".ts"],
+        },
+      ],
+    },
+    resolvers: [httpResolver],
+  });
+  assert.ok(!snapshot.unresolved.some((item) => item.fallback && item.expression === "fetch"));
+  assert.ok(
+    snapshot.unresolved.some((item) => item.expression === "unknownOperation" && item.column),
+  );
+  assert.ok(snapshot.unresolved.some((item) => item.reason === "endpoint-not-found"));
 });

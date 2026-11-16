@@ -51,10 +51,21 @@ export function connectHandlers(
   entry: GraphNode,
   handlers: readonly ts.Expression[],
   evidence: string,
+  seen = new Set<ts.Node>(),
 ) {
   for (const handler of handlers) {
+    if (seen.has(handler)) {
+      c.fragment.unresolved.push({
+        from: entry.id,
+        ...c.location(handler),
+        expression: expressionLabel(handler).slice(0, 180),
+        reason: "cyclic-handler-factory",
+      });
+      continue;
+    }
+    const visited = new Set([...seen, handler]);
     if (ts.isArrayLiteralExpression(handler)) {
-      connectHandlers(c, entry, handler.elements, evidence);
+      connectHandlers(c, entry, handler.elements, evidence, visited);
       continue;
     }
     const target = c.target(handler);
@@ -67,6 +78,22 @@ export function connectHandlers(
         target.runtime = entry.runtime;
       }
       c.addEdge(entry, target, handler, "call", "resolved", evidence);
+    } else if (ts.isCallExpression(handler) && c.target(handler.expression)) {
+      c.addEdge(
+        entry,
+        c.target(handler.expression)!,
+        handler,
+        "registration",
+        "inferred",
+        `${evidence}-factory`,
+      );
+      connectHandlers(
+        c,
+        entry,
+        factoryReturns(c.declaration(handler.expression)),
+        `${evidence}-returned`,
+        visited,
+      );
     } else
       c.fragment.unresolved.push({
         from: entry.id,

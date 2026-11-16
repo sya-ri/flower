@@ -73,6 +73,11 @@ export interface BoundaryRequest extends SourceLocation {
   targetServiceId?: string;
 
   /**
+   * Source-proven destination scope supplied by an analyzer; an empty scope admits no targets.
+   */
+  candidateTargetIds?: string[];
+
+  /**
    * Extraction rule explaining how the relationship or request was observed.
    */
   evidence: string;

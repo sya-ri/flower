@@ -74,7 +74,11 @@ const response = {
 
 `previous` contains nodes and edges from earlier analyzers. An overlay may reference these IDs but must return only new identities. Namespace new IDs to avoid collisions. Unknown or ambiguous calls belong in `unresolved`; inferred relationships retain their extraction rule and confidence.
 
-Kinds are `screen`, `entrypoint`, `api`, `function`, `store`, and `external`. Use `entrypoint` for events, commands, jobs, and lifecycle hooks. Runtime labels and edge kinds are open strings.
+Kinds are `screen`, `entrypoint`, `api`, `function`, `store`, `external`, and `boundary`. Use `entrypoint` for events, commands, jobs, and lifecycle hooks. Use `external` only for confirmed integrations; `boundary` retains an unresolved destination without classifying it as external. Runtime labels and edge kinds are open strings.
+
+Generic language-level unresolved calls may set `fallback: true`. A later overlay can replace these records by claiming the same source occurrence. Leave this flag unset for explicit framework or protocol failures, which remain visible even when partial evidence exists at that location.
+
+The TypeScript add-on resolves workspace package exports back to captured source when an explicit compiler emit directory and source root establish the mapping. Declaration output and target build scripts do not execute. Resolved ECMAScript built-ins are counted in `STANDARD_LIBRARY_CALLS` diagnostics rather than listed as missing application callees; callback dependencies remain in the graph. Unmodeled platform and library operations remain unresolved.
 
 When `discovery: true` is configured, the executable first receives `{ protocolVersion: 1, action: 'discover', root }`. Return `{ protocolVersion: 1, discovery: { projects, exclude } }`. Discovery is owned by the add-on; it must not execute the target's configuration.
 
@@ -82,9 +86,13 @@ When `discovery: true` is configured, the executable first receives `{ protocolV
 
 ## Resolver protocol
 
-The resolver receives `{ protocolVersion: 1, snapshot, requests }`, containing all requests for its configured protocol. Return `{ protocolVersion: 1, resolutions }`, in the same order, with each result containing `targets` and optionally `reason`.
+The resolver receives `{ protocolVersion: 1, snapshot, requests }`, containing all requests for its configured protocol. Return `{ protocolVersion: 1, resolutions }`, in the same order, with each result containing `targets` and optionally `reason` and `external`.
 
 Targets are existing graph node IDs. Return an empty target list and a reason for unsupported, dynamic, or ambiguous destinations. The core validates results and constructs inferred boundary edges. Resolution runs in a batch rather than creating a process for every request.
+
+An analyzer can constrain a request with `candidateTargetIds`, for example from a typed RPC client's app type. Resolvers must intersect their matches with this scope; an empty scope permits no destination. The core rejects targets outside it.
+
+An empty result is uncertain by default. Set `external: true` only with positive evidence of an external integration. The HTTP resolver treats an origin absent from service configuration as `unmapped-origin`, not a confirmed external service. Explicitly confirmed origins can be passed to `createHttpResolver(origins)` or repeated `--external-origin https://provider.example` executable arguments.
 
 `serveResolver(resolver)` implements executable framing for an in-process `RequestResolver`. Custom RPC, IPC, and messaging resolvers use the same contract as HTTP.
 

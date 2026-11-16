@@ -133,6 +133,11 @@ export function parseFragment(response: unknown, context: AnalysisContext): Anal
         context.services.some((service) => service.id === request.serviceId) &&
         (request.targetServiceId === undefined ||
           context.services.some((service) => service.id === request.targetServiceId)) &&
+        (request.candidateTargetIds === undefined ||
+          (Array.isArray(request.candidateTargetIds) &&
+            request.candidateTargetIds.every(
+              (id: unknown) => typeof id === "string" && nodeIds.has(id),
+            ))) &&
         fileNames.has(request.file) &&
         Number.isSafeInteger(request.line) &&
         request.line > 0,
