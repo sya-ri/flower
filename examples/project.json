@@ -1,0 +1,101 @@
+{
+  "repository": "https://github.com/fastapi/full-stack-fastapi-template",
+  "commit": "aabb90126964a164e02aff39e7c385bb0598236d",
+  "license": "MIT",
+  "config": {
+    "name": "FastAPI Template",
+    "layers": [
+      { "id": "client", "name": "Frontend", "depth": 0 },
+      { "id": "service", "name": "Backend", "depth": 1 },
+      { "id": "data", "name": "Data", "depth": 2 },
+      { "id": "external", "name": "Integrations", "depth": 2 },
+      { "id": "unresolved", "name": "Unresolved", "depth": 2 },
+      { "id": "unknown", "name": "Tools", "depth": 2 }
+    ],
+    "layerRules": [
+      { "kind": "store", "layer": "data" },
+      { "kind": "external", "layer": "external" },
+      { "kind": "boundary", "layer": "unresolved" }
+    ],
+    "projects": [
+      {
+        "root": "frontend",
+        "runtime": "browser",
+        "layer": "client"
+      },
+      {
+        "root": "backend",
+        "runtime": "python",
+        "layer": "service"
+      }
+    ],
+    "services": [
+      {
+        "root": "frontend",
+        "name": "frontend"
+      },
+      {
+        "root": "backend",
+        "name": "backend"
+      }
+    ]
+  },
+  "addons": [
+    {
+      "name": "typescript",
+      "extensions": [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"],
+      "discovery": true
+    },
+    {
+      "name": "python",
+      "extensions": [".py"],
+      "discovery": true
+    },
+    {
+      "name": "fastapi",
+      "extensions": [".py"]
+    },
+    {
+      "name": "sqlmodel",
+      "extensions": [".py"]
+    },
+    {
+      "name": "sqlalchemy",
+      "extensions": [".py"]
+    },
+    {
+      "name": "python-http",
+      "extensions": [".py"]
+    },
+    {
+      "name": "python-sql",
+      "extensions": [".py"]
+    },
+    {
+      "name": "jsx",
+      "extensions": [".tsx", ".jsx", ".ts", ".js"]
+    },
+    {
+      "name": "tanstack",
+      "extensions": [".ts", ".tsx"]
+    },
+    {
+      "name": "fetch",
+      "extensions": [".ts", ".tsx"]
+    },
+    {
+      "name": "hey-api",
+      "extensions": [".ts", ".tsx"]
+    },
+    {
+      "name": "react-query",
+      "extensions": [".ts", ".tsx"]
+    }
+  ],
+  "resolvers": [
+    {
+      "name": "http",
+      "protocol": "http"
+    }
+  ]
+}

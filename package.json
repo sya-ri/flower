@@ -3,6 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "description": "FLOWer: source-backed dependency graphs across languages and runtimes",
+  "homepage": "https://flower.mineportal.workers.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sya-ri/flower.git"
+  },
   "bin": {
     "flower": "dist/cli.js"
   },
@@ -11,7 +16,8 @@
     "src",
     "README.md",
     "docs",
-    "assets"
+    "assets",
+    "skills"
   ],
   "type": "module",
   "exports": {
@@ -29,19 +35,18 @@
     "format:check": "oxfmt --check",
     "lint": "oxlint --deny-warnings",
     "typecheck": "tsc --noEmit",
-    "logo": "node scripts/render-logo.ts"
-  },
-  "dependencies": {
-    "cytoscape": "3.35.0",
-    "typescript": "5.9.3"
+    "logo": "node scripts/render-logo.ts",
+    "examples": "node scripts/examples.ts"
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",
     "@types/node": "26.6.6",
+    "cytoscape": "3.35.0",
     "eslint-plugin-jsdoc": "65.4.8",
     "oxfmt": "0.78.0",
     "oxlint": "1.93.0",
-    "rolldown": "1.3.2"
+    "rolldown": "1.3.2",
+    "typescript": "5.9.3"
   },
   "engines": {
     "node": ">=24.12.0"

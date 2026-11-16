@@ -1,12 +1,12 @@
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png" /><img src="assets/logo.png" alt="FLOWer" width="660" /></picture></p>
 
-FLOWer combines "flow" and "flower." It analyzes code dependencies from entry points such as screens, events, and commands through functions, APIs, data stores, and external systems, preserving source locations in a shared graph.
+FLOWer combines flow and flower. It follows source-backed dependencies from screens, events, and commands through implementations, APIs, storage, and external systems.
 
-The graph model is independent of programming language and runtime. AI agents can use JSON output for investigation, while developers can explore the graph in a standalone HTML report. Refactoring decisions and interpretation of project documentation remain the responsibility of the developer or AI agent using the results.
+The core handles a common graph, source inputs, executable add-ons, traversal, and output. Languages, frameworks, runtimes, and protocol resolution belong in optional [add-ons](docs/addons.md). AI agents use JSON; developers explore standalone HTML reports.
 
 ## Getting started
 
-The project's `mise.toml` pins the development environment.
+The project's `mise.toml` pins Node.js, pnpm, Python, and deployment tooling.
 
 ```sh
 mise trust
@@ -14,57 +14,45 @@ mise install
 mise exec -- pnpm install --frozen-lockfile --ignore-scripts
 mise exec -- pnpm run check
 mise exec -- pnpm test
-mise exec -- pnpm run build
 ```
+
+Choose the add-ons for the target and create a [configuration](docs/addons.md). The core does not select language analyzers automatically.
 
 ```sh
-mise exec -- node dist/cli.js analyze /path/to/project --out output/project.html
-mise exec -- node dist/cli.js analyze /path/to/project --out output/details.html --details
-mise exec -- node dist/cli.js inspect output/project.json
-mise exec -- node dist/cli.js trace output/project.json 'node-id' --direction down
+mise exec -- node dist/cli.js analyze /path/to/project --config /path/to/analysis-config.json --allow-addons --out /path/to/results/project.html
+mise exec -- node dist/cli.js inspect /path/to/results/project.json
+mise exec -- node dist/cli.js trace /path/to/results/project.json node-id --direction down
 ```
 
-`analyze` generates an HTML report and a JSON file with the same base name. Use `--json` to choose a different JSON output path. To render an existing snapshot, use `render snapshot.json --out report.html`.
+`analyze` writes HTML and JSON with the same base name. Use `--json` for a different JSON path. `render snapshot.json --out report.html` renders saved analysis.
 
-Reports omit source bodies by default. Only `--details` embeds the contents of analyzed files in HTML and JSON. HTML reports work without external network access. Hover to highlight a path, click to pin a selection, and press Escape to clear it. The details pane shows definitions and call sites.
+Reports omit source bodies by default. `--details` embeds analyzed source in HTML and JSON. Reports work offline: hover to trace dependencies, click to pin a selection, and press Escape to clear it. Definitions and call sites are separate.
 
-The built-in analyzers support TypeScript / JavaScript and Python. Analyzing Python requires Python 3.12 or later. Platform-specific analysis for iOS, Android, Minecraft mods and plugins, and other environments requires a matching [add-on](docs/addons.md). The built-in analyzers do not cover every platform.
+## Examples and AI guidance
+
+The [public example](https://flower.mineportal.workers.dev/) analyzes the actual [Full Stack FastAPI Template](https://github.com/fastapi/full-stack-fastapi-template) at a fixed commit. [Example instructions](https://github.com/sya-ri/flower/tree/main/examples) describe reproduction and provenance. The site contains only public upstream material.
+
+The [FLOWer skill](skills/flower/SKILL.md) explains add-on selection, JSON queries, confidence, and using source evidence for refactoring proposals. Copy its directory to the skill location supported by your agent.
 
 ## Projects and services
 
-FLOWer discovers source projects from markers such as `package.json`, `pyproject.toml`, and Gradle build files. Configure services with distinct deployment boundaries or public addresses in `flower.config.json` at the analyzed root.
+Configure source ownership and deployment boundaries separately in `flower.config.json`. An add-on may provide discovery hints for its ecosystem; explicit configuration takes precedence. The core does not recognize package manifests, source languages, or framework conventions.
 
-```json
-{
-  "projects": [{ "root": "mobile", "runtime": "android", "layer": "client" }],
-  "services": [
-    {
-      "name": "catalog-api",
-      "root": "services/catalog",
-      "addresses": { "http": ["https://catalog.example"] }
-    },
-    { "name": "status-api", "root": "services/status", "bindings": ["STATUS"] }
-  ],
-  "exclude": ["generated/**"]
-}
-```
-
-Discovery includes Git-tracked files and files that Git does not ignore. Outside a Git worktree, FLOWer scans directories using its built-in exclusions. Dependencies, build output, tests, and Storybook sources are excluded by default. Set `includeTests: true` to include test sources. JSON diagnostics and coverage describe skipped files larger than 1 MiB, unsupported extensions, syntax errors, and unresolved calls.
-
-Detected relationships are static dependency candidates. Dynamic calls and ambiguous destinations remain unresolved. See [Architecture](docs/architecture.md) for supported patterns, limitations, and design references.
+Relationships are static dependency candidates. Each retains its source location and extraction rule. Unresolved destinations remain visible. See [Architecture](docs/architecture.md) for the graph contract and interpretation.
 
 ## Development and distribution
 
-Write project documentation, code documentation comments, and commit messages in English. Use Conventional Commits prefixes for commit subjects. Use English JSDoc for named functions, module declarations, types, and their members; document Python helpers with docstrings. `pnpm run check` runs Oxfmt, Oxlint, JSDoc coverage checks, and TypeScript validation. Use `pnpm run format` to apply formatting.
+Write documentation, JSDoc, and commit messages in English. Use Conventional Commits prefixes. Named functions, module declarations, types, and members require meaningful JSDoc; Python helpers use docstrings. `pnpm run check` runs Oxfmt, Oxlint, JSDoc checks, and TypeScript validation.
 
 ```sh
+mise exec -- pnpm run format
 mise exec -- pnpm run check
 mise exec -- pnpm test
-mise exec -- pnpm run build
 mise exec -- pnpm run test:browser
+mise exec -- pnpm run logo
 mise exec -- pnpm pack
 ```
 
-Keep examples and tests synthetic, with relative sample paths and reserved `.example` addresses. Store analysis reports from real projects outside this repository.
+Browser checks and PNG logo generation use installed Google Chrome. Rolldown builds the CLI, public API, viewer, and each add-on separately. The core npm package excludes analyzer implementations and generated reports. Add-on packages are built under `addons/*/dist` and can be packed independently. Packages are private for local validation and have not been published to npm.
 
-Browser tests use Google Chrome. The npm package includes the CLI, viewer assets, add-ons, and type declarations. It excludes analyzed projects and generated reports. The package is private for local validation and has not been published to the npm registry.
+Keep test fixtures synthetic, with relative paths and reserved `.example` addresses. Store private analysis outputs outside this repository.
