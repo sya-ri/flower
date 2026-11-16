@@ -1,30 +1,32 @@
-import { build } from "esbuild";
+import { build } from "rolldown";
 import { copyFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 
-/**
- * Parser dependencies remain installed packages; the public API is a Node ESM bundle.
- */
+// Keep the compiler installed as a runtime dependency and bundle the Node entry points together.
 await build({
-  entryPoints: ["src/index.ts", "src/cli.ts"],
-  bundle: true,
+  input: { index: "src/index.ts", cli: "src/cli.ts" },
   platform: "node",
-  format: "esm",
-  packages: "external",
-  target: "node24",
-  outdir: "dist",
-  sourcemap: true,
+  external: ["typescript"],
+  transform: { target: "node24" },
+  output: { dir: "dist", format: "esm", sourcemap: true, cleanDir: true },
 });
+
+// Bundle one script for offline reports; the renderer embeds the stylesheet separately.
 await build({
-  entryPoints: ["src/viewer/viewer.ts"],
-  bundle: true,
+  input: "src/viewer/viewer.ts",
   platform: "browser",
-  format: "iife",
-  target: "es2022",
-  outfile: "dist/assets/viewer.js",
-  minify: true,
-  legalComments: "inline",
+  transform: { target: "es2022" },
+  output: {
+    file: "dist/assets/viewer.js",
+    format: "iife",
+    minify: true,
+    comments: { legal: true, annotation: false, jsdoc: false },
+  },
 });
+
+await copyFile("src/viewer/style.css", "dist/assets/viewer.css");
+
+// Include the isolated Python worker and public type declarations in the npm package.
 await copyFile("src/adapters/python.py", "dist/python.py");
 execFileSync(
   process.execPath,

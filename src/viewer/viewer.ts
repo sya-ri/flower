@@ -3,7 +3,6 @@ import type { Core, ElementDefinition, StylesheetStyle } from "cytoscape";
 import { neighbors, project, trace } from "../graph.ts";
 import { layoutGraph, routeBelow, viewGroups } from "./layout.ts";
 import type { GraphEdge, GraphNode, NodeKind, Snapshot, SourceLocation } from "../model.ts";
-import "./style.css";
 
 /**
  * Render only embedded data; never fetch source code or connection targets.
