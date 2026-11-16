@@ -159,7 +159,13 @@ export function executableAddon(config: AddonConfig): LanguageAdapter {
         { protocolVersion: 1, action: "discover", root },
         root,
       );
-      if (typeof response !== "object" || response === null || !("discovery" in response))
+      if (
+        typeof response !== "object" ||
+        response === null ||
+        !("discovery" in response) ||
+        !("protocolVersion" in response) ||
+        response.protocolVersion !== 1
+      )
         throw new Error("Invalid discovery response");
       return parseConfig(response.discovery);
     },

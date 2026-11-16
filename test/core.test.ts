@@ -70,5 +70,7 @@ test("inspection reports client processing evidence without a refactoring verdic
   const snapshot = fixture();
   snapshot.nodes[1].layer = "client";
   snapshot.nodes[1].metrics = { lines: 10, branches: 2, dataTransforms: 3 };
-  assert.equal(inspect(snapshot).clientDataProcessing[0].dataTransforms, 3);
+  snapshot.nodes[1].layer = "presentation";
+  assert.equal(inspect(snapshot).dataProcessing[0].dataTransforms, 3);
+  assert.equal(inspect(snapshot).dataProcessing[0].layer, "presentation");
 });

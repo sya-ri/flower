@@ -20,6 +20,35 @@ Language add-ons run first. Overlays can reference earlier node identities witho
 
 The viewer groups by source project or deployed service and traverses the same graph as the CLI. Collapsed display edges retain their original source-edge IDs. Definitions and call sites are independent. Source is displayed literally; the core has no syntax grammars. Reports omit source bodies unless explicitly requested and embed their assets for offline use.
 
+## Architectural lanes
+
+Define lane names and depths in configuration rather than assigning a fixed position to clients, servers, databases, or external systems. Equal depths share a horizontal position. Project placement applies first; matching `layerRules` apply in order, with the last match taking precedence. A rule may restrict itself to a project root, a graph kind, or both.
+
+```json
+{
+  "layers": [
+    { "id": "presentation", "name": "Frontend", "depth": 0 },
+    { "id": "application", "name": "Backend", "depth": 1 },
+    { "id": "persistence", "name": "Data", "depth": 2 },
+    { "id": "integration", "name": "External systems", "depth": 2 }
+  ],
+  "projects": [
+    { "root": "apps/client", "layer": "presentation" },
+    { "root": "apps/service", "layer": "application" }
+  ],
+  "layerRules": [
+    { "kind": "store", "layer": "persistence" },
+    { "kind": "external", "layer": "integration" }
+  ]
+}
+```
+
+These names are examples, not reserved identifiers. Without lane definitions, the report orders observed layer labels by their dependencies. Unconfigured lanes follow configured lanes. Syntax metrics in `inspect.dataProcessing` retain each node's lane without assuming that a particular lane name means frontend work.
+
+Large reports initially summarize each owner within a lane. Sidebar disclosure opens an owner's entry list without changing graph geometry or its viewport. Selecting an entry or search result reveals its own dependency paths and related resources; other owners remain summaries. The reset button restores the overview's saved position and scale. Hover highlights original dependencies across summaries and source entries. The isolation option hides nodes with neither incoming nor outgoing source edges, counting relationships through hidden methods. Self references alone do not count as a connection. This changes only the report; JSON evidence remains complete.
+
+Analyzers can mark implementation bookkeeping with `properties.display: "detail"` so it appears with method detail rather than as a primary entrance.
+
 ## Interpreting evidence
 
 Resolved symbol references identify known source definitions. Framework callbacks, generated clients, configured defaults, and protocol matching can support inferred relationships. Retain that distinction when investigating or making proposals. Settings defaults can be overridden at runtime; runtime behavior is not established by a static candidate edge.

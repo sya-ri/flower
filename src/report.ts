@@ -41,7 +41,6 @@ export function renderReport(
     <svg class="flower" viewBox="0 0 40 40" aria-hidden="true"><g fill="currentColor"><ellipse cx="20" cy="10" rx="5" ry="8"/><ellipse cx="20" cy="10" rx="5" ry="8" transform="rotate(60 20 20)"/><ellipse cx="20" cy="10" rx="5" ry="8" transform="rotate(120 20 20)"/><ellipse cx="20" cy="10" rx="5" ry="8" transform="rotate(180 20 20)"/><ellipse cx="20" cy="10" rx="5" ry="8" transform="rotate(240 20 20)"/><ellipse cx="20" cy="10" rx="5" ry="8" transform="rotate(300 20 20)"/></g><circle cx="20" cy="20" r="5" fill="white"/></svg>
     <span>FLOWer</span>
   </a>
-  <span class="project-name" id="project-name"></span>
   <div class="navigation-tools">
     <div class="search-wrap">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
@@ -73,6 +72,7 @@ export function renderReport(
         <div class="settings-heading"><h2 id="settings-title">表示設定</h2><button id="close-settings" class="icon-button" aria-label="表示設定を閉じる"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>
         <label class="grouping-control">表示単位<select id="grouping" aria-label="表示単位"><option value="service">サービス・アプリ</option><option value="project">プロジェクト</option></select></label>
         <label class="method-toggle"><input id="show-functions" type="checkbox">メソッドを表示</label>
+        <label class="method-toggle"><input id="hide-disconnected" type="checkbox">つながりのない項目を隠す</label>
         <p id="analysis-coverage" class="analysis-coverage"></p>
       </div>
     </div>

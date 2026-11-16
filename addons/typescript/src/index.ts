@@ -587,7 +587,7 @@ export function createTypeScriptAdapter(
         if (found) return found;
         return addNode("entrypoint", `${source(node).path} (module)`, node.getSourceFile(), {
           id: `module:${source(node).path}`,
-          properties: { entrypoint: "module-initialization" },
+          properties: { entrypoint: "module-initialization", display: "detail" },
         });
       };
 

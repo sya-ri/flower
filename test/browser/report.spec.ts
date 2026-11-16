@@ -44,6 +44,78 @@ test.beforeAll(async () => {
     renderReport({ ...snapshot, sources: undefined }, assets),
   );
   await writeFile(join(root, "native.html"), renderReport(fixture(), assets));
+  const large = fixture();
+  large.layers = [
+    { id: "ui", name: "Presentation", depth: 0 },
+    { id: "server", name: "Application", depth: 1 },
+    { id: "records", name: "Persistence", depth: 2 },
+  ];
+  large.projects = [
+    { id: "client", name: "Client", root: "client", layer: "ui" },
+    { id: "backend", name: "Backend", root: "backend", layer: "server" },
+  ];
+  large.services = large.projects.map((item) => ({
+    id: item.id,
+    projectId: item.id,
+    name: item.name,
+    root: item.root,
+    addresses: {},
+    bindings: [],
+  }));
+  const template = large.nodes[0];
+  const edge = large.edges[0];
+  large.nodes = [
+    {
+      ...template,
+      id: "records",
+      label: "records",
+      projectId: "backend",
+      serviceId: "backend",
+      kind: "store",
+      layer: "records",
+    },
+  ];
+  large.edges = [];
+  for (let index = 0; index < 80; index++) {
+    for (const owner of large.projects) {
+      const id = `${owner.id}-${index}`;
+      large.nodes.push({
+        ...template,
+        id,
+        label: id,
+        projectId: owner.id,
+        serviceId: owner.id,
+        kind: owner.id === "client" ? "screen" : "api",
+        layer: owner.layer!,
+      });
+      large.nodes.push({
+        ...template,
+        id: `handler-${id}`,
+        label: `handler-${id}`,
+        projectId: owner.id,
+        serviceId: owner.id,
+        kind: "function",
+        layer: owner.layer!,
+      });
+      large.edges.push({ ...edge, id: `call-${id}`, from: id, to: `handler-${id}` });
+      large.edges.push({
+        ...edge,
+        id: `target-${id}`,
+        from: `handler-${id}`,
+        to: owner.id === "client" ? `backend-${index}` : "records",
+      });
+    }
+  }
+  large.nodes.push({
+    ...template,
+    id: "isolated",
+    label: "Disconnected screen",
+    projectId: "client",
+    serviceId: "client",
+    kind: "screen",
+    layer: "ui",
+  });
+  await writeFile(join(root, "large.html"), renderReport(large, assets));
 });
 
 test.afterAll(async () => {
@@ -149,4 +221,52 @@ test("native event entrypoints use the same graph, sidebar and detail interactio
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "全体に戻す", exact: true }).click();
   await expect(page.locator("#details")).toBeHidden();
+});
+
+test("large reports drill into lanes, search across scopes, and optionally hide isolated entries", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(pathToFileURL(join(root, "large.html")).href);
+  await expect(page.locator("html")).toHaveAttribute("data-ready", "true");
+  await expect(page.locator("#project-name")).toHaveCount(0);
+  await expect(page.locator("#graph")).toHaveAttribute("data-node-count", "3");
+  await expect(page.locator("#graph-list button[data-node]")).toHaveCount(0);
+  await page.getByRole("button", { name: "拡大", exact: true }).click();
+  const camera = await page.locator("#graph").getAttribute("data-viewport");
+  await page.locator("#graph-list button[data-group]").filter({ hasText: "Client" }).click();
+  await expect(page.locator("#graph")).toHaveAttribute("data-viewport", camera!);
+  await expect(page.locator("#graph")).toHaveAttribute("data-node-count", "3");
+  await expect(page.locator("#graph-list button[data-node]")).toHaveCount(81);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "表示設定", exact: true }).click();
+  await page.getByRole("checkbox", { name: "つながりのない項目を隠す", exact: true }).check();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#graph-list button[data-node]")).toHaveCount(80);
+  const navigationCamera = await page.locator("#graph").getAttribute("data-viewport");
+  await page.getByRole("combobox", { name: /検索/ }).fill("backend-17");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#graph")).toHaveAttribute("data-selected", "backend-17");
+  await expect(
+    page.locator("#graph-list button[data-group]").filter({ hasText: "Backend" }),
+  ).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await page
+    .locator("#graph-list button[data-node]")
+    .filter({ hasText: /^backend-17$/ })
+    .hover();
+  await expect(
+    page.locator("#graph-list button[data-node]").filter({ hasText: /^backend-18$/ }),
+  ).toHaveAttribute("data-highlighted", "false");
+  await page.getByRole("button", { name: "全体に戻す", exact: true }).click();
+  await expect(page.locator("#graph")).toHaveAttribute("data-node-count", "3");
+  await expect(page.locator("#graph")).toHaveAttribute("data-viewport", navigationCamera!);
+  await page.getByRole("combobox", { name: /検索/ }).fill("Disconnected screen");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#graph")).toHaveAttribute("data-selected", "isolated");
+  await expect(
+    page.locator("#graph-list button[data-node]").filter({ hasText: "Disconnected screen" }),
+  ).toBeVisible();
+  expect(errors).toEqual([]);
 });

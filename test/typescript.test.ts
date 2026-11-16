@@ -51,7 +51,7 @@ function Screen(){ return <div/>; }`,
   assert.equal(call.file, "api/routes.ts");
   assert.equal(snapshot.nodes.find((node) => node.id === call.to)!.file, "api/data.ts");
   assert.equal(
-    inspect(snapshot).clientDataProcessing.find((item) => item.dataTransforms === 2)?.file,
+    inspect(snapshot).dataProcessing.find((item) => item.dataTransforms === 2)?.file,
     "web/load.ts",
   );
   assert.equal(snapshot.sources, undefined);

@@ -1,58 +1,77 @@
-import type { DisplayEdge, GraphNode, Snapshot } from "../model.ts";
+import type { DisplayEdge, GraphLayer, GraphNode, Snapshot } from "../model.ts";
 
 /**
- * Source groups and deployed groups use the same layout and selection contract.
+ * One source owner within one architectural lane, or a lane's shared resources.
  */
 export interface ViewGroup {
   /**
-   * Compound-node identity shared by both grouping modes.
+   * Stable display identity used by navigation and overview summaries.
    */
   id: string;
 
   /**
-   * Human-readable name used in navigation, search, and graph details.
+   * Owner or resource-lane label shown in the graph and sidebar.
    */
   label: string;
 
   /**
-   * Ownership scope relative to the analyzed workspace root.
+   * Relative source root, empty for resources without their own source scope.
    */
   root: string;
 
   /**
-   * Source nodes owned by this group; storage and external resources remain outside it.
+   * Architectural lane shared by the group's members.
+   */
+  layer: string;
+
+  /**
+   * Resources use lane ownership rather than an implementation container.
+   */
+  resources: boolean;
+
+  /**
+   * Original graph nodes represented by this group.
    */
   members: GraphNode[];
 }
 
 /**
- * Storage and external resources sit outside source/deployment containers.
+ * Split implementation owners by lane; resources follow their configured placement.
  */
 export function viewGroups(snapshot: Snapshot, grouping: "project" | "service"): ViewGroup[] {
-  const resources = new Set(["store", "external"]);
-  return grouping === "service"
-    ? snapshot.services.map((item) => ({
-        id: `group-${item.id}`,
-        label: item.name,
-        root: snapshot.projects.find((project) => project.id === item.projectId)!.root,
-        members: snapshot.nodes.filter(
-          (node) => node.serviceId === item.id && !resources.has(node.kind),
-        ),
-      }))
-    : snapshot.projects.map((item) => ({
-        id: `group-${item.id}`,
-        label: item.name,
-        root: item.root,
-        members: snapshot.nodes.filter(
-          (node) => node.projectId === item.id && !resources.has(node.kind),
-        ),
-      }));
+  const owners =
+    grouping === "service"
+      ? snapshot.services.map((item) => ({
+          id: item.id,
+          label: item.name,
+          root: snapshot.projects.find((project) => project.id === item.projectId)!.root,
+        }))
+      : snapshot.projects.map((item) => ({ id: item.id, label: item.name, root: item.root }));
+  const result = new Map<string, ViewGroup>();
+  const ownerMap = new Map(owners.map((item) => [item.id, item]));
+  const layerNames = new Map(snapshot.layers?.map((item) => [item.id, item.name]));
+  for (const node of snapshot.nodes) {
+    const resources = node.kind === "store" || node.kind === "external";
+    const owner = ownerMap.get(grouping === "service" ? node.serviceId : node.projectId)!;
+    const id = resources ? `resources:${node.layer}` : `group:${owner.id}:${node.layer}`;
+    const group = result.get(id) ?? {
+      id,
+      label: resources ? (layerNames.get(node.layer) ?? node.layer) : owner.label,
+      root: resources ? "" : owner.root,
+      layer: node.layer,
+      resources,
+      members: [],
+    };
+    group.members.push(node);
+    result.set(id, group);
+  }
+  return orderGroups([...result.values()], snapshot.edges);
 }
 
 /**
- * Keep related services in dependency order, with deterministic fallback for cycles.
+ * Keep related owners in dependency order, with deterministic fallback for cycles.
  */
-function orderGroups(groups: ViewGroup[], edges: DisplayEdge[]): ViewGroup[] {
+function orderGroups(groups: ViewGroup[], edges: Pick<DisplayEdge, "from" | "to">[]): ViewGroup[] {
   const ownership = new Map(
     groups.flatMap((group) => group.members.map((node) => [node.id, group.id] as const)),
   );
@@ -74,23 +93,60 @@ function orderGroups(groups: ViewGroup[], edges: DisplayEdge[]): ViewGroup[] {
 }
 
 /**
- * Assign stable lanes and non-overlapping group rows for arbitrary adapter output.
+ * Honor configured lane depths; unconfigured lanes follow observed dependencies.
+ */
+export function viewLayers(
+  nodes: GraphNode[],
+  edges: DisplayEdge[],
+  configured: GraphLayer[] = [],
+): GraphLayer[] {
+  const result = [...configured];
+  const defined = new Set(result.map((item) => item.id));
+  const pending = [...new Set(nodes.map((node) => node.layer))]
+    .filter((id) => !defined.has(id))
+    .sort();
+  const byId = new Map(nodes.map((node) => [node.id, node.layer]));
+  let depth = result.length ? Math.max(...result.map((item) => item.depth)) + 1 : 0;
+  while (pending.length) {
+    const available = pending.filter(
+      (id) =>
+        !edges.some(
+          (edge) =>
+            byId.get(edge.to) === id &&
+            byId.get(edge.from) !== id &&
+            pending.includes(byId.get(edge.from)!),
+        ),
+    );
+    const next = available.length ? available : [pending[0]];
+    for (const id of next) {
+      result.push({ id, name: id, depth });
+      pending.splice(pending.indexOf(id), 1);
+    }
+    depth++;
+  }
+  return result.sort((a, b) => a.depth - b.depth || a.name.localeCompare(b.name));
+}
+
+/**
+ * Position owners vertically within configured horizontal lanes, without fixed resource columns.
  */
 export function layoutGraph(
   groups: ViewGroup[],
   nodes: GraphNode[],
   edges: DisplayEdge[],
   width: number,
+  configured: GraphLayer[] = [],
+  compact = false,
 ) {
-  const methods = nodes.some((node) => node.kind === "function");
-  const diagramWidth = Math.max(methods ? 1760 : 1360, width);
-  const columns = {
-    entrance: 146,
-    client: 410,
-    api: methods ? 820 : 650,
-    service: 1120,
-    resource: diagramWidth - 120,
-  };
+  const methods = nodes.some(
+    (node) => node.kind === "function" || node.properties?.display === "detail",
+  );
+  const layers = viewLayers(nodes, edges, configured).filter((layer) =>
+    nodes.some((node) => node.layer === layer.id),
+  );
+  const depths = [...new Set(layers.map((layer) => layer.depth))];
+  const gap = Math.max(methods ? 650 : 420, Math.min(520, width / Math.max(1, depths.length)));
+  const laneX = new Map(layers.map((layer) => [layer.id, 150 + depths.indexOf(layer.depth) * gap]));
   const visible = new Set(nodes.map((node) => node.id));
   const active = groups
     .map((group) => ({ ...group, members: group.members.filter((node) => visible.has(node.id)) }))
@@ -109,78 +165,44 @@ export function layoutGraph(
       y: number;
     }
   >();
-  const categories = new Map<string, "client" | "service" | "mixed">();
+  const nextRow = new Map<number, number>();
   for (const group of active) {
-    const entrance = group.members.some(
-      (node) =>
-        node.kind === "screen" ||
-        (node.kind === "entrypoint" && node.properties?.entrypoint !== "module-initialization") ||
-        node.layer === "client",
+    const x = laneX.get(group.layer)!;
+    const start = nextRow.get(x) ?? 120;
+    let primary = 0,
+      detail = 0;
+    for (const node of [...group.members].sort(
+      (a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.id.localeCompare(b.id),
+    )) {
+      const detailed = node.kind === "function" || node.properties?.display === "detail";
+      positions.set(node.id, {
+        x: x + (detailed ? 290 : 0),
+        y: start + (detailed ? detail++ : primary++) * 96,
+      });
+    }
+    const summary = group.members.length === 1 && group.members[0].properties?.summary === true;
+    nextRow.set(
+      x,
+      start +
+        (summary || (compact && Math.max(primary, detail) <= 1)
+          ? 108
+          : Math.max(primary, detail) * 96 + 110),
     );
-    const api = group.members.some((node) => node.kind === "api");
-    categories.set(group.id, entrance && api ? "mixed" : entrance ? "client" : "service");
   }
-  let clientY = 110,
-    serviceY = 110,
-    mixedY = 110;
-  for (const group of orderGroups(active, edges).sort(
-    (a, b) => Number(categories.get(a.id) === "mixed") - Number(categories.get(b.id) === "mixed"),
-  )) {
-    const category = categories.get(group.id)!;
-    const start =
-      category === "mixed"
-        ? Math.max(clientY, serviceY, mixedY)
-        : category === "client"
-          ? clientY
-          : serviceY;
-    const buckets = new Map<number, GraphNode[]>();
-    for (const node of group.members) {
-      const x =
-        node.kind === "screen" ||
-        (node.kind === "entrypoint" &&
-          (category === "client" || node.properties?.entrypoint !== "module-initialization"))
-          ? columns.entrance
-          : node.kind === "api" || node.kind === "entrypoint"
-            ? columns.api
-            : node.layer === "client" || category === "client"
-              ? columns.client
-              : columns.service;
-      const bucket = buckets.get(x) ?? [];
-      bucket.push(node);
-      buckets.set(x, bucket);
-    }
-    let rows = 1;
-    for (const [x, bucket] of buckets) {
-      bucket.sort(
-        (a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.id.localeCompare(b.id),
-      );
-      bucket.forEach((node, index) => positions.set(node.id, { x, y: start + index * 104 }));
-      rows = Math.max(rows, bucket.length);
-    }
-    const next = start + rows * 104 + 100;
-    if (category === "mixed") mixedY = next;
-    else if (category === "client") clientY = next;
-    else serviceY = next;
-  }
-  const resources = nodes
-    .filter((node) => node.kind === "store" || node.kind === "external")
-    .map((node) => {
-      const callers = edges
-        .filter((edge) => edge.to === node.id)
-        .map((edge) => positions.get(edge.from)?.y)
-        .filter((value): value is number => value !== undefined);
+  return {
+    positions,
+    groups: active,
+    layers: depths.map((depth) => {
+      const peers = layers.filter((layer) => layer.depth === depth);
       return {
-        node,
-        preferred: callers.length ? callers.reduce((sum, y) => sum + y, 0) / callers.length : 110,
+        id: `depth:${depth}`,
+        name: peers.map((layer) => layer.name).join(" · "),
+        depth,
+        x: laneX.get(peers[0].id)!,
+        y: 22,
       };
-    })
-    .sort((a, b) => a.preferred - b.preferred || a.node.id.localeCompare(b.node.id));
-  let resourceY = 14;
-  for (const { node, preferred } of resources) {
-    resourceY = Math.max(resourceY + 96, preferred);
-    positions.set(node.id, { x: columns.resource, y: resourceY });
-  }
-  return { positions, groups: active };
+    }),
+  };
 }
 
 /**

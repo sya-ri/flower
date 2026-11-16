@@ -19,6 +19,11 @@ export interface Snapshot {
   projects: Project[];
 
   /**
+   * User-defined architectural lanes; equal depths share a horizontal position.
+   */
+  layers?: GraphLayer[];
+
+  /**
    * Deployment ownership and address metadata available for connection matching.
    */
   services: Service[];
@@ -142,7 +147,27 @@ export type Runtime = string;
 /**
  * Placement works for native clients, local plugins, servers and external systems.
  */
-export type Layer = "client" | "service" | "data" | "external" | "local" | "unknown";
+export type Layer = string;
+
+/**
+ * Architectural placement is configured independently of languages and resource kinds.
+ */
+export interface GraphLayer {
+  /**
+   * Identifier referenced by projects, node placement rules, and graph nodes.
+   */
+  id: string;
+
+  /**
+   * Lane heading shown in the human-readable report.
+   */
+  name: string;
+
+  /**
+   * Nonnegative lane depth, increasing from left to right.
+   */
+  depth: number;
+}
 
 /**
  * Every source-derived node can be revisited without embedding source code.
@@ -441,6 +466,20 @@ export function parseSnapshot(value: unknown): Snapshot {
   for (const key of ["projects", "services", "nodes", "edges", "diagnostics", "unresolved"])
     if (!Array.isArray(value[key])) throw new Error(`Invalid snapshot: ${key}`);
   const projects = value.projects as unknown[];
+  if (
+    value.layers !== undefined &&
+    (!Array.isArray(value.layers) ||
+      !value.layers.every(
+        (item) =>
+          record(item) &&
+          text(item.id) &&
+          item.id.length > 0 &&
+          text(item.name) &&
+          natural(item.depth),
+      ) ||
+      new Set(value.layers.map((item) => item.id)).size !== value.layers.length)
+  )
+    throw new Error("Invalid layers");
   if (!projects.every((item) => record(item) && [item.id, item.name, item.root].every(text)))
     throw new Error("Invalid projects");
   const projectIds = new Set(projects.map((item) => (item as Project).id));
@@ -473,9 +512,7 @@ export function parseSnapshot(value: unknown): Snapshot {
         ["screen", "entrypoint", "api", "function", "store", "external"].includes(
           item.kind as string,
         ) &&
-        ["client", "service", "data", "external", "local", "unknown"].includes(
-          item.layer as string,
-        ) &&
+        text(item.layer) &&
         (item.endpoint === undefined ||
           (record(item.endpoint) &&
             text(item.endpoint.protocol) &&

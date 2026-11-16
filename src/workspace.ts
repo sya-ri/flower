@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, matchesGlob, relative, resolve, sep } from "node:path";
-import type { Diagnostic, Layer, Project, Service } from "./model.ts";
+import type { Diagnostic, GraphLayer, Layer, NodeKind, Project, Service } from "./model.ts";
 import type { AnalysisContext, SourceFile } from "./analysis-types.ts";
 
 /**
@@ -48,6 +48,30 @@ export interface ResolverConfig {
  * Declarative source ownership, add-ons, and input selection independent of language.
  */
 export interface FlowerConfig {
+  /**
+   * Architectural lane names and horizontal depths, independent of runtime and protocol.
+   */
+  layers?: GraphLayer[];
+
+  /**
+   * Ordered placement overrides; the last matching rule wins after project placement.
+   */
+  layerRules?: {
+    /**
+     * Destination layer defined in the same configuration.
+     */
+    layer: string;
+
+    /**
+     * Optional source-project root restricting this placement rule.
+     */
+    project?: string;
+
+    /**
+     * Optional graph role, allowing resources to occupy independently chosen lanes.
+     */
+    kind?: NodeKind;
+  }[];
   /**
    * Protocol resolvers executed after every analyzer has contributed its evidence.
    */
@@ -203,10 +227,7 @@ export function parseConfig(input: unknown): FlowerConfig {
           typeof item.root === "string" &&
           (item.name === undefined || typeof item.name === "string") &&
           (item.runtime === undefined || typeof item.runtime === "string") &&
-          (item.layer === undefined ||
-            ["client", "service", "data", "external", "local", "unknown"].includes(
-              item.layer as string,
-            )),
+          (item.layer === undefined || (typeof item.layer === "string" && item.layer.length > 0)),
       ))
   )
     throw new Error("Invalid project configuration");
@@ -235,6 +256,7 @@ export function parseConfig(input: unknown): FlowerConfig {
           strings(item.command) &&
           item.command.length > 0 &&
           strings(item.extensions) &&
+          (item.discovery === undefined || typeof item.discovery === "boolean") &&
           item.extensions.every((extension) => /^\.[\w]+$/.test(extension)),
       ))
   )
@@ -254,6 +276,44 @@ export function parseConfig(input: unknown): FlowerConfig {
   )
     throw new Error("Invalid resolver configuration");
   const config = input as FlowerConfig;
+  if (
+    input.layers !== undefined &&
+    (!Array.isArray(input.layers) ||
+      !input.layers.every(
+        (item) =>
+          object(item) &&
+          typeof item.id === "string" &&
+          item.id.length > 0 &&
+          typeof item.name === "string" &&
+          Number.isSafeInteger(item.depth) &&
+          (item.depth as number) >= 0,
+      ) ||
+      new Set(input.layers.map((item) => item.id)).size !== input.layers.length)
+  )
+    throw new Error("Invalid layer configuration");
+  const layerIds = new Set(config.layers?.map((item) => item.id));
+  if (
+    input.layerRules !== undefined &&
+    (!Array.isArray(input.layerRules) ||
+      !input.layerRules.every(
+        (item) =>
+          object(item) &&
+          layerIds.has(item.layer as string) &&
+          (item.project === undefined || typeof item.project === "string") &&
+          (item.kind === undefined ||
+            ["screen", "entrypoint", "api", "function", "store", "external"].includes(
+              item.kind as string,
+            )),
+      ))
+  )
+    throw new Error("Invalid layer placement rules");
+  if (
+    config.layers?.length &&
+    config.projects?.some((item) => item.layer && !layerIds.has(item.layer))
+  )
+    throw new Error("Project refers to an undefined layer");
+  for (const rule of config.layerRules ?? [])
+    if (rule.project !== undefined) rule.project = configRoot(rule.project);
   for (const item of [...(config.projects ?? []), ...(config.services ?? [])])
     item.root = configRoot(item.root);
   for (const [label, values] of [

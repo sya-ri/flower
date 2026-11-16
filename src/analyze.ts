@@ -1,5 +1,5 @@
 import { extname } from "node:path";
-import { discover, loadConfig, type FlowerConfig } from "./workspace.ts";
+import { discover, loadConfig, parseConfig, type FlowerConfig } from "./workspace.ts";
 import { executableAddon } from "./addon.ts";
 import { configuredResolvers } from "./addon-runtime.ts";
 import { linkRequests, type RequestResolver } from "./link.ts";
@@ -40,7 +40,7 @@ export interface AnalyzeOptions {
  * Coordinate discovery, language adapters and protocol resolvers without web assumptions.
  */
 export async function analyze(root: string, options: AnalyzeOptions = {}): Promise<Snapshot> {
-  const config = options.config ?? (await loadConfig(root));
+  const config = parseConfig(options.config ?? (await loadConfig(root)));
   if ((config.addons?.length || config.resolvers?.length) && !options.allowAddons)
     throw new Error("Executable add-ons require --allow-addons (review flower.config.json first)");
   const adapters = [
@@ -67,6 +67,7 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     schemaVersion: 1,
     project: workspace.name,
     projects: workspace.projects,
+    ...(config.layers ? { layers: config.layers } : {}),
     services: workspace.services,
     nodes: [],
     edges: [],
@@ -117,6 +118,18 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     ...(await configuredResolvers(config.resolvers ?? [], root, snapshot, requests)),
   ]);
   snapshot.nodes.sort((a, b) => a.id.localeCompare(b.id));
+  const owners = new Map(snapshot.projects.map((item) => [item.id, item]));
+  const definedLayers = new Set(config.layers?.map((item) => item.id));
+  for (const node of snapshot.nodes) {
+    const owner = owners.get(node.projectId);
+    if (owner?.layer && definedLayers.has(owner.layer)) node.layer = owner.layer;
+    for (const rule of config.layerRules ?? [])
+      if (
+        (!rule.project || rule.project === owner?.root) &&
+        (!rule.kind || rule.kind === node.kind)
+      )
+        node.layer = rule.layer;
+  }
   const edges = new Map<string, Snapshot["edges"][number]>();
   for (const edge of snapshot.edges) {
     const previous = edges.get(edge.id);

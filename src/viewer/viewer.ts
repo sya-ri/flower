@@ -1,7 +1,8 @@
 import cytoscape from "cytoscape";
-import type { Core, ElementDefinition, StylesheetStyle } from "cytoscape";
-import { neighbors, project, trace } from "../graph.ts";
-import { layoutGraph, routeBelow, viewGroups } from "./layout.ts";
+import type { Core, ElementDefinition, Position, StylesheetStyle } from "cytoscape";
+import { neighbors, trace } from "../graph.ts";
+import { layoutGraph, routeBelow, viewGroups, viewLayers } from "./layout.ts";
+import { primaryNode, projectView } from "./projection.ts";
 import type { GraphEdge, GraphNode, NodeKind, Snapshot, SourceLocation } from "../model.ts";
 
 /**
@@ -118,9 +119,66 @@ let current: string | null = null;
 /**
  * Reveal functions initially only when no higher-level entry points are available.
  */
-let showFunctions = !snapshot.nodes.some((node) =>
-  ["screen", "entrypoint", "api"].includes(node.kind),
+let showFunctions = !snapshot.nodes.some(
+  (node) => primaryNode(node) && ["screen", "entrypoint", "api"].includes(node.kind),
 );
+
+/**
+ * Large workspaces open as a scope overview; source JSON remains complete.
+ */
+const overview = snapshot.nodes.length > 800 || snapshot.nodes.filter(primaryNode).length > 120;
+
+/**
+ * Drill into one scope while retaining summarized neighbors in the same graph.
+ */
+let expandedGroup: string | null = null;
+
+/**
+ * Sidebar disclosure has no effect on diagram geometry or viewport.
+ */
+let expandedListGroup: string | null = null;
+
+/**
+ * The explicitly selected entry bounds the detail graph to its source paths.
+ */
+let focusNode: string | null = null;
+
+/**
+ * Restore the overview camera after exploring individual entries.
+ */
+let overviewViewport: {
+  /**
+   * Overview scale before entry navigation.
+   */
+  zoom: number;
+
+  /**
+   * Overview translation before entry navigation.
+   */
+  pan: Position;
+} | null = null;
+
+/**
+ * Incoming or outgoing evidence determines isolation even when methods are hidden.
+ */
+const connectedNodes = new Set(
+  snapshot.edges.flatMap((edge) => (edge.from === edge.to ? [] : [edge.from, edge.to])),
+);
+
+/**
+ * Optional isolation filtering concerns source relationships rather than caller counts.
+ */
+let hideDisconnected = false;
+
+/**
+ * Immutable membership indexes are reused across selection and hover events.
+ */
+const groupCache = new Map<string, ReturnType<typeof viewGroups>>();
+
+/**
+ * Rendered identities and their original memberships share the current projection.
+ */
+let visible: ReturnType<typeof projectView>;
 
 /**
  * Keep source ownership separate from deployment units; start in service view.
@@ -246,6 +304,30 @@ const styles: StylesheetStyle[] = [
       "text-max-width": "600px",
     },
   },
+  {
+    selector: "node[kind = 'summary']",
+    style: {
+      width: 290,
+      height: 68,
+      "font-size": 17,
+      "font-weight": 600,
+      "text-max-width": "266px",
+      "border-width": 1.7,
+    },
+  },
+  {
+    selector: "node[kind = 'layer']",
+    style: {
+      width: 1,
+      height: 1,
+      "background-opacity": 0,
+      "border-width": 0,
+      "font-size": 18,
+      "font-weight": 600,
+      "text-max-width": "500px",
+      events: "no",
+    },
+  },
   { selector: "node.project-related", style: { "border-color": "#829bb9", "border-width": 1.6 } },
   {
     selector: "edge",
@@ -322,7 +404,8 @@ const styles: StylesheetStyle[] = [
  * Group source nodes by deployment unit or project root.
  */
 function groups() {
-  return viewGroups(snapshot, grouping);
+  if (!groupCache.has(grouping)) groupCache.set(grouping, viewGroups(snapshot, grouping));
+  return groupCache.get(grouping)!;
 }
 
 /**
@@ -339,22 +422,46 @@ function callersFor(id: string) {
  * Collapsed and expanded edges refer to the same underlying source relationships.
  */
 function rebuild(fit = true) {
-  const visible = project(snapshot, showFunctions);
+  visible = projectView(snapshot, groups(), {
+    overview,
+    expanded: expandedGroup,
+    focus: focusNode,
+    showFunctions,
+    hideDisconnected,
+  });
   element("empty-graph").hidden = visible.nodes.length > 0;
-  const layout = layoutGraph(groups(), visible.nodes, visible.edges, element("graph").clientWidth);
-  const elements: ElementDefinition[] = layout.groups.map((item) => ({
-    data: { id: item.id, label: item.label, kind: "group" },
-  }));
+  const layout = layoutGraph(
+    visible.groups,
+    visible.nodes,
+    visible.edges,
+    element("graph").clientWidth,
+    snapshot.layers,
+    overview,
+  );
+  const parents = new Map(
+    layout.groups
+      .filter((item) => !visible.summaries.has(item.id))
+      .flatMap((item) => item.members.map((node) => [node.id, item.id] as const)),
+  );
+  const elements: ElementDefinition[] = layout.groups
+    .filter((item) => !visible.summaries.has(item.id))
+    .map((item) => ({
+      data: { id: item.id, label: item.label, kind: "group" },
+    }));
+  elements.push(
+    ...layout.layers.map((layer) => ({
+      data: { id: `lane:${layer.id}`, label: layer.name, kind: "layer" },
+      position: { x: layer.x, y: layer.y },
+    })),
+  );
   elements.push(
     ...visible.nodes.map((node) => ({
       data: {
         id: node.id,
-        label: displayLabel(node),
-        kind: node.kind,
+        label: visible.summaries.has(node.id) ? node.label : displayLabel(node),
+        kind: visible.summaries.has(node.id) ? "summary" : node.kind,
         unresolved: unresolvedTarget(node) ? 1 : 0,
-        ...(node.kind !== "store" && node.kind !== "external"
-          ? { parent: `group-${grouping === "service" ? node.serviceId : node.projectId}` }
-          : {}),
+        ...(parents.has(node.id) ? { parent: parents.get(node.id) } : {}),
       },
       position: layout.positions.get(node.id),
     })),
@@ -367,6 +474,7 @@ function rebuild(fit = true) {
         target: edge.to,
         edgeIds: edge.edgeIds,
         inferred: edge.inferred ? 1 : 0,
+        summarized: visible.summaries.has(edge.from) || visible.summaries.has(edge.to),
       },
     })),
   );
@@ -395,6 +503,8 @@ function rebuild(fit = true) {
     edge.addClass("vertical-transition");
   });
   buildList(visible.nodes);
+  element("graph").dataset.nodeCount = String(visible.nodes.length);
+  element("graph").dataset.edgeCount = String(visible.edges.length);
   if (fit && visible.nodes.length) fitGraph();
   highlight(pinned);
   updateViewport();
@@ -405,6 +515,7 @@ function rebuild(fit = true) {
  */
 function highlight(id: string | null) {
   current = id;
+  const highlightedNodes = new Set<string>();
   element("graph").dataset.active = id ?? "";
   graph.batch(() => {
     graph.elements().removeClass("faded upstream downstream active project-related");
@@ -421,22 +532,35 @@ function highlight(id: string | null) {
       if (direction === "up" && !group && ["screen", "entrypoint"].includes(node?.kind ?? ""))
         continue;
       const path = trace(snapshot, seeds, direction);
-      for (const item of path.nodes) result.nodes.add(item);
+      for (const item of path.nodes) {
+        result.nodes.add(item);
+        highlightedNodes.add(item);
+      }
       for (const item of path.edges) result.edges.add(item);
     }
-    graph.elements().not("node[kind = 'group']").addClass("faded");
+    graph.elements().not("node[kind = 'group'], node[kind = 'layer']").addClass("faded");
     for (const [result, name] of [
       [up, "upstream"],
       [down, "downstream"],
     ] as const) {
-      for (const nodeId of result.nodes) {
-        const item = graph.getElementById(nodeId);
-        item.removeClass("faded").addClass(name);
-        item.parent().addClass("project-related");
-      }
+      graph.nodes().forEach((item) => {
+        const members = visible.summaries.get(item.id());
+        if (
+          members
+            ? members.some((member) => result.nodes.has(member.id))
+            : result.nodes.has(item.id())
+        ) {
+          item.removeClass("faded").addClass(name);
+          item.parent().addClass("project-related");
+        }
+      });
       graph.edges().forEach((edge) => {
         const edgeIds: string[] = edge.data("edgeIds");
-        if (edgeIds.every((edgeId) => result.edges.has(edgeId)))
+        if (
+          edge.data("summarized")
+            ? edgeIds.some((edgeId) => result.edges.has(edgeId))
+            : edgeIds.every((edgeId) => result.edges.has(edgeId))
+        )
           edge.removeClass("faded").addClass(name);
       });
     }
@@ -446,9 +570,7 @@ function highlight(id: string | null) {
     "button[data-node]",
   )) {
     button.setAttribute("aria-pressed", String(button.dataset.node === pinned));
-    button.dataset.highlighted = String(
-      !id || !graph.getElementById(button.dataset.node!).hasClass("faded"),
-    );
+    button.dataset.highlighted = String(!id || highlightedNodes.has(button.dataset.node!));
   }
   for (const button of element("graph-list").querySelectorAll<HTMLButtonElement>(
     "button[data-group]",
@@ -462,32 +584,75 @@ function highlight(id: string | null) {
 function buildList(nodes: GraphNode[]) {
   const list = element("graph-list");
   list.replaceChildren();
-  const sections = [
-    ...groups().map((item) => ({
-      id: item.id,
-      label: item.label,
-      nodes: nodes.filter((node) => item.members.some((member) => member.id === node.id)),
-    })),
-    {
-      id: "",
-      label: "保存先・外部システム",
-      nodes: nodes.filter((node) => node.kind === "store" || node.kind === "external"),
-    },
-  ];
-  for (const group of sections) {
-    const matching = group.nodes;
-    if (!matching.length) continue;
-    const heading = document.createElement("h2");
-    if (group.id) {
-      const button = document.createElement("button");
-      button.className = "group-title";
-      button.dataset.group = group.id;
-      button.setAttribute("aria-pressed", "false");
-      button.textContent = group.label;
-      button.addEventListener("click", () => selectGroup(group.id));
-      heading.append(button);
-    } else heading.textContent = group.label;
+  const visibleIds = new Set(nodes.map((node) => node.id));
+  const depths = new Map(
+    viewLayers(nodes, visible.edges, snapshot.layers).map((item) => [item.id, item.depth]),
+  );
+  const ordered = (overview ? groups() : visible.groups).toSorted((a, b) => {
+    return (
+      (depths.get(a.layer) ?? 0) - (depths.get(b.layer) ?? 0) ||
+      a.layer.localeCompare(b.layer) ||
+      a.label.localeCompare(b.label)
+    );
+  });
+  let previousLayer: string | null = null;
+  for (const group of ordered) {
+    const collapsed = overview && expandedListGroup !== group.id;
+    const eligible = group.members.filter(
+      (node) => !hideDisconnected || connectedNodes.has(node.id),
+    );
+    const hasPrimary = eligible.some(primaryNode);
+    const matching = overview
+      ? eligible.filter((node) => showFunctions || primaryNode(node) || !hasPrimary)
+      : group.members.filter((node) => visibleIds.has(node.id) && !visible.summaries.has(node.id));
+    if (!eligible.length || (!matching.length && !collapsed)) continue;
+    if (previousLayer !== group.layer) {
+      const layer = document.createElement("h2");
+      layer.className = "layer-heading";
+      layer.textContent =
+        snapshot.layers?.find((item) => item.id === group.layer)?.name ?? group.layer;
+      list.append(layer);
+      previousLayer = group.layer;
+    }
+    const heading = document.createElement("h3");
+    const groupButton = document.createElement("button");
+    groupButton.className = "group-title";
+    groupButton.dataset.group = group.id;
+    groupButton.setAttribute("aria-pressed", "false");
+    const contentId = `list:${group.id}`;
+    if (overview) {
+      groupButton.setAttribute("aria-expanded", String(!collapsed));
+      groupButton.setAttribute("aria-controls", contentId);
+    }
+    groupButton.textContent = `${collapsed ? "› " : ""}${group.label}`;
+    groupButton.addEventListener("click", () => {
+      if (overview) {
+        expandedListGroup = expandedListGroup === group.id ? null : group.id;
+        const scrollTop = list.scrollTop;
+        buildList(visible.nodes);
+        highlight(pinned);
+        list.scrollTop = scrollTop;
+        element("graph-list")
+          .querySelector<HTMLButtonElement>(`button[data-group="${CSS.escape(group.id)}"]`)
+          ?.focus();
+      } else selectGroup(group.id);
+    });
+    groupButton.addEventListener("pointerenter", () => {
+      if (!pinned) highlight(group.id);
+    });
+    groupButton.addEventListener("pointerleave", () => {
+      if (!pinned) highlight(null);
+    });
+    groupButton.addEventListener("focus", () => {
+      if (!pinned) highlight(group.id);
+    });
+    heading.append(groupButton);
     list.append(heading);
+    const content = document.createElement("div");
+    content.id = contentId;
+    content.hidden = collapsed;
+    list.append(content);
+    if (collapsed) continue;
     for (const node of matching) {
       const button = document.createElement("button");
       button.textContent = displayLabel(node);
@@ -503,7 +668,7 @@ function buildList(nodes: GraphNode[]) {
         if (!pinned) highlight(node.id);
       });
       button.addEventListener("click", () => select(node.id));
-      list.append(button);
+      content.append(button);
     }
   }
 }
@@ -512,6 +677,7 @@ function buildList(nodes: GraphNode[]) {
  * Insert labels and source as DOM text rather than interpreting them as HTML.
  */
 function select(id: string) {
+  if (!graph.getElementById(id).length) revealNode(id);
   element("group-members").hidden = true;
   element("connections-panel").classList.remove("group-summary");
   pinned = id;
@@ -553,14 +719,7 @@ function select(id: string) {
       const label = document.createElement("span");
       label.textContent = related.label;
       button.append(relation, label);
-      button.addEventListener("click", () => {
-        if (!graph.getElementById(related.id).length) {
-          showFunctions = true;
-          element<HTMLInputElement>("show-functions").checked = true;
-          rebuild(false);
-        }
-        select(related.id);
-      });
+      button.addEventListener("click", () => select(related.id));
       container.append(button);
     }
     if (!container.childElementCount) {
@@ -588,13 +747,17 @@ function select(id: string) {
  */
 function selectGroup(id: string) {
   const group = groups().find((item) => item.id === id)!;
+  if (overview) {
+    expandedListGroup = id;
+    buildList(visible.nodes);
+  }
   pinned = id;
   element("graph").dataset.selected = id;
   element("details").hidden = false;
   element("detail-title").textContent = group.label;
   element("detail-project").textContent = group.root;
   element("detail-runtime").textContent =
-    grouping === "service" ? "サービス・アプリ" : "プロジェクト";
+    snapshot.layers?.find((item) => item.id === group.layer)?.name ?? group.layer;
   element("detail-location").textContent = group.root;
   element("detail-confidence").textContent = "";
   element("source-tab").hidden = true;
@@ -614,7 +777,7 @@ function selectGroup(id: string) {
   }
   fillGroupItems(
     element("members"),
-    group.members.filter((node) => node.kind !== "function" || showFunctions),
+    group.members.filter((node) => primaryNode(node) || showFunctions),
   );
   buildCallsites(callersFor(id));
   switchTab("connections");
@@ -640,14 +803,7 @@ function fillGroupItems(container: HTMLElement, nodes: GraphNode[]) {
     const label = document.createElement("span");
     label.textContent = displayLabel(node);
     button.append(context, label);
-    button.addEventListener("click", () => {
-      if (!graph.getElementById(node.id).length) {
-        showFunctions = true;
-        element<HTMLInputElement>("show-functions").checked = true;
-        rebuild(false);
-      }
-      select(node.id);
-    });
+    button.addEventListener("click", () => select(node.id));
     container.append(button);
   }
   if (!nodes.length) container.textContent = "なし";
@@ -762,6 +918,15 @@ function clearSelection() {
  * Hover does not trigger this adjustment or change node positions.
  */
 function keepSelectionVisible() {
+  const selectedGroup =
+    pinned && groups().some((group) => group.id === pinned) ? graph.getElementById(pinned) : null;
+  if (selectedGroup?.length) {
+    const box = selectedGroup.renderedBoundingBox();
+    if (box.h > graph.height() - 120) {
+      graph.panBy({ x: 40 - box.x1, y: 40 - box.y1 });
+      return;
+    }
+  }
   if (pinned && graph.zoom() < 0.45) {
     const selected = graph.getElementById(pinned).renderedPosition();
     graph.zoom({ level: 0.75, renderedPosition: selected });
@@ -790,6 +955,7 @@ function keepSelectionVisible() {
  */
 function updateViewport() {
   element("zoom-level").textContent = `${Math.round(graph.zoom() * 100)}%`;
+  element("graph").dataset.viewport = JSON.stringify({ zoom: graph.zoom(), pan: graph.pan() });
 }
 
 /**
@@ -797,6 +963,11 @@ function updateViewport() {
  */
 function fitGraph() {
   graph.fit(undefined, 45);
+  if (graph.zoom() < 0.65) {
+    graph.zoom(0.65);
+    const box = graph.elements().boundingBox();
+    graph.pan({ x: 45 - box.x1 * graph.zoom(), y: 45 - box.y1 * graph.zoom() });
+  }
   if (graph.zoom() > 1.08)
     graph.zoom({ level: 1.08, renderedPosition: { x: graph.width() / 2, y: graph.height() / 2 } });
 }
@@ -845,20 +1016,39 @@ function updateSearch() {
 /**
  * Reveal methods before navigating to a function selected through search.
  */
-function chooseSearch(id: string) {
+function revealNode(id: string) {
   const node = snapshot.nodes.find((item) => item.id === id)!;
-  if (node.kind === "function") {
+  if (!primaryNode(node)) {
     showFunctions = true;
     element<HTMLInputElement>("show-functions").checked = true;
   }
+  if (
+    hideDisconnected &&
+    !snapshot.edges.some((edge) => edge.from !== edge.to && (edge.from === id || edge.to === id))
+  ) {
+    hideDisconnected = false;
+    element<HTMLInputElement>("hide-disconnected").checked = false;
+  }
+  if (overview) {
+    if (!focusNode) overviewViewport = { zoom: graph.zoom(), pan: { ...graph.pan() } };
+    focusNode = id;
+    expandedGroup = groups().find((group) => group.members.some((item) => item.id === id))!.id;
+    expandedListGroup = expandedGroup;
+  }
+  rebuild(!overview);
+}
+
+/**
+ * Search reveals the selected node's scope before opening its source evidence.
+ */
+function chooseSearch(id: string) {
   element<HTMLInputElement>("search").value = "";
   updateSearch();
-  rebuild();
+  revealNode(id);
   select(id);
   element("graph").focus();
 }
 
-element("project-name").textContent = snapshot.project;
 element("analysis-coverage").textContent =
   `解析済み ${snapshot.coverage.analyzed} / ${snapshot.coverage.files} ファイル ・ 未解決 ${snapshot.unresolved.length}`;
 graph = cytoscape({
@@ -883,7 +1073,7 @@ graph.on("mouseout", "node", () => {
   if (!pinned) highlight(null);
 });
 graph.on("tap", "node", (event) => {
-  if (event.target.data("kind") === "group") selectGroup(event.target.id());
+  if (["group", "summary"].includes(event.target.data("kind"))) selectGroup(event.target.id());
   else select(event.target.id());
 });
 graph.on("tap", (event) => {
@@ -894,12 +1084,27 @@ graph.on("pan zoom", updateViewport);
 document.querySelector(".brand")!.addEventListener("click", (event) => {
   event.preventDefault();
   clearSelection();
-  rebuild();
+  expandedGroup = null;
+  returnToOverview();
 });
-element("reset").addEventListener("click", () => {
+/**
+ * Return to the original overview scale and position after following a source entry.
+ */
+function returnToOverview() {
   clearSelection();
-  rebuild();
-});
+  expandedGroup = null;
+  expandedListGroup = null;
+  focusNode = null;
+  const camera = overviewViewport;
+  overviewViewport = null;
+  rebuild(!camera);
+  if (camera) {
+    graph.zoom(camera.zoom);
+    graph.pan(camera.pan);
+  }
+}
+
+element("reset").addEventListener("click", returnToOverview);
 element("close-details").addEventListener("click", () => {
   clearSelection();
   element("graph").focus();
@@ -924,13 +1129,22 @@ element("zoom-level").addEventListener("click", () =>
 );
 element("show-functions").addEventListener("change", () => {
   showFunctions = element<HTMLInputElement>("show-functions").checked;
-  if (!showFunctions && snapshot.nodes.find((node) => node.id === pinned)?.kind === "function")
-    clearSelection();
+  const node = snapshot.nodes.find((node) => node.id === pinned);
+  if (!showFunctions && node && !primaryNode(node)) clearSelection();
+  rebuild();
+});
+element("hide-disconnected").addEventListener("change", () => {
+  hideDisconnected = element<HTMLInputElement>("hide-disconnected").checked;
+  clearSelection();
   rebuild();
 });
 element("grouping").addEventListener("change", () => {
   grouping = element<HTMLSelectElement>("grouping").value as "project" | "service";
   clearSelection();
+  expandedGroup = null;
+  expandedListGroup = null;
+  focusNode = null;
+  overviewViewport = null;
   rebuild();
 });
 element("show-list").addEventListener("click", () =>
@@ -989,12 +1203,13 @@ document.addEventListener("keydown", (event) => {
 element("graph").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && current) {
     event.preventDefault();
-    select(current);
+    if (groups().some((group) => group.id === current)) selectGroup(current);
+    else select(current);
     return;
   }
   if (!event.key.startsWith("Arrow")) return;
   event.preventDefault();
-  const nodes = project(snapshot, showFunctions).nodes;
+  const nodes = visible.nodes;
   const active = nodes.find((node) => node.id === current);
   const position = active ? graph.getElementById(active.id).position() : null;
   const next = position

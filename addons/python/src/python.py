@@ -195,7 +195,7 @@ def analyze(context):
 
         def source(self, node):
             """Return the lexical implementation or its module-initialization entry point."""
-            return self.owner or add_node(self.path, trees[self.path], 'entrypoint', f'{self.path} (module)', id=f'module:{self.path}', properties={'entrypoint': 'module-initialization'})
+            return self.owner or add_node(self.path, trees[self.path], 'entrypoint', f'{self.path} (module)', id=f'module:{self.path}', properties={'entrypoint': 'module-initialization', 'display': 'detail'})
 
         def visit_FunctionDef(self, node):
             """Traverse a body under its own symbol and restore the surrounding lexical scope."""

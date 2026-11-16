@@ -50,7 +50,9 @@ export function trace(
  * Collapse method chains without enumerating exponentially many paths.
  */
 export function project(snapshot: Snapshot, showFunctions: boolean) {
-  const nodes = snapshot.nodes.filter((node) => showFunctions || node.kind !== "function");
+  const nodes = snapshot.nodes.filter(
+    (node) => showFunctions || (node.kind !== "function" && node.properties?.display !== "detail"),
+  );
   if (showFunctions)
     return {
       nodes,
@@ -173,14 +175,15 @@ export function inspect(snapshot: Snapshot) {
         fanIn: new Set((incoming.get(node.id) ?? []).map((edge) => edge.from)).size,
         fanOut: new Set((outgoing.get(node.id) ?? []).map((edge) => edge.to)).size,
       })),
-    clientDataProcessing: snapshot.nodes
-      .filter((node) => node.layer === "client" && (node.metrics?.dataTransforms ?? 0) > 0)
+    dataProcessing: snapshot.nodes
+      .filter((node) => (node.metrics?.dataTransforms ?? 0) > 0)
       .map((node) => {
         const path = trace(snapshot, node.id, "down");
         return {
           id: node.id,
           file: node.file,
           line: node.line,
+          layer: node.layer,
           dataTransforms: node.metrics!.dataTransforms,
           apis: [...path.nodes].filter((id) => byId.get(id)?.kind === "api"),
           edges: [...path.edges],
