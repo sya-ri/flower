@@ -24,7 +24,7 @@ export interface LanguageAdapter {
 }
 
 /** Project roots carry configuration scope; deployment metadata carries HTTP identity. */
-export interface AnalysisContext { root: string; files: SourceFile[]; projects: Project[]; services: Service[] }
+export interface AnalysisContext { root: string; files: SourceFile[]; projects: Project[]; services: Service[]; previous?: { nodes: GraphNode[]; edges: GraphEdge[] } }
 
 /** Empty fragments make unsupported-file handling explicit at adapter boundaries. */
 export function emptyFragment(): AnalysisFragment {

@@ -16,8 +16,9 @@
 標準入力には 1 個の JSON オブジェクトを渡します。
 
 ```ts
-{ protocolVersion: 1, root, projects, services, files }
+{ protocolVersion: 1, root, projects, services, files, previous }
 // files: { path, absolute, text, projectId, serviceId }[]
+// previous: { nodes, edges } — 先に動いた解析器の結果
 ```
 
 標準出力は 1 個の JSON 応答に限定し、ログは標準エラーへ書きます。
@@ -32,7 +33,13 @@
 }
 ```
 
-応答は [AnalysisFragment](../src/adapters/types.ts) と [共通モデル](../src/model.ts) に従います。ノード ID は応答内で一意にし、ソース位置はルートからの相対パスと 1 始まりの行番号で返します。`kind` は `screen`・`entrypoint`・`api`・`function`・`store`・`external`、`runtime` は自由な文字列です。イベント・コマンド・ライフサイクルなどの入口は `entrypoint`、関係の種類は `edges[].kind` と `evidence` で表します。
+応答は [AnalysisFragment](../src/adapters/types.ts) と [共通モデル](../src/model.ts) に従います。ノード ID は応答内で一意にし、ソース位置はルートからの相対パスと 1 始まりの行番号で返します。列番号を返す場合も 1 始まりの UTF-16 単位とし、末尾は範囲の直後を指します。同じ行にある複数の呼び出しも区別してください。標準入出力の文字コードは UTF-8 です。
+
+`kind` は `screen`・`entrypoint`・`api`・`function`・`store`・`external`、`runtime` は自由な文字列です。イベント・コマンド・ライフサイクルなどの入口は `entrypoint`、関係の種類は `edges[].kind` と `evidence` で表します。
+
+既存の解析結果へ意味を付けるアドオンは、`previous` 内のノード ID を辺の接続先・接続元に使えます。既存ノードは再出力せず、新しいノードと辺だけを返します。標準解析器を置き換える場合は `disabledAnalyzers: ["typescript"]` や `["python"]` を設定し、代替アドオンには別の ID を付けます。
+
+ノード・辺の ID にはアドオン ID などの名前空間を付け、他の解析器と衝突しないようにします。同じ ID で異なる根拠を返すと、黙って上書きせずエラーにします。
 
 他言語・他サービスへの接続は `requests` に残せます。`protocol`・`method`・`address`・`from`・`serviceId`・`file`・`line`・`evidence` を指定し、接続先が既知なら `targetServiceId` も付けます。全解析器の終了後に照合します。未対応のプロトコルや曖昧な宛先は外部ノードと未解決理由として保持します。
 

@@ -8,6 +8,7 @@ import { runProcess } from "../src/addon.ts";
 import { linkRequests } from "../src/link.ts";
 import { httpResolver } from "../src/resolvers/http.ts";
 import { fixture } from "./helpers.ts";
+import { createTypeScriptAdapter } from "../src/adapters/typescript.ts";
 
 test("a non-web executable add-on returns native entrypoints through JSON", async t => {
   const root = await mkdtemp(join(tmpdir(), "flower-addon-"));
@@ -56,4 +57,17 @@ test("unknown protocols remain visible and custom resolvers can link them", () =
   linkRequests(linked, [request], [{ protocol: "ipc", resolve: () => ({ targets: ["handler"] }) }]);
   assert.equal(linked.edges.at(-1)!.kind, "ipc");
   assert.equal(linked.edges.at(-1)!.to, "handler");
+});
+
+test("framework add-ons overlay existing symbols without duplicating language parsers", async t => {
+  const root = await mkdtemp(join(tmpdir(), "flower-overlay-"));
+  t.after(async () => { assert.ok(root.startsWith(resolve(tmpdir()))); await rm(root, { recursive: true, force: true }); });
+  await writeFile(join(root, "main.ts"), "export function onStart() {}\n");
+  const script = `let data='';for await(const chunk of process.stdin)data+=chunk;const input=JSON.parse(data),file=input.files[0],target=input.previous.nodes.find(n=>n.label==='onStart');const node={id:'lifecycle',kind:'entrypoint',label:'start',runtime:'native',layer:'local',language:'typescript',file:file.path,line:1,projectId:file.projectId,serviceId:file.serviceId};console.log(JSON.stringify({protocolVersion:1,analysis:{nodes:[node],edges:[{id:'registration',from:node.id,to:target.id,kind:'lifecycle',confidence:'resolved',evidence:'overlay-test',file:file.path,line:1}],requests:[],unresolved:[],diagnostics:[],analyzedFiles:[file.path]}}));`;
+  const config = { addons: [{ id: "lifecycle-overlay", command: [process.execPath, "-e", script], extensions: [".ts"] }] };
+  const snapshot = await analyze(root, { config, adapters: [createTypeScriptAdapter()], allowAddons: true });
+  assert.ok(snapshot.edges.some(edge => edge.kind === "lifecycle" && snapshot.nodes.find(node => node.id === edge.to)?.label === "onStart"));
+  const disabled = await analyze(root, { adapters: [createTypeScriptAdapter()], config: { disabledAnalyzers: ["typescript"] } });
+  assert.equal(disabled.coverage.analyzed, 0);
+  assert.ok(disabled.diagnostics.some(item => item.code === "NO_ANALYZER"));
 });

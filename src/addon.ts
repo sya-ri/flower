@@ -35,8 +35,9 @@ export function parseFragment(response: unknown, context: AnalysisContext): Anal
   if (!envelope || envelope.protocolVersion !== 1 || !envelope.analysis || typeof envelope.analysis !== "object") throw new Error("Unsupported analyzer protocolVersion (expected 1)");
   const fragment = envelope.analysis;
   if (![fragment.nodes, fragment.edges, fragment.requests, fragment.diagnostics, fragment.unresolved, fragment.analyzedFiles].every(Array.isArray)) throw new Error("Incomplete analyzer fragment");
-  parseSnapshot({ schemaVersion: 1, project: "fragment", projects: context.projects, services: context.services, nodes: fragment.nodes, edges: fragment.edges, diagnostics: fragment.diagnostics, unresolved: fragment.unresolved, coverage: { files: 0, analyzed: 0, languages: {} } });
-  const nodeIds = new Set(fragment.nodes!.map(node => node.id));
+  const combinedNodes = [...context.previous?.nodes ?? [], ...fragment.nodes!];
+  parseSnapshot({ schemaVersion: 1, project: "fragment", projects: context.projects, services: context.services, nodes: combinedNodes, edges: fragment.edges, diagnostics: fragment.diagnostics, unresolved: fragment.unresolved, coverage: { files: 0, analyzed: 0, languages: {} } });
+  const nodeIds = new Set(combinedNodes.map(node => node.id));
   const fileNames = new Set(context.files.map(file => file.path));
   if (!fragment.analyzedFiles!.every(path => typeof path === "string" && fileNames.has(path))) throw new Error("Analyzer claimed a file outside its inputs");
   if (!fragment.requests!.every(request => request && nodeIds.has(request.from) && typeof request.protocol === "string" && typeof request.method === "string" && typeof request.address === "string" && typeof request.evidence === "string" && context.services.some(service => service.id === request.serviceId) && (request.targetServiceId === undefined || context.services.some(service => service.id === request.targetServiceId)) && fileNames.has(request.file) && Number.isSafeInteger(request.line) && request.line > 0)) throw new Error("Invalid analyzer boundary requests");

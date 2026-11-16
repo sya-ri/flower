@@ -12,7 +12,8 @@ export interface AnalyzeOptions { config?: FlowerConfig; adapters?: LanguageAdap
 export async function analyze(root: string, options: AnalyzeOptions = {}): Promise<Snapshot> {
   const workspace = await discover(root, options.config);
   if (workspace.config.addons?.length && !options.allowAddons) throw new Error("Executable add-ons require --allow-addons (review flower.config.json first)");
-  const adapters = [...options.adapters ?? [], ...(workspace.config.addons ?? []).map(executableAddon)];
+  const adapters = [...options.adapters ?? [], ...(workspace.config.addons ?? []).map(executableAddon)].filter(adapter => !workspace.config.disabledAnalyzers?.includes(adapter.id));
+  if (new Set(adapters.map(adapter => adapter.id)).size !== adapters.length) throw new Error("Duplicate analyzer ID");
   const snapshot: Snapshot = { schemaVersion: 1, project: workspace.name, projects: workspace.projects, services: workspace.services, nodes: [], edges: [], diagnostics: [...workspace.diagnostics], unresolved: [], coverage: { files: workspace.files.length, analyzed: 0, languages: {} } };
   const requests: BoundaryRequest[] = [];
   const analyzed = new Set<string>();
@@ -21,7 +22,7 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     const files = workspace.files.filter(file => adapter.extensions.includes(extname(file.path).toLowerCase()));
     if (!files.length) continue;
     for (const file of files) claimed.add(file.path);
-    const fragment = await adapter.analyze({ ...workspace, files });
+    const fragment = await adapter.analyze({ root: workspace.root, files, projects: workspace.projects, services: workspace.services, previous: { nodes: [...snapshot.nodes], edges: [...snapshot.edges] } });
     snapshot.nodes.push(...fragment.nodes);
     snapshot.edges.push(...fragment.edges);
     snapshot.diagnostics.push(...fragment.diagnostics);
@@ -39,7 +40,13 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
   snapshot.coverage.analyzed = analyzed.size;
   linkRequests(snapshot, requests, options.resolvers);
   snapshot.nodes.sort((a, b) => a.id.localeCompare(b.id));
-  snapshot.edges = [...new Map(snapshot.edges.map(edge => [edge.id, edge])).values()].sort((a, b) => a.id.localeCompare(b.id));
+  const edges = new Map<string, Snapshot["edges"][number]>();
+  for (const edge of snapshot.edges) {
+    const previous = edges.get(edge.id);
+    if (previous && ["from", "to", "kind", "file", "line", "column", "endLine", "endColumn", "confidence", "evidence"].some(key => previous[key as keyof typeof previous] !== edge[key as keyof typeof edge])) throw new Error(`Conflicting edge identity: ${edge.id}`);
+    edges.set(edge.id, edge);
+  }
+  snapshot.edges = [...edges.values()].sort((a, b) => a.id.localeCompare(b.id));
   if (options.details) snapshot.sources = Object.fromEntries(workspace.files.filter(file => analyzed.has(file.path)).map(file => [file.path, file.text]));
   return parseSnapshot(snapshot);
 }

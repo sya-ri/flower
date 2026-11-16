@@ -16,6 +16,7 @@ export interface FlowerConfig {
   projects?: { root: string; name?: string; runtime?: string; layer?: Layer }[];
   services?: { root: string; name: string; addresses?: Record<string, string[]>; bindings?: string[] }[];
   addons?: AddonConfig[];
+  disabledAnalyzers?: string[];
 }
 
 /** The scanner reports limitations alongside the exact source inputs. */
@@ -43,6 +44,7 @@ export function parseConfig(input: unknown): FlowerConfig {
   if (input.projects !== undefined && (!Array.isArray(input.projects) || !input.projects.every(item => object(item) && typeof item.root === "string" && (item.name === undefined || typeof item.name === "string") && (item.runtime === undefined || typeof item.runtime === "string") && (item.layer === undefined || ["client", "service", "data", "external", "local", "unknown"].includes(item.layer as string))))) throw new Error("Invalid project configuration");
   if (input.services !== undefined && (!Array.isArray(input.services) || !input.services.every(item => object(item) && typeof item.root === "string" && typeof item.name === "string" && item.name.length > 0 && (item.addresses === undefined || object(item.addresses) && Object.values(item.addresses).every(strings)) && (item.bindings === undefined || strings(item.bindings))))) throw new Error("Invalid service configuration");
   if (input.addons !== undefined && (!Array.isArray(input.addons) || !input.addons.every(item => object(item) && typeof item.id === "string" && strings(item.command) && item.command.length > 0 && strings(item.extensions) && item.extensions.every(extension => /^\.[\w]+$/.test(extension))))) throw new Error("Invalid add-on configuration");
+  if (input.disabledAnalyzers !== undefined && !strings(input.disabledAnalyzers)) throw new Error("Invalid disabledAnalyzers");
   const config = input as FlowerConfig;
   for (const item of [...config.projects ?? [], ...config.services ?? []]) item.root = configRoot(item.root);
   for (const [label, values] of [["project roots", config.projects?.map(item => item.root)], ["service roots", config.services?.map(item => item.root)], ["service names", config.services?.map(item => item.name)], ["add-on IDs", config.addons?.map(item => item.id)]] as const) {
@@ -83,7 +85,7 @@ export async function discover(rootPath: string, configInput?: FlowerConfig): Pr
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") config = {}; else throw error; }
   } else config = parseConfig(config);
   const patterns = ["**/node_modules/**", "**/dist/**", "**/build/**", "**/vendor/**", "**/target/**", "**/prototype/**", ...config.exclude ?? []];
-  if (!config.includeTests) patterns.push("**/*.test.*", "**/*.spec.*", "**/test/**", "**/tests/**", "**/fixtures/**");
+  if (!config.includeTests) patterns.push("**/*.test.*", "**/*.spec.*", "**/*.stories.*", "**/*.story.*", "**/test/**", "**/tests/**", "**/*-tests/**", "**/__tests__/**", "**/e2e/**", "**/fixtures/**");
   const paths = (await listFiles(root, diagnostics)).map(portable).filter(path => !path.split("/").some(part => part.startsWith(".")) && !patterns.some(pattern => matchesGlob(path, pattern)));
   const manifests = paths.filter(path => ["package.json", "pyproject.toml", "build.gradle", "build.gradle.kts", "pom.xml", "Cargo.toml", "go.mod", "Package.swift", "project.pbxproj"].includes(basename(path)));
   const roots = new Set([".", ...manifests.map(path => portable(dirname(path))), ...config.projects?.map(item => item.root) ?? []]);
