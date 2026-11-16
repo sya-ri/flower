@@ -4,13 +4,15 @@
   "private": true,
   "type": "module",
   "description": "FLOWer: source evidence from screens through APIs to data and external systems",
-  "exports": { ".": "./dist/index.js" },
-  "files": ["dist", "README.md", "docs"],
+  "bin": { "flower": "dist/cli.js" },
+  "exports": { ".": { "types": "./dist/types/index.d.ts", "import": "./dist/index.js" } },
+  "files": ["dist", "src", "README.md", "docs"],
   "scripts": {
     "build": "node scripts/build.ts",
     "check": "tsc --noEmit",
+    "pretest": "npm run build",
     "test": "node --test test/*.test.ts",
-    "test:browser": "playwright test"
+    "test:browser": "npm run build && playwright test"
   },
   "dependencies": { "cytoscape": "3.35.0", "typescript": "5.9.3" },
   "devDependencies": { "@playwright/test": "1.65.1", "@types/node": "26.6.6", "esbuild": "0.28.2" },
