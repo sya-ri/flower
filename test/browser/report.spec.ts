@@ -10,6 +10,9 @@ import { webRules, scriptExtensions } from "../rules.ts";
 import { httpResolver } from "../../addons/http/src/index.ts";
 import { renderReport } from "../../src/report.ts";
 import type { Snapshot } from "../../src/model.ts";
+import type { Position, BoundingBox12 } from "cytoscape";
+import { layoutGraph, viewGroups } from "../../src/viewer/layout.ts";
+import { projectView } from "../../src/viewer/projection.ts";
 
 /**
  * Temporary source workspace and generated reports owned by this browser-test worker.
@@ -20,6 +23,11 @@ let root: string;
  * Analyzed fixture used to locate graph identities independently of layout coordinates.
  */
 let snapshot: Snapshot;
+
+/**
+ * Multiple deployment rows exercise paths that initially extend below the visible canvas.
+ */
+let hoverFixture: Snapshot;
 
 test.beforeAll(async () => {
   root = await sourceWorkspace({
@@ -116,6 +124,31 @@ test.beforeAll(async () => {
     layer: "ui",
   });
   await writeFile(join(root, "large.html"), renderReport(large, assets));
+  hoverFixture = structuredClone(large);
+  hoverFixture.projects = [
+    large.projects[0],
+    ...Array.from({ length: 20 }, (_, index) => ({
+      id: `backend-${index}`,
+      name: `Backend ${index}`,
+      root: `backend-${index}`,
+      layer: "server",
+    })),
+  ];
+  hoverFixture.services = hoverFixture.projects.map((item) => ({
+    id: item.id,
+    projectId: item.id,
+    name: item.name,
+    root: item.root,
+    addresses: {},
+    bindings: [],
+  }));
+  for (const node of hoverFixture.nodes)
+    if (node.projectId === "backend") {
+      const index = node.kind === "store" ? 0 : Math.floor(Number(node.id.split("-").at(-1)) / 4);
+      node.projectId = `backend-${index}`;
+      node.serviceId = node.projectId;
+    }
+  await writeFile(join(root, "hover.html"), renderReport(hoverFixture, assets));
 });
 
 test.afterAll(async () => {
@@ -269,4 +302,81 @@ test("large reports drill into lanes, search across scopes, and optionally hide 
     page.locator("#graph-list button[data-node]").filter({ hasText: "Disconnected screen" }),
   ).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("hover brings offscreen dependencies into view, keeps the pointer anchor, and restores the map", async ({
+  page,
+}) => {
+  await page.goto(pathToFileURL(join(root, "hover.html")).href);
+  await expect(page.locator("html")).toHaveAttribute("data-ready", "true");
+  const graph = page.locator("#graph");
+  const camera = (await graph.getAttribute("data-viewport"))!;
+  const viewport = JSON.parse(camera) as {
+    /**
+     * Canvas scale used to locate the fixture's overview anchor.
+     */
+    zoom: number;
+
+    /**
+     * Canvas translation used to locate the fixture's overview anchor.
+     */
+    pan: Position;
+  };
+  const area = (await graph.boundingBox())!;
+  const groups = viewGroups(hoverFixture, "service");
+  const view = projectView(hoverFixture, groups, {
+    overview: true,
+    expanded: null,
+    showFunctions: false,
+    hideDisconnected: false,
+  });
+  const layout = layoutGraph(
+    view.groups,
+    view.nodes,
+    view.edges,
+    area.width,
+    hoverFixture.layers,
+    true,
+  );
+  const client = groups.find((group) => group.label === "Client")!;
+  const point = layout.positions.get(client.id)!;
+  await page.mouse.move(
+    area.x + point.x * viewport.zoom + viewport.pan.x,
+    area.y + point.y * viewport.zoom + viewport.pan.y,
+  );
+  await expect(graph).toHaveAttribute("data-hover-layout", "true");
+  await expect(graph).toHaveAttribute("data-hover-motion", "idle");
+  expect(Number(await graph.getAttribute("data-hover-anchor-drift"))).toBeLessThan(1);
+  const bounds = JSON.parse((await graph.getAttribute("data-related-bounds"))!) as BoundingBox12;
+  expect(bounds.x1).toBeGreaterThanOrEqual(0);
+  expect(bounds.y1).toBeGreaterThanOrEqual(0);
+  expect(bounds.x2).toBeLessThanOrEqual(area.width);
+  expect(bounds.y2).toBeLessThanOrEqual(area.height - 40);
+  await page.mouse.move(700, 30);
+  await expect(graph).toHaveAttribute("data-hover-layout", "false");
+  await expect(graph).toHaveAttribute("data-viewport", camera);
+});
+
+test("reduced motion and interrupted hovers leave no queued movement", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(pathToFileURL(join(root, "hover.html")).href);
+  const graph = page.locator("#graph");
+  const camera = (await graph.getAttribute("data-viewport"))!;
+  const client = page.locator("#graph-list button[data-group]").filter({ hasText: "Client" });
+  await client.hover();
+  await expect(graph).toHaveAttribute("data-hover-layout", "true");
+  await expect(graph).toHaveAttribute("data-hover-motion", "idle");
+  await page.mouse.move(700, 30);
+  await expect(graph).toHaveAttribute("data-hover-layout", "false");
+  await expect(graph).toHaveAttribute("data-viewport", camera);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await client.hover();
+  await page
+    .locator("#graph-list button[data-group]")
+    .filter({ hasText: /^.*Backend 0$/ })
+    .hover();
+  await page.mouse.move(700, 30);
+  await expect(graph).toHaveAttribute("data-hover-layout", "false");
+  await expect(graph).toHaveAttribute("data-hover-motion", "idle");
+  await expect(graph).toHaveAttribute("data-viewport", camera);
 });

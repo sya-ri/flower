@@ -24,7 +24,7 @@ The proposed disclosure opens only the owner's sidebar entries. Selecting an ent
 | Select an owner in the graph          | Inspect the owner's relationships and reveal its sidebar entries.               |
 | Return to the overview                | Restore the overview's saved camera.                                            |
 
-No graph animation is added: reducing simultaneous state changes addresses the underlying problem. A future transition should explain an intentional navigation rather than animate a large, unnecessary reflow. Keyboard actions remain immediate.
+When a hovered dependency path extends outside the canvas, temporarily pack its visible nodes into the viewport. Preserve the graph-hovered node beneath the pointer, keep architectural column order, and animate the positions and camera for 180 ms using Cytoscape's native `ease-in-out-quart` curve. Leaving restores the original map and camera. Superseding hovers retarget from current positions rather than queueing movements. Keyboard actions remain immediate; coarse pointers do not trigger hover packing, and reduced motion applies the result without spatial animation.
 
 ## Basis and validation
 

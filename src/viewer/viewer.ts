@@ -3,6 +3,7 @@ import type { Core, ElementDefinition, Position, StylesheetStyle } from "cytosca
 import { neighbors, trace } from "../graph.ts";
 import { layoutGraph, routeBelow, viewGroups, viewLayers } from "./layout.ts";
 import { primaryNode, projectView } from "./projection.ts";
+import { createHoverLayout } from "./hover-layout.ts";
 import type { GraphEdge, GraphNode, NodeKind, Snapshot, SourceLocation } from "../model.ts";
 
 /**
@@ -115,6 +116,11 @@ let pinned: string | null = null;
  * Currently highlighted node or group, including temporary pointer and keyboard focus.
  */
 let current: string | null = null;
+
+/**
+ * Brief hover intent avoids rearranging the map while the pointer crosses it toward a control.
+ */
+let hoverTimer: ReturnType<typeof setTimeout> | undefined;
 
 /**
  * Reveal functions initially only when no higher-level entry points are available.
@@ -362,6 +368,7 @@ const styles: StylesheetStyle[] = [
   },
   { selector: "node[unresolved = 1]", style: { "border-style": "dashed" } },
   { selector: "node.faded", style: { opacity: 0.17 } },
+  { selector: "node.hover-muted-label", style: { opacity: 0.15 } },
   { selector: "edge.faded", style: { opacity: 0.08 } },
   {
     selector: "node.upstream",
@@ -422,6 +429,7 @@ function callersFor(id: string) {
  * Collapsed and expanded edges refer to the same underlying source relationships.
  */
 function rebuild(fit = true) {
+  hoverLayout.reset();
   visible = projectView(snapshot, groups(), {
     overview,
     expanded: expandedGroup,
@@ -513,7 +521,8 @@ function rebuild(fit = true) {
 /**
  * Combine upstream and downstream traces without following a caller's sibling paths.
  */
-function highlight(id: string | null) {
+function highlight(id: string | null, motion = false, keepAnchor = false) {
+  clearTimeout(hoverTimer);
   current = id;
   const highlightedNodes = new Set<string>();
   element("graph").dataset.active = id ?? "";
@@ -576,6 +585,11 @@ function highlight(id: string | null) {
     "button[data-group]",
   ))
     button.setAttribute("aria-pressed", String(button.dataset.group === pinned));
+  if (!id) hoverLayout.restore(motion);
+  else if (motion)
+    hoverTimer = setTimeout(() => {
+      if (current === id && !pinned) hoverLayout.preview(id, keepAnchor);
+    }, 120);
 }
 
 /**
@@ -627,6 +641,7 @@ function buildList(nodes: GraphNode[]) {
     groupButton.textContent = `${collapsed ? "› " : ""}${group.label}`;
     groupButton.addEventListener("click", () => {
       if (overview) {
+        hoverLayout.restore(false);
         expandedListGroup = expandedListGroup === group.id ? null : group.id;
         const scrollTop = list.scrollTop;
         buildList(visible.nodes);
@@ -638,10 +653,10 @@ function buildList(nodes: GraphNode[]) {
       } else selectGroup(group.id);
     });
     groupButton.addEventListener("pointerenter", () => {
-      if (!pinned) highlight(group.id);
+      if (!pinned) highlight(group.id, true);
     });
     groupButton.addEventListener("pointerleave", () => {
-      if (!pinned) highlight(null);
+      if (!pinned) highlight(null, true);
     });
     groupButton.addEventListener("focus", () => {
       if (!pinned) highlight(group.id);
@@ -659,10 +674,10 @@ function buildList(nodes: GraphNode[]) {
       button.dataset.node = node.id;
       button.setAttribute("aria-pressed", "false");
       button.addEventListener("pointerenter", () => {
-        if (!pinned) highlight(node.id);
+        if (!pinned) highlight(node.id, true);
       });
       button.addEventListener("pointerleave", () => {
-        if (!pinned) highlight(null);
+        if (!pinned) highlight(null, true);
       });
       button.addEventListener("focus", () => {
         if (!pinned) highlight(node.id);
@@ -1030,7 +1045,10 @@ function revealNode(id: string) {
     element<HTMLInputElement>("hide-disconnected").checked = false;
   }
   if (overview) {
-    if (!focusNode) overviewViewport = { zoom: graph.zoom(), pan: { ...graph.pan() } };
+    if (!focusNode) {
+      hoverLayout.restore(false);
+      overviewViewport = { zoom: graph.zoom(), pan: { ...graph.pan() } };
+    }
     focusNode = id;
     expandedGroup = groups().find((group) => group.members.some((item) => item.id === id))!.id;
     expandedListGroup = expandedGroup;
@@ -1064,13 +1082,27 @@ graph = cytoscape({
   boxSelectionEnabled: false,
   selectionType: "single",
 });
+/**
+ * Temporary hover motion shares the graph's own animation and interruption lifecycle.
+ */
+const hoverLayout = createHoverLayout(graph);
+
+element("graph").addEventListener("wheel", () => hoverLayout.restore(false), {
+  capture: true,
+  passive: true,
+});
+
+element("graph").addEventListener("pointerleave", () => {
+  if (!pinned) highlight(null, true);
+});
+
 graph.on("mouseover", "node", (event) => {
   element("graph").style.cursor = "pointer";
-  if (!pinned) highlight(event.target.id());
+  if (!pinned) highlight(event.target.id(), true, true);
 });
 graph.on("mouseout", "node", () => {
   element("graph").style.cursor = "default";
-  if (!pinned) highlight(null);
+  if (!pinned) highlight(null, true);
 });
 graph.on("tap", "node", (event) => {
   if (["group", "summary"].includes(event.target.data("kind"))) selectGroup(event.target.id());
@@ -1112,21 +1144,24 @@ element("close-details").addEventListener("click", () => {
 element("connections-tab").addEventListener("click", () => switchTab("connections"));
 element("source-tab").addEventListener("click", () => switchTab("definition"));
 element("callsites-tab").addEventListener("click", () => switchTab("callsites"));
-element("zoom-in").addEventListener("click", () =>
+element("zoom-in").addEventListener("click", () => {
+  hoverLayout.restore(false);
   graph.zoom({
     level: Math.min(2.4, graph.zoom() * 1.2),
     renderedPosition: { x: graph.width() / 2, y: graph.height() / 2 },
-  }),
-);
-element("zoom-out").addEventListener("click", () =>
+  });
+});
+element("zoom-out").addEventListener("click", () => {
+  hoverLayout.restore(false);
   graph.zoom({
     level: Math.max(0.015, graph.zoom() / 1.2),
     renderedPosition: { x: graph.width() / 2, y: graph.height() / 2 },
-  }),
-);
-element("zoom-level").addEventListener("click", () =>
-  graph.zoom({ level: 1, renderedPosition: { x: graph.width() / 2, y: graph.height() / 2 } }),
-);
+  });
+});
+element("zoom-level").addEventListener("click", () => {
+  hoverLayout.restore(false);
+  graph.zoom({ level: 1, renderedPosition: { x: graph.width() / 2, y: graph.height() / 2 } });
+});
 element("show-functions").addEventListener("change", () => {
   showFunctions = element<HTMLInputElement>("show-functions").checked;
   const node = snapshot.nodes.find((node) => node.id === pinned);
