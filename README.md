@@ -1,4 +1,4 @@
-# FLOWer
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png" /><img src="assets/logo.png" alt="FLOWer" width="660" /></picture></p>
 
 FLOWer combines "flow" and "flower." It analyzes code dependencies from entry points such as screens, events, and commands through functions, APIs, data stores, and external systems, preserving source locations in a shared graph.
 

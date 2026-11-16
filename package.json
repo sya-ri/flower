@@ -10,7 +10,8 @@
     "dist",
     "src",
     "README.md",
-    "docs"
+    "docs",
+    "assets"
   ],
   "type": "module",
   "exports": {
@@ -27,7 +28,8 @@
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "lint": "oxlint --deny-warnings",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "logo": "node scripts/render-logo.ts"
   },
   "dependencies": {
     "cytoscape": "3.35.0",
