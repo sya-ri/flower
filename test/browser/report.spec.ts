@@ -18,7 +18,7 @@ test.beforeAll(async () => {
   root = await sourceWorkspace({
     "web/package.json": '{"name":"web","dependencies":{"react":"*"}}',
     "web/routes.tsx": `import {createFileRoute} from '@tanstack/react-router';import {load,detail} from './load.ts';export const List=createFileRoute('/items')({loader:load});export const Detail=createFileRoute('/detail')({loader:detail});`,
-    "web/load.ts": `export async function load(){\n  const items=await fetch('/api/items');\n  const categories=await fetch('/api/categories');\n  return 'SOURCE_ONLY_MARKER';\n}\nexport async function detail(){\n  return fetch('/api/categories');\n}\n`,
+    "web/load.ts": `export async function load(){\n  const items=await fetch('/api/items');\n  const categories=await fetch('/api/categories');\n  await fetch('/api/missing');\n  return 'SOURCE_ONLY_MARKER';\n}\nexport async function detail(){\n  return fetch('/api/categories');\n}\n`,
     "api/package.json": '{"name":"catalog-api"}',
     "api/main.ts": `import {Hono} from 'hono';const app=new Hono();\napp.get('/api/items',()=>db.prepare('SELECT * FROM items').all());\napp.get('/api/categories',()=>db.prepare('SELECT * FROM categories').all());\n`,
   });
@@ -53,6 +53,8 @@ test("actual analysis renders offline; API hover traces callers without sibling 
   await expect(page.getByRole("tab", { name: "定義", exact: true })).toBeHidden();
   await page.keyboard.press("Escape");
   await expect(page.locator("#details")).toBeHidden();
+  await list.getByRole("button", { name: "未解決: GET /api/missing", exact: true }).click();
+  await expect(page.locator("#detail-confidence")).toHaveText("接続先未解決");
   expect(errors).toEqual([]);
   expect(requests).toEqual([]);
 });

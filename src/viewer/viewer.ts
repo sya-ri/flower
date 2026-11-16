@@ -21,6 +21,12 @@ function runtimeLabel(runtime: string): string { return ({ browser: "ブラウ�
 /** Column numbers distinguish multiple calls to the same function on one line. */
 function locationLabel(location: SourceLocation): string { return `${location.file}:${location.line}${location.column ? `:${location.column}` : ""}`; }
 
+/** An unresolved internal target must not look like a confirmed external system. */
+function unresolvedTarget(node: GraphNode): boolean { return node.kind === "external" && typeof node.properties?.resolution === "string" && node.properties.resolution !== "external-origin"; }
+
+/** Keep uncertainty visible in the diagram, navigation and selected title. */
+function displayLabel(node: GraphNode): string { return unresolvedTarget(node) ? `未解決: ${node.label}` : node.label; }
+
 /**
  * 要素の存在はテンプレートが保証する。
  */
@@ -96,6 +102,7 @@ const styles: StylesheetStyle[] = [
   { selector: "edge", style: { width: 1.35, "line-color": "#aab7c8", "target-arrow-color": "#aab7c8", "target-arrow-shape": "triangle", "arrow-scale": .8, "curve-style": "bezier", "control-point-step-size": 52, "source-endpoint": "90deg", "target-endpoint": "270deg", opacity: .8, "overlay-opacity": 0, events: "no" } },
   { selector: "edge.vertical-transition", style: { "curve-style": "round-segments", "edge-distances": "node-position", "segment-weights": "data(segmentWeights)", "segment-distances": "data(segmentDistances)", "segment-radii": [10] } },
   { selector: "edge[inferred = 1]", style: { "line-style": "dashed", "line-dash-pattern": [7, 5] } },
+  { selector: "node[unresolved = 1]", style: { "border-style": "dashed" } },
   { selector: "node.faded", style: { opacity: .17 } },
   { selector: "edge.faded", style: { opacity: .08 } },
   { selector: "node.upstream", style: { "border-color": "#405acc", "border-width": 2, "background-color": "#edf0ff", color: "#253c9a" } },
@@ -130,7 +137,7 @@ function rebuild(fit = true) {
   element("empty-graph").hidden = visible.nodes.length > 0;
   const layout = layoutGraph(groups(), visible.nodes, visible.edges, element("graph").clientWidth);
   const elements: ElementDefinition[] = layout.groups.map(item => ({ data: { id: item.id, label: item.label, kind: "group" } }));
-  elements.push(...visible.nodes.map(node => ({ data: { id: node.id, label: node.label, kind: node.kind, ...(node.kind !== "store" && node.kind !== "external" ? { parent: `group-${grouping === "service" ? node.serviceId : node.projectId}` } : {}) }, position: layout.positions.get(node.id) })));
+  elements.push(...visible.nodes.map(node => ({ data: { id: node.id, label: displayLabel(node), kind: node.kind, unresolved: unresolvedTarget(node) ? 1 : 0, ...(node.kind !== "store" && node.kind !== "external" ? { parent: `group-${grouping === "service" ? node.serviceId : node.projectId}` } : {}) }, position: layout.positions.get(node.id) })));
   elements.push(...visible.edges.map(edge => ({ data: { id: edge.id, source: edge.from, target: edge.to, edgeIds: edge.edgeIds, inferred: edge.inferred ? 1 : 0 } })));
   graph.batch(() => { graph.elements().remove(); graph.add(elements); });
   graph.edges().forEach(edge => {
@@ -208,7 +215,7 @@ function buildList(nodes: GraphNode[]) {
     list.append(heading);
     for (const node of matching) {
       const button = document.createElement("button");
-      button.textContent = node.label;
+      button.textContent = displayLabel(node);
       button.dataset.node = node.id;
       button.setAttribute("aria-pressed", "false");
       button.addEventListener("pointerenter", () => { if (!pinned) highlight(node.id); });
@@ -230,13 +237,15 @@ function select(id: string) {
   const node = snapshot.nodes.find(item => item.id === id)!;
   element("graph").dataset.selected = id;
   element("details").hidden = false;
-  element("detail-title").textContent = node.label;
-  element("detail-title").title = node.label;
+  element("detail-title").textContent = displayLabel(node);
+  element("detail-title").title = displayLabel(node);
   element("detail-project").textContent = snapshot.projects.find(item => item.id === node.projectId)?.root ?? node.projectId;
   element("detail-runtime").textContent = runtimeLabel(node.runtime);
   element("detail-location").textContent = locationLabel(node);
-  const inferred = snapshot.edges.some(edge => (edge.from === id || edge.to === id) && edge.confidence === "inferred");
-  element("detail-confidence").textContent = inferred ? "推定を含む" : "ソースで解決";
+  const path = trace(snapshot, id, "down");
+  const unresolved = snapshot.unresolved.filter(item => path.nodes.has(item.from)).length;
+  const inferred = snapshot.edges.some(edge => path.edges.has(edge.id) && edge.confidence === "inferred");
+  element("detail-confidence").textContent = unresolvedTarget(node) ? "接続先未解決" : unresolved ? `未解決 ${unresolved}` : inferred ? "推定を含む" : "定義・参照を特定";
   for (const side of ["up", "down"] as const) {
     const container = element(side === "up" ? "incoming" : "outgoing");
     container.replaceChildren();
@@ -308,7 +317,7 @@ function fillGroupItems(container: HTMLElement, nodes: GraphNode[]) {
     context.className = "relation";
     context.textContent = container.id === "members" || node.kind === "store" || node.kind === "external" ? kindLabels[node.kind] : snapshot.services.find(item => item.id === node.serviceId)?.name ?? node.projectId;
     const label = document.createElement("span");
-    label.textContent = node.label;
+    label.textContent = displayLabel(node);
     button.append(context, label);
     button.addEventListener("click", () => { if (!graph.getElementById(node.id).length) { showFunctions = true; element<HTMLInputElement>("show-functions").checked = true; rebuild(false); } select(node.id); });
     container.append(button);
