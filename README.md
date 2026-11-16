@@ -11,10 +11,10 @@ The project's `mise.toml` pins the development environment.
 ```sh
 mise trust
 mise install
-mise exec -- npm ci --ignore-scripts
-mise exec -- npm run check
-mise exec -- npm test
-mise exec -- npm run build
+mise exec -- pnpm install --frozen-lockfile --ignore-scripts
+mise exec -- pnpm run check
+mise exec -- pnpm test
+mise exec -- pnpm run build
 ```
 
 ```sh
@@ -55,14 +55,14 @@ Detected relationships are static dependency candidates. Dynamic calls and ambig
 
 ## Development and distribution
 
-Write project documentation and code documentation comments in English. Use English JSDoc for named functions, module declarations, types, and their members; document Python helpers with docstrings. `npm run check` runs Oxfmt, Oxlint, JSDoc coverage checks, and TypeScript validation. Use `npm run format` to apply formatting.
+Write project documentation, code documentation comments, and commit messages in English. Use Conventional Commits prefixes for commit subjects. Use English JSDoc for named functions, module declarations, types, and their members; document Python helpers with docstrings. `pnpm run check` runs Oxfmt, Oxlint, JSDoc coverage checks, and TypeScript validation. Use `pnpm run format` to apply formatting.
 
 ```sh
-mise exec -- npm run check
-mise exec -- npm test
-mise exec -- npm run build
-mise exec -- npm run test:browser
-mise exec -- npm pack
+mise exec -- pnpm run check
+mise exec -- pnpm test
+mise exec -- pnpm run build
+mise exec -- pnpm run test:browser
+mise exec -- pnpm pack
 ```
 
 Keep examples and tests synthetic, with relative sample paths and reserved `.example` addresses. Store analysis reports from real projects outside this repository.
