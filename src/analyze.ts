@@ -16,9 +16,11 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
   const snapshot: Snapshot = { schemaVersion: 1, project: workspace.name, projects: workspace.projects, services: workspace.services, nodes: [], edges: [], diagnostics: [...workspace.diagnostics], unresolved: [], coverage: { files: workspace.files.length, analyzed: 0, languages: {} } };
   const requests: BoundaryRequest[] = [];
   const analyzed = new Set<string>();
+  const claimed = new Set<string>();
   for (const adapter of adapters) {
     const files = workspace.files.filter(file => adapter.extensions.includes(extname(file.path).toLowerCase()));
     if (!files.length) continue;
+    for (const file of files) claimed.add(file.path);
     const fragment = await adapter.analyze({ ...workspace, files });
     snapshot.nodes.push(...fragment.nodes);
     snapshot.edges.push(...fragment.edges);
@@ -28,7 +30,7 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     for (const file of fragment.analyzedFiles) analyzed.add(file);
   }
   for (const file of workspace.files) {
-    if (!analyzed.has(file.path)) snapshot.diagnostics.push({ code: "NO_ANALYZER", message: `No analyzer claimed ${extname(file.path)}`, file: file.path });
+    if (!analyzed.has(file.path)) snapshot.diagnostics.push({ code: claimed.has(file.path) ? "NOT_ANALYZED" : "NO_ANALYZER", message: claimed.has(file.path) ? "Analyzer did not return analysis for this file" : `No analyzer claimed ${extname(file.path)}`, file: file.path });
     else {
       const language = extname(file.path).toLowerCase();
       snapshot.coverage.languages[language] = (snapshot.coverage.languages[language] ?? 0) + 1;

@@ -1,0 +1,71 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import { analyze } from "../src/analyze.ts";
+import { createTypeScriptAdapter } from "../src/adapters/typescript.ts";
+import { webRules } from "../src/adapters/typescript-web.ts";
+import { httpResolver } from "../src/resolvers/http.ts";
+import { inspect, trace } from "../src/graph.ts";
+import { sourceWorkspace } from "./helpers.ts";
+
+test("TypeScript resolves imported symbols, screens, nested routers and indirect database access", async t => {
+  const root = await sourceWorkspace({
+    "web/package.json": '{"name":"web","dependencies":{"react":"*"}}',
+    "web/routes.tsx": `import { createFileRoute } from '@tanstack/react-router';
+import { load } from './load.ts';
+export const Route=createFileRoute('/items')({loader:load,component:Screen});
+function Screen(){ return <div/>; }`,
+    "web/load.ts": `export async function load(){ const response=await fetch('/api/items');const rows=await response.json();return rows.filter(row=>row.active).map(row=>row.name); }`,
+    "api/package.json": '{"name":"api"}',
+    "api/schema.ts": `import { sqliteTable } from 'drizzle-orm/sqlite-core';export const items=sqliteTable('items',{});`,
+    "api/data.ts": `import {items} from './schema.ts';export function readItems(){return db.select().from(items);}`,
+    "api/routes.ts": `import {Hono} from 'hono';import {readItems} from './data.ts';export const routes=new Hono().get('/items',async()=>readItems());`,
+    "api/main.ts": `import {Hono} from 'hono';import {routes} from './routes.ts';export const app=new Hono().basePath('/api');app.route('/',routes);`,
+  });
+  t.after(async () => { assert.ok(root.startsWith(resolve(tmpdir()))); await rm(root, { recursive: true, force: true }); });
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([webRules])], resolvers: [httpResolver] });
+  const screen = snapshot.nodes.find(node => node.kind === "screen")!;
+  assert.equal(screen.label, "/items");
+  const path = trace(snapshot, screen.id, "down");
+  assert.ok([...path.nodes].some(id => snapshot.nodes.find(node => node.id === id)?.label === "GET /api/items"));
+  assert.ok([...path.nodes].some(id => snapshot.nodes.find(node => node.id === id)?.kind === "store"));
+  const call = snapshot.edges.find(edge => edge.evidence === "typescript-symbol" && snapshot.nodes.find(node => node.id === edge.to)?.label === "readItems")!;
+  assert.equal(call.file, "api/routes.ts");
+  assert.equal(snapshot.nodes.find(node => node.id === call.to)!.file, "api/data.ts");
+  assert.equal(inspect(snapshot).clientDataProcessing.find(item => item.dataTransforms === 2)?.file, "web/load.ts");
+  assert.equal(snapshot.sources, undefined);
+});
+
+test("Hono RPC, worker bindings and raw SQL retain distinct extraction evidence", async t => {
+  const root = await sourceWorkspace({
+    "client.ts": `import {hc} from 'hono/client';const api=hc('https://inventory.example');export async function load(){await api.items[':id'].$get();await env.STATUS.fetch('https://private/status/42');}`,
+    "inventory/main.ts": `import {Hono} from 'hono';const app=new Hono();app.get('/items/:id',()=>db.prepare('SELECT * FROM inventory').all());`,
+    "status/main.ts": `import {Hono} from 'hono';const app=new Hono();app.get('/status/:id',()=>fetch('https://provider.example/status'));`,
+  });
+  t.after(async () => { assert.ok(root.startsWith(resolve(tmpdir()))); await rm(root, { recursive: true, force: true }); });
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([webRules])], resolvers: [httpResolver], config: { services: [{ root: "inventory", name: "inventory", addresses: { http: ["https://inventory.example"] } }, { root: "status", name: "status", bindings: ["STATUS"] }] } });
+  for (const evidence of ["hono-rpc", "service-binding-fetch", "sql-literal-table"]) assert.ok(snapshot.edges.some(edge => edge.evidence === evidence), evidence);
+  const load = snapshot.nodes.find(node => node.label === "load")!;
+  const path = trace(snapshot, load.id, "down");
+  assert.ok([...path.nodes].some(id => snapshot.nodes.find(node => node.id === id)?.label === "inventory"));
+  assert.ok([...path.nodes].some(id => snapshot.nodes.find(node => node.id === id)?.kind === "external"));
+});
+
+test("plain TypeScript needs no web rules, handles recursion and leaves dynamic calls unresolved", async t => {
+  const root = await sourceWorkspace({ "main.ts": `export function onEvent(){ dispatch(action); helper(); } function helper(){helper();}` });
+  t.after(async () => { assert.ok(root.startsWith(resolve(tmpdir()))); await rm(root, { recursive: true, force: true }); });
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  assert.ok(snapshot.nodes.every(node => !["screen", "api"].includes(node.kind)));
+  assert.ok(snapshot.edges.some(edge => edge.from === edge.to));
+  assert.ok(snapshot.unresolved.some(item => item.expression === "dispatch"));
+});
+
+test("a local fetch parameter is not mistaken for network I/O", async t => {
+  const root = await sourceWorkspace({ "main.ts": `export function local(fetch:(value:string)=>string){return fetch('/not-a-network-call');}` });
+  t.after(async () => { assert.ok(root.startsWith(resolve(tmpdir()))); await rm(root, { recursive: true, force: true }); });
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([webRules])], resolvers: [httpResolver] });
+  assert.ok(snapshot.edges.every(edge => edge.kind !== "http"));
+  assert.ok(snapshot.unresolved.some(item => item.expression === "fetch"));
+});

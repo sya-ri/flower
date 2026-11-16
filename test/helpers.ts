@@ -1,4 +1,14 @@
 import type { GraphNode, Snapshot } from "../src/model.ts";
+import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+
+/** Minimal code is parsed without installing or executing target dependencies. */
+export async function sourceWorkspace(files: Record<string, string>): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "flower-source-"));
+  for (const [path, text] of Object.entries(files)) { await mkdir(dirname(join(root, path)), { recursive: true }); await writeFile(join(root, path), text); }
+  return root;
+}
 
 /** A native client/event graph exercises the core without HTTP or web routing. */
 export function fixture(): Snapshot {
