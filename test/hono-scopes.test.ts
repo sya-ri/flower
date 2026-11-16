@@ -128,3 +128,46 @@ export function unrelated(){const object={json:()=>unknownOperation()};return ob
   assert.ok(snapshot.unresolved.some((item) => item.expression === "unknownOperation"));
   assert.ok(snapshot.unresolved.some((item) => item.reason === "cyclic-handler-factory"));
 });
+
+test("source middleware aliases expose Hono identity helper bodies while library handlers remain uncertain", async (t) => {
+  const root = await sourceWorkspace({
+    "app.ts": `import {Hono} from 'hono';import {createMiddleware as define} from 'hono/factory';import {bodyLimit} from 'hono/body-limit';const check=define(async(context,next)=>{db.prepare('SELECT * FROM permissions').all();return next()});function factory(){return define((context,next)=>next())}const app=new Hono().use('*',check,factory(),bodyLimit({maxSize:1000})).get('/records',context=>context.json([]));`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([honoRules, sqlRules])],
+  });
+  const api = snapshot.nodes.find((node) => node.kind === "api")!;
+  const path = trace(snapshot, api.id, "down");
+  assert.ok(snapshot.nodes.some((node) => node.label === "permissions" && path.nodes.has(node.id)));
+  assert.ok(
+    !snapshot.unresolved.some(
+      (item) => item.expression === "check" || item.expression.startsWith("define"),
+    ),
+  );
+  assert.ok(
+    snapshot.unresolved.some((item) => item.reason === "external-route-handler:hono/body-limit"),
+  );
+});
+
+test("Hono dispatch exposes only the mounted app's possible route handlers", async (t) => {
+  const root = await sourceWorkspace({
+    "app.ts": `import {Hono} from 'hono';const publicApp=new Hono().get('/records',()=>db.prepare('SELECT * FROM records').all());const privateApp=new Hono().get('/private',()=>db.prepare('SELECT * FROM secrets').all());export function handle(request){return publicApp.fetch(request)}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([honoRules, sqlRules])],
+  });
+  const owner = snapshot.nodes.find((node) => node.label === "handle")!;
+  const path = trace(snapshot, owner.id, "down");
+  assert.ok(snapshot.nodes.some((node) => node.label === "records" && path.nodes.has(node.id)));
+  assert.ok(!snapshot.nodes.some((node) => node.label === "secrets" && path.nodes.has(node.id)));
+  assert.ok(
+    snapshot.edges.some(
+      (edge) =>
+        edge.from === owner.id &&
+        edge.evidence === "hono-router-dispatch" &&
+        edge.confidence === "inferred",
+    ),
+  );
+});

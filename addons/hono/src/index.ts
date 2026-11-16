@@ -11,6 +11,15 @@ import { joinPath, factoryReturns, connectHandlers } from "@flower-code-analysis
  * Extract Hono routes, middleware, and typed RPC calls without contributing language syntax to the core.
  */
 export function honoRules(c: TypeScriptContext): TypeScriptRule {
+  /**
+   * Hono's identity helper exposes the supplied middleware body without executing its factory.
+   */
+  const unwrapHandler = (handler: ts.Expression): readonly ts.Expression[] | undefined => {
+    if (!ts.isCallExpression(handler)) return;
+    const imported = c.imported(handler.expression);
+    if (imported?.module === "hono/factory" && imported.name === "createMiddleware")
+      return handler.arguments.slice(0, 1);
+  };
   const instances = new Map<
     ts.Node,
     {
@@ -494,7 +503,7 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
             layer: "service",
             endpoint: { protocol: "http", method: route.method, path },
           });
-          connectHandlers(c, entry, route.handlers, "http-route-handler");
+          connectHandlers(c, entry, route.handlers, "http-route-handler", new Set(), unwrapHandler);
           const keys = ancestors(route.router);
           const scoped = scopedRoutes.get(entry.id) ?? { node: entry, roots: new Set<string>() };
           for (const key of keys) scoped.roots.add(key);
@@ -518,7 +527,15 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
               prefixes(item.router).some((prefix) =>
                 path.startsWith(joinPath(prefix, item.path.replace(/\*.*$/, ""))),
               );
-            if (matches) connectHandlers(c, entry, item.handlers, "http-middleware-registration");
+            if (matches)
+              connectHandlers(
+                c,
+                entry,
+                item.handlers,
+                "http-middleware-registration",
+                new Set(),
+                unwrapHandler,
+              );
           }
         }
     },
@@ -527,6 +544,8 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
      */
     call(node) {
       const expression = node.expression;
+      const helper = c.imported(expression);
+      if (helper?.module === "hono/factory" && helper.name === "createMiddleware") return true;
 
       const method = ts.isPropertyAccessExpression(expression) ? expression.name.text : "";
       const callbackDeclaration = c.declaration(expression);
@@ -544,7 +563,23 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
           return true;
       }
 
-      if (ts.isPropertyAccessExpression(expression) && router(expression.expression)) return true;
+      if (ts.isPropertyAccessExpression(expression)) {
+        const application = router(expression.expression);
+        if (application) {
+          if (method === "fetch")
+            for (const route of scopedRoutes.values())
+              if (route.roots.has(application.key))
+                c.addEdge(
+                  c.owner(node),
+                  route.node,
+                  node,
+                  "dispatch",
+                  "inferred",
+                  "hono-router-dispatch",
+                );
+          return true;
+        }
+      }
 
       if (
         /^\$(get|post|put|patch|delete|head|options)$/.test(method) &&

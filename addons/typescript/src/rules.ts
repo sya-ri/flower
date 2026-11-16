@@ -52,6 +52,7 @@ export function connectHandlers(
   handlers: readonly ts.Expression[],
   evidence: string,
   seen = new Set<ts.Node>(),
+  unwrap?: (handler: ts.Expression) => readonly ts.Expression[] | undefined,
 ) {
   for (const handler of handlers) {
     if (seen.has(handler)) {
@@ -64,11 +65,17 @@ export function connectHandlers(
       continue;
     }
     const visited = new Set([...seen, handler]);
+    const unwrapped = unwrap?.(handler);
+    if (unwrapped) {
+      connectHandlers(c, entry, unwrapped, evidence, visited, unwrap);
+      continue;
+    }
     if (ts.isArrayLiteralExpression(handler)) {
-      connectHandlers(c, entry, handler.elements, evidence, visited);
+      connectHandlers(c, entry, handler.elements, evidence, visited, unwrap);
       continue;
     }
     const target = c.target(handler);
+    const declaration = c.declaration(handler);
     if (target) {
       if (entry.kind === "api") {
         target.layer = "service";
@@ -78,6 +85,8 @@ export function connectHandlers(
         target.runtime = entry.runtime;
       }
       c.addEdge(entry, target, handler, "call", "resolved", evidence);
+    } else if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer) {
+      connectHandlers(c, entry, [declaration.initializer], evidence, visited, unwrap);
     } else if (ts.isCallExpression(handler) && c.target(handler.expression)) {
       c.addEdge(
         entry,
@@ -87,19 +96,23 @@ export function connectHandlers(
         "inferred",
         `${evidence}-factory`,
       );
-      connectHandlers(
-        c,
-        entry,
-        factoryReturns(c.declaration(handler.expression)),
-        `${evidence}-returned`,
-        visited,
-      );
-    } else
+      const returned = factoryReturns(c.declaration(handler.expression));
+      if (!returned.length)
+        c.fragment.unresolved.push({
+          from: entry.id,
+          ...c.location(handler),
+          expression: expressionLabel(handler).slice(0, 180),
+          reason: "dynamic-handler-factory",
+        });
+      connectHandlers(c, entry, returned, `${evidence}-returned`, visited, unwrap);
+    } else {
+      const imported = c.imported(ts.isCallExpression(handler) ? handler.expression : handler);
       c.fragment.unresolved.push({
         from: entry.id,
         ...c.location(handler),
         expression: expressionLabel(handler).slice(0, 180),
-        reason: "unresolved-route-handler",
+        reason: imported ? `external-route-handler:${imported.module}` : "unresolved-route-handler",
       });
+    }
   }
 }
