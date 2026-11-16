@@ -50,6 +50,7 @@ export function createHttpResolver(externalOrigins: string[] = []): RequestResol
           )
           .filter(
             (mapping) =>
+              (!services.length || services.includes(mapping.service.id)) &&
               mapping.base.origin === url.origin &&
               (mapping.base.pathname === "/" ||
                 url.pathname === mapping.base.pathname ||
