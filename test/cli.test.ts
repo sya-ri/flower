@@ -19,7 +19,7 @@ async function cli(...args: string[]) {
 
 test("CLI analyzes, renders, traces and inspects a project without source embedding", async (t) => {
   const root = await sourceWorkspace({
-    "main.ts": `export function start(){ return helper(); } function helper(){return 'SOURCE_ONLY_MARKER';}`,
+    "main.ts": `export function start(){ return helper(); } function helper(){return unknownOperation('SOURCE_ONLY_MARKER');}`,
   });
   t.after(async () => {
     assert.ok(root.startsWith(resolve(tmpdir())));
@@ -57,6 +57,10 @@ test("CLI analyzes, renders, traces and inspects a project without source embedd
     2,
   );
   assert.equal(JSON.parse((await cli("inspect", json, "--node", id)).stdout).outgoing.length, 1);
+  const unresolved = JSON.parse((await cli("inspect", json, "--unresolved")).stdout);
+  assert.equal(unresolved[0].count, 1);
+  assert.equal(unresolved[0].examples[0].expression, "unknownOperation");
+  await assert.rejects(cli("inspect", json, "--node", id, "--unresolved"), /not both/);
   await cli("render", json, "--out", join(root, "again.html"));
   await assert.rejects(cli("trace", json, id, "--direction", "sideways"), /up, down or both/);
   await assert.rejects(cli("analyze", root, "--unknown"), /Unknown option/);

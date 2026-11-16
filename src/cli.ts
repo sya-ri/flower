@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { analyze } from "./analyze.ts";
 import { parseConfig, loadConfig } from "./workspace.ts";
 import { parseSnapshot } from "./model.ts";
-import { inspect, trace } from "./graph.ts";
+import { inspect, trace, unresolvedSummary } from "./graph.ts";
 import { renderReport } from "./report.ts";
 
 /**
@@ -16,7 +16,7 @@ const help = `FLOWer
                  [--config flower.config.json] [--allow-addons]
   flower render <snapshot.json> [--out flower.html]
   flower trace <snapshot.json> <node-id> [--direction up|down|both]
-  flower inspect <snapshot.json> [--node node-id]
+  flower inspect <snapshot.json> [--node node-id | --unresolved]
 
 Analyzers and protocol resolvers are optional add-ons; see docs/addons.md.
 --details embeds analyzed source. Default reports and JSON contain locations only.
@@ -28,7 +28,7 @@ Analyzers and protocol resolvers are optional add-ons; see docs/addons.md.
 function argumentsFor(args: string[]) {
   const positionals: string[] = [];
   const flags = new Map<string, string | true>();
-  const booleans = new Set(["details", "allow-addons", "help"]);
+  const booleans = new Set(["details", "allow-addons", "help", "unresolved"]);
   const values = new Set(["out", "json", "config", "direction", "node"]);
   for (let index = 0; index < args.length; index++) {
     const argument = args[index];
@@ -100,7 +100,7 @@ async function main(args: string[]) {
         : command === "trace"
           ? ["direction"]
           : command === "inspect"
-            ? ["node"]
+            ? ["node", "unresolved"]
             : [];
   for (const flag of flags.keys())
     if (!allowed.includes(flag)) throw new Error(`--${flag} is not valid for ${command}`);
@@ -175,6 +175,11 @@ async function main(args: string[]) {
   } else {
     if (positionals.length !== 1) throw new Error("inspect accepts one snapshot file");
     const id = flags.get("node");
+    if (flags.has("unresolved")) {
+      if (id !== undefined) throw new Error("Use --node or --unresolved, not both");
+      console.log(JSON.stringify(unresolvedSummary(snapshot), null, 2));
+      return;
+    }
     if (typeof id === "string") {
       const node = snapshot.nodes.find((node) => node.id === id);
       if (!node) throw new Error(`Unknown node: ${id}`);

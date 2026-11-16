@@ -164,6 +164,7 @@ export function inspect(snapshot: Snapshot) {
     coverage: snapshot.coverage,
     diagnostics: snapshot.diagnostics,
     unresolved: snapshot.unresolved.length,
+    unresolvedByReason: unresolvedSummary(snapshot),
     symbols: snapshot.nodes
       .filter((node) => node.metrics)
       .map((node) => ({
@@ -191,4 +192,24 @@ export function inspect(snapshot: Snapshot) {
       }),
     serviceDependencies: [...coupling.values()].sort((a, b) => b.calls - a.calls),
   };
+}
+
+/**
+ * Rank unresolved reasons with three source occurrences each, keeping full records in the snapshot.
+ */
+export function unresolvedSummary(snapshot: Pick<Snapshot, "unresolved">) {
+  const groups = new Map<string, Snapshot["unresolved"]>();
+  for (const reference of snapshot.unresolved) {
+    const entries = groups.get(reference.reason) ?? [];
+    entries.push(reference);
+    groups.set(reference.reason, entries);
+  }
+  return [...groups]
+    .map(([reason, entries]) => ({
+      reason,
+      count: entries.length,
+      files: new Set(entries.map((entry) => entry.file)).size,
+      examples: entries.slice(0, 3),
+    }))
+    .sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason));
 }

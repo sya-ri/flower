@@ -74,3 +74,32 @@ test("inspection reports client processing evidence without a refactoring verdic
   assert.equal(inspect(snapshot).dataProcessing[0].dataTransforms, 3);
   assert.equal(inspect(snapshot).dataProcessing[0].layer, "presentation");
 });
+
+test("inspection ranks unresolved reasons and retains separate occurrence samples", () => {
+  const snapshot = fixture();
+  snapshot.unresolved = Array.from({ length: 4 }, (_, index) => ({
+    from: snapshot.nodes[0].id,
+    file: index % 2 ? "other.ts" : "main.ts",
+    line: 1,
+    column: index + 1,
+    expression: "callback",
+    reason: "dynamic-call",
+  }));
+  snapshot.unresolved.push({
+    from: snapshot.nodes[0].id,
+    file: "main.ts",
+    line: 2,
+    expression: "request",
+    reason: "unmapped-origin",
+  });
+  const groups = inspect(snapshot).unresolvedByReason;
+  assert.equal(groups[0].reason, "dynamic-call");
+  assert.equal(groups[0].count, 4);
+  assert.equal(groups[0].files, 2);
+  assert.deepEqual(
+    groups[0].examples.map((item) => item.column),
+    [1, 2, 3],
+  );
+  assert.equal(groups[1].count, 1);
+  assert.equal(snapshot.unresolved.length, 5);
+});
