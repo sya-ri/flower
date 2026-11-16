@@ -3,7 +3,9 @@ import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 
-/** Minimal code is parsed without installing or executing target dependencies. */
+/**
+ * Minimal code is parsed without installing or executing target dependencies.
+ */
 export async function sourceWorkspace(files: Record<string, string>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "flower-source-"));
   for (const [path, text] of Object.entries(files)) {
@@ -13,8 +15,13 @@ export async function sourceWorkspace(files: Record<string, string>): Promise<st
   return root;
 }
 
-/** A native client/event graph exercises the core without HTTP or web routing. */
+/**
+ * A native client/event graph exercises the core without HTTP or web routing.
+ */
 export function fixture(): Snapshot {
+  /**
+   * Create native fixture nodes with consistent ownership and source metadata.
+   */
   const node = (
     id: string,
     kind: GraphNode["kind"],

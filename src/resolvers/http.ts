@@ -1,6 +1,8 @@
 import type { RequestResolver } from "../link.ts";
 
-/** Parameterized route syntax is normalized only by the HTTP resolver. */
+/**
+ * Parameterized route syntax is normalized only by the HTTP resolver.
+ */
 function routePattern(path: string): string {
   return (
     path
@@ -20,9 +22,15 @@ function routePattern(path: string): string {
   );
 }
 
-/** Static HTTP patterns remain inferred; configured origins disambiguate services. */
+/**
+ * Static HTTP patterns remain inferred; configured origins disambiguate services.
+ */
 export const httpResolver: RequestResolver = {
   protocol: "http",
+
+  /**
+   * Match static HTTP routes using deployment evidence and retain ambiguous destinations.
+   */
   resolve(request, snapshot) {
     let paths = [request.address.split(/[?#]/)[0]];
     let services = request.targetServiceId ? [request.targetServiceId] : [];

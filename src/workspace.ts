@@ -14,47 +14,143 @@ import {
 import type { Diagnostic, Layer, Project, Service } from "./model.ts";
 import type { AnalysisContext, SourceFile } from "./adapters/types.ts";
 
-/** Add-ons are explicit executable arrays, never shell strings. */
+/**
+ * Add-ons are explicit executable arrays, never shell strings.
+ */
 export interface AddonConfig {
+  /**
+   * Analyzer namespace also used to disable the configured add-on.
+   */
   id: string;
+
+  /**
+   * Executable followed by literal arguments, never interpreted by a shell.
+   */
   command: string[];
+
+  /**
+   * File extensions, including their leading dots, assigned to the analyzer.
+   */
   extensions: string[];
 }
 
-/** Roots and identities are declarative; no analyzed project configuration is executed. */
+/**
+ * Roots and identities are declarative; no analyzed project configuration is executed.
+ */
 export interface FlowerConfig {
+  /**
+   * Human-readable name used to identify this source or deployment scope.
+   */
   name?: string;
+
+  /**
+   * Additional workspace-relative glob patterns excluded from discovery.
+   */
   exclude?: string[];
+
+  /**
+   * Include test and Storybook sources normally excluded during discovery.
+   */
   includeTests?: boolean;
-  projects?: { root: string; name?: string; runtime?: string; layer?: Layer }[];
-  services?: {
+
+  /**
+   * Explicit project roots and optional execution metadata.
+   */
+  projects?: {
+    /**
+     * Ownership scope relative to the analyzed workspace root.
+     */
     root: string;
+
+    /**
+     * Human-readable name used to identify this source or deployment scope.
+     */
+    name?: string;
+
+    /**
+     * Execution-environment label supplied by discovery or the analyzer.
+     */
+    runtime?: string;
+
+    /**
+     * Architectural placement independent of the runtime's display name.
+     */
+    layer?: Layer;
+  }[];
+
+  /**
+   * Deployment roots, protocol addresses, and dependency bindings.
+   */
+  services?: {
+    /**
+     * Ownership scope relative to the analyzed workspace root.
+     */
+    root: string;
+
+    /**
+     * Human-readable name used to identify this source or deployment scope.
+     */
     name: string;
+
+    /**
+     * Known entry addresses grouped by protocol for destination matching.
+     */
     addresses?: Record<string, string[]>;
+
+    /**
+     * Dependency binding names that identify this service at a call site.
+     */
     bindings?: string[];
   }[];
+
+  /**
+   * Configured executable analyzers that run only when explicitly allowed.
+   */
   addons?: AddonConfig[];
+
+  /**
+   * Analyzer identifiers to suppress while composing the analysis pipeline.
+   */
   disabledAnalyzers?: string[];
 }
 
-/** The scanner reports limitations alongside the exact source inputs. */
+/**
+ * The scanner reports limitations alongside the exact source inputs.
+ */
 export interface Workspace extends AnalysisContext {
+  /**
+   * Display name selected from configuration or the analyzed directory.
+   */
   name: string;
+
+  /**
+   * Discovery, parsing, and coverage limitations needed to interpret results.
+   */
   diagnostics: Diagnostic[];
+
+  /**
+   * Validated discovery and analyzer configuration loaded for this workspace.
+   */
   config: FlowerConfig;
 }
 
-/** Normalize identities once for Windows and POSIX consumers. */
+/**
+ * Normalize identities once for Windows and POSIX consumers.
+ */
 export function portable(path: string): string {
   return path.split(sep).join("/");
 }
 
-/** Match ownership by path segments rather than similarly named prefixes. */
+/**
+ * Match ownership by path segments rather than similarly named prefixes.
+ */
 export function within(path: string, root: string): boolean {
   return root === "." || path === root || path.startsWith(`${root}/`);
 }
 
-/** Refuse roots escaping the analyzed checkout, including absolute config paths. */
+/**
+ * Refuse roots escaping the analyzed checkout, including absolute config paths.
+ */
 function configRoot(root: string): string {
   const value = root.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/$/, "") || ".";
   if (isAbsolute(root) || /^[A-Za-z]:/.test(root) || value.split("/").includes(".."))
@@ -62,10 +158,19 @@ function configRoot(root: string): string {
   return value;
 }
 
-/** Runtime validation keeps malformed repository configuration out of discovery. */
+/**
+ * Runtime validation keeps malformed repository configuration out of discovery.
+ */
 export function parseConfig(input: unknown): FlowerConfig {
+  /**
+   * Guard decoded configuration before accessing any options.
+   */
   const object = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
+
+  /**
+   * Accept nonempty strings for command arguments, globs, and configuration identifiers.
+   */
   const strings = (value: unknown): value is string[] =>
     Array.isArray(value) && value.every((item) => typeof item === "string" && item.length > 0);
   if (!object(input)) throw new Error("flower.config.json must be an object");
@@ -136,7 +241,9 @@ export function parseConfig(input: unknown): FlowerConfig {
   return config;
 }
 
-/** Prefer Git's own ignore handling; directory fallback never follows symlinks. */
+/**
+ * Prefer Git's own ignore handling; directory fallback never follows symlinks.
+ */
 async function listFiles(root: string, diagnostics: Diagnostic[]): Promise<string[]> {
   try {
     const { stdout } = await promisify(execFile)(
@@ -177,7 +284,9 @@ async function listFiles(root: string, diagnostics: Diagnostic[]): Promise<strin
   }
 }
 
-/** Discover project and deployment scopes before handing source to any parser. */
+/**
+ * Discover project and deployment scopes before handing source to any parser.
+ */
 export async function discover(rootPath: string, configInput?: FlowerConfig): Promise<Workspace> {
   const root = await realpath(resolve(rootPath));
   const diagnostics: Diagnostic[] = [];
@@ -266,7 +375,15 @@ export async function discover(rootPath: string, configInput?: FlowerConfig): Pr
     }
     projects.push({ id: `project:${projectRoot}`, name, root: projectRoot, runtime, layer });
   }
+
+  /**
+   * Rank the workspace root below every nested ownership scope.
+   */
   const scopeSize = (path: string) => (path === "." ? 0 : path.length);
+
+  /**
+   * Assign a path to the deepest matching source-project root.
+   */
   const owner = (path: string) =>
     projects
       .filter((item) => within(path, item.root))

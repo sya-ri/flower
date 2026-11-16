@@ -12,7 +12,9 @@ import { pythonAdapter } from "./adapters/python.ts";
 import { httpResolver } from "./resolvers/http.ts";
 import { renderReport } from "./report.ts";
 
-/** CLI output remains JSON; human-facing visualization is a separate standalone artifact. */
+/**
+ * CLI output remains JSON; human-facing visualization is a separate standalone artifact.
+ */
 const help = `FLOWer
   flower analyze [root] [--out flower.html] [--json flower.json] [--details]
                  [--config flower.config.json] [--allow-addons]
@@ -25,7 +27,9 @@ Additional languages and platforms use executable add-ons; see docs/addons.md.
 --details embeds analyzed source. Default reports and JSON contain locations only.
 `;
 
-/** Parse flags explicitly so typos never silently change output or enable execution. */
+/**
+ * Parse flags explicitly so typos never silently change output or enable execution.
+ */
 function argumentsFor(args: string[]) {
   const positionals: string[] = [];
   const flags = new Map<string, string | true>();
@@ -47,7 +51,9 @@ function argumentsFor(args: string[]) {
   return { positionals, flags };
 }
 
-/** Read bundled assets at runtime; their contents are embedded into the report. */
+/**
+ * Read bundled assets at runtime; their contents are embedded into the report.
+ */
 async function html(snapshot: ReturnType<typeof parseSnapshot>) {
   return renderReport(snapshot, {
     script: await readFile(new URL("./assets/viewer.js", import.meta.url), "utf8"),
@@ -55,7 +61,9 @@ async function html(snapshot: ReturnType<typeof parseSnapshot>) {
   });
 }
 
-/** Complete each artifact before replacing an existing report. */
+/**
+ * Complete each artifact before replacing an existing report.
+ */
 async function output(path: string, text: string, extension: string) {
   if (extname(path).toLowerCase() !== extension)
     throw new Error(`Output must have ${extension} extension`);
@@ -72,7 +80,9 @@ async function output(path: string, text: string, extension: string) {
   return absolute;
 }
 
-/** Commands never execute target code; only explicitly enabled add-ons are processes. */
+/**
+ * Commands never execute target code; only explicitly enabled add-ons are processes.
+ */
 async function main(args: string[]) {
   const [command, ...rest] = args;
   const { positionals, flags } = argumentsFor(rest);

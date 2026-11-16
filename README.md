@@ -55,7 +55,7 @@ Detected relationships are static dependency candidates. Dynamic calls and ambig
 
 ## Development and distribution
 
-Write project documentation and code documentation comments in English.
+Write project documentation and code documentation comments in English. Use English JSDoc for named functions, module declarations, types, and their members; document Python helpers with docstrings. `npm run check` runs Oxfmt, Oxlint, JSDoc coverage checks, and TypeScript validation. Use `npm run format` to apply formatting.
 
 ```sh
 mise exec -- npm run check

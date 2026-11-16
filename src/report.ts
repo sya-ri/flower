@@ -7,7 +7,17 @@ import { parseSnapshot, type Snapshot } from "./model.ts";
  */
 export function renderReport(
   snapshot: Snapshot,
-  assets: { script: string; style: string },
+  assets: {
+    /**
+     * Bundled viewer JavaScript embedded in the report and covered by its CSP hash.
+     */
+    script: string;
+
+    /**
+     * Bundled viewer styles embedded directly in the standalone report.
+     */
+    style: string;
+  },
 ): string {
   parseSnapshot(snapshot);
   const data = JSON.stringify(snapshot)

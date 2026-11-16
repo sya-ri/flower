@@ -11,7 +11,14 @@ import { httpResolver } from "../../src/resolvers/http.ts";
 import { renderReport } from "../../src/report.ts";
 import type { Snapshot } from "../../src/model.ts";
 
+/**
+ * Temporary source workspace and generated reports owned by this browser-test worker.
+ */
 let root: string;
+
+/**
+ * Analyzed fixture used to locate graph identities independently of layout coordinates.
+ */
 let snapshot: Snapshot;
 
 test.beforeAll(async () => {

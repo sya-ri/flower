@@ -2,7 +2,9 @@ import { build } from "esbuild";
 import { copyFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 
-/** Parser dependencies remain installed packages; the public API is a Node ESM bundle. */
+/**
+ * Parser dependencies remain installed packages; the public API is a Node ESM bundle.
+ */
 await build({
   entryPoints: ["src/index.ts", "src/cli.ts"],
   bundle: true,

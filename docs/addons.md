@@ -16,9 +16,7 @@ Specify an executable and its file extensions in `flower.config.json`. Command a
 The process receives one JSON object on standard input:
 
 ```ts
-{
-  protocolVersion: (1, root, projects, services, files, previous);
-}
+const request = { protocolVersion: 1, root, projects, services, files, previous };
 // files: { path, absolute, text, projectId, serviceId }[]
 // previous: { nodes, edges } from analyzers that have already run
 ```
@@ -26,13 +24,17 @@ The process receives one JSON object on standard input:
 Write exactly one JSON response to standard output. Send logs to standard error.
 
 ```ts
-{
+const response = {
   protocolVersion: 1,
   analysis: {
-    nodes, edges, requests, diagnostics, unresolved,
-    analyzedFiles: ["app/Main.kt"]
-  }
-}
+    nodes,
+    edges,
+    requests,
+    diagnostics,
+    unresolved,
+    analyzedFiles: ["app/Main.kt"],
+  },
+};
 ```
 
 Responses follow [AnalysisFragment](../src/adapters/types.ts) and the [common model](../src/model.ts). Node IDs must be unique across the combined graph. Source locations use paths relative to the analyzed root and one-based line numbers. Optional columns are one-based UTF-16 code units, with exclusive end positions. Distinguish multiple calls on the same line. Standard input and output use UTF-8.

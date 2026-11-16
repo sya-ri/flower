@@ -3,7 +3,9 @@ import type { AddonConfig } from "./workspace.ts";
 import { parseSnapshot } from "./model.ts";
 import type { AnalysisContext, AnalysisFragment, LanguageAdapter } from "./adapters/types.ts";
 
-/** A bounded, versioned stdin/stdout protocol also supports non-JavaScript parsers. */
+/**
+ * A bounded, versioned stdin/stdout protocol also supports non-JavaScript parsers.
+ */
 export async function runProcess(
   command: string[],
   input: unknown,
@@ -22,6 +24,10 @@ export async function runProcess(
     let errorBytes = 0;
     let errorText = "";
     let failed = false;
+
+    /**
+     * Reject once and terminate the child after an error or resource-limit violation.
+     */
     const fail = (error: Error) => {
       if (!failed) {
         failed = true;
@@ -65,10 +71,19 @@ export async function runProcess(
   });
 }
 
-/** Validate an executable response using the same identities and spans as snapshots. */
+/**
+ * Validate an executable response using the same identities and spans as snapshots.
+ */
 export function parseFragment(response: unknown, context: AnalysisContext): AnalysisFragment {
   const envelope = response as {
+    /**
+     * Untrusted response version that must match the supported add-on protocol.
+     */
     protocolVersion?: unknown;
+
+    /**
+     * Untrusted analyzer fragment validated before merging it into the graph.
+     */
     analysis?: Partial<AnalysisFragment>;
   } | null;
   if (
@@ -127,11 +142,17 @@ export function parseFragment(response: unknown, context: AnalysisContext): Anal
   return fragment as AnalysisFragment;
 }
 
-/** Only explicitly trusted configuration is converted into executable adapters. */
+/**
+ * Only explicitly trusted configuration is converted into executable adapters.
+ */
 export function executableAddon(config: AddonConfig): LanguageAdapter {
   return {
     id: config.id,
     extensions: config.extensions,
+
+    /**
+     * Run the configured executable with the versioned protocol and validate its response.
+     */
     async analyze(context) {
       const response = await runProcess(
         config.command,

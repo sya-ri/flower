@@ -22,7 +22,9 @@ const kindLabels: Record<NodeKind, string> = {
   external: "外部",
 };
 
-/** Built-in execution labels remain readable; add-on runtime names pass through. */
+/**
+ * Built-in execution labels remain readable; add-on runtime names pass through.
+ */
 function runtimeLabel(runtime: string): string {
   return (
     (
@@ -38,12 +40,16 @@ function runtimeLabel(runtime: string): string {
   );
 }
 
-/** Column numbers distinguish multiple calls to the same function on one line. */
+/**
+ * Column numbers distinguish multiple calls to the same function on one line.
+ */
 function locationLabel(location: SourceLocation): string {
   return `${location.file}:${location.line}${location.column ? `:${location.column}` : ""}`;
 }
 
-/** An unresolved internal target must not look like a confirmed external system. */
+/**
+ * An unresolved internal target must not look like a confirmed external system.
+ */
 function unresolvedTarget(node: GraphNode): boolean {
   return (
     node.kind === "external" &&
@@ -52,7 +58,9 @@ function unresolvedTarget(node: GraphNode): boolean {
   );
 }
 
-/** Keep uncertainty visible in the diagram, navigation and selected title. */
+/**
+ * Keep uncertainty visible in the diagram, navigation and selected title.
+ */
 function displayLabel(node: GraphNode): string {
   return unresolvedTarget(node) ? `未解決: ${node.label}` : node.label;
 }
@@ -103,8 +111,14 @@ function setSettings(open: boolean, restoreFocus = false) {
  */
 let pinned: string | null = null;
 
+/**
+ * Currently highlighted node or group, including temporary pointer and keyboard focus.
+ */
 let current: string | null = null;
 
+/**
+ * Reveal functions initially only when no higher-level entry points are available.
+ */
 let showFunctions = !snapshot.nodes.some((node) =>
   ["screen", "entrypoint", "api"].includes(node.kind),
 );
@@ -114,10 +128,19 @@ let showFunctions = !snapshot.nodes.some((node) =>
  */
 let grouping: "project" | "service" = "service";
 
+/**
+ * Search result currently selected through keyboard navigation.
+ */
 let searchIndex = -1;
 
+/**
+ * Ordered search results shared by pointer and keyboard selection.
+ */
 let searchMatches: GraphNode[] = [];
 
+/**
+ * Viewer graph initialized once after the report DOM is available.
+ */
 let graph: Core;
 
 /**
@@ -1001,7 +1024,21 @@ element("graph").addEventListener("keydown", (event) => {
         )
         .sort((left, right) => {
           const horizontal = event.key === "ArrowRight" || event.key === "ArrowLeft";
-          const distance = (point: { x: number; y: number }) =>
+
+          /**
+           * Rank keyboard-navigation candidates along the requested axis with a cross-axis penalty.
+           */
+          const distance = (point: {
+            /**
+             * Horizontal graph-model coordinate before viewport pan and zoom.
+             */
+            x: number;
+
+            /**
+             * Vertical graph-model coordinate before viewport pan and zoom.
+             */
+            y: number;
+          }) =>
             horizontal
               ? Math.abs(point.x - position.x) + Math.abs(point.y - position.y) * 2
               : Math.abs(point.y - position.y) + Math.abs(point.x - position.x) * 3;

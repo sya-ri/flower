@@ -3,135 +3,430 @@
  * Paths are relative to the analyzed root; layout and AST objects stay outside it.
  */
 export interface Snapshot {
+  /**
+   * Snapshot format version checked before consuming saved analysis.
+   */
   schemaVersion: 1;
+
+  /**
+   * Display name of the analyzed workspace.
+   */
   project: string;
+
+  /**
+   * Source ownership scopes kept independent of deployed services.
+   */
   projects: Project[];
+
+  /**
+   * Deployment ownership and address metadata available for connection matching.
+   */
   services: Service[];
+
+  /**
+   * Entry points, implementations, and resources collected across all analyzers.
+   */
   nodes: GraphNode[];
+
+  /**
+   * Source-backed relationships and inferred connections in the combined graph.
+   */
   edges: GraphEdge[];
+
+  /**
+   * Discovery, parsing, and coverage limitations needed to interpret results.
+   */
   diagnostics: Diagnostic[];
+
+  /**
+   * Call-site evidence whose implementation or destination could not be determined.
+   */
   unresolved: UnresolvedReference[];
-  coverage: { files: number; analyzed: number; languages: Record<string, number> };
+
+  /**
+   * File-level reading coverage, independent of whether every call was resolved.
+   */
+  coverage: {
+    /**
+     * Number of discovered candidate source files before analyzer coverage is applied.
+     */
+    files: number;
+
+    /**
+     * Number of distinct input files successfully processed by an analyzer.
+     */
+    analyzed: number;
+
+    /**
+     * Analyzed file counts keyed by source-file extension.
+     */
+    languages: Record<string, number>;
+  };
+
+  /**
+   * Analyzed source bodies included only when details were explicitly requested.
+   */
   sources?: Record<string, string>;
 }
 
-/** Source ownership and deployment ownership are intentionally separate. */
+/**
+ * Source ownership and deployment ownership are intentionally separate.
+ */
 export interface Project {
+  /**
+   * Source-project identity referenced by nodes and deployed services.
+   */
   id: string;
+
+  /**
+   * Human-readable name used to identify this source or deployment scope.
+   */
   name: string;
+
+  /**
+   * Ownership scope relative to the analyzed workspace root.
+   */
   root: string;
+
+  /**
+   * Execution-environment label supplied by discovery or the analyzer.
+   */
   runtime?: string;
+
+  /**
+   * Architectural placement independent of the runtime's display name.
+   */
   layer?: Layer;
 }
 
-/** Protocol-specific addresses and dependency bindings identify deployed units. */
+/**
+ * Protocol-specific addresses and dependency bindings identify deployed units.
+ */
 export interface Service {
+  /**
+   * Deployment identity used for ownership and destination filtering.
+   */
   id: string;
+
+  /**
+   * Human-readable name used to identify this source or deployment scope.
+   */
   name: string;
+
+  /**
+   * Source-project owner, kept separate from deployment ownership.
+   */
   projectId: string;
+
+  /**
+   * Ownership scope relative to the analyzed workspace root.
+   */
   root: string;
+
+  /**
+   * Known entry addresses grouped by protocol for destination matching.
+   */
   addresses: Record<string, string[]>;
+
+  /**
+   * Dependency binding names that identify this service at a call site.
+   */
   bindings: string[];
 }
 
-/** Execution contexts are evidence about placement, not recommendations. */
+/**
+ * Execution contexts are evidence about placement, not recommendations.
+ */
 export type Runtime = string;
 
-/** Placement works for native clients, local plugins, servers and external systems. */
+/**
+ * Placement works for native clients, local plugins, servers and external systems.
+ */
 export type Layer = "client" | "service" | "data" | "external" | "local" | "unknown";
 
-/** Every source-derived node can be revisited without embedding source code. */
+/**
+ * Every source-derived node can be revisited without embedding source code.
+ */
 export type NodeKind = "screen" | "entrypoint" | "api" | "function" | "store" | "external";
 
-/** A one-based source span; calls and definitions keep independent spans. */
+/**
+ * A one-based source span; calls and definitions keep independent spans.
+ */
 export interface SourceLocation {
+  /**
+   * Source identity relative to the analyzed workspace root.
+   */
   file: string;
+
+  /**
+   * One-based line at the start of the source occurrence.
+   */
   line: number;
+
+  /**
+   * Optional one-based UTF-16 column at the start of the occurrence.
+   */
   column?: number;
+
+  /**
+   * One-based line at the exclusive end of the source range.
+   */
   endLine?: number;
+
+  /**
+   * Optional one-based UTF-16 column at the exclusive end of the range.
+   */
   endColumn?: number;
 }
 
-/** Counts describe syntax only. A transformation is not automatically misplaced. */
+/**
+ * Counts describe syntax only. A transformation is not automatically misplaced.
+ */
 export interface SymbolMetrics {
+  /**
+   * Source-line span of the implementation, including its boundary lines.
+   */
   lines: number;
+
+  /**
+   * Supported branching constructs, excluding nested function bodies.
+   */
   branches: number;
+
+  /**
+   * Recognized collection-transformation calls without a placement verdict.
+   */
   dataTransforms: number;
 }
 
-/** Endpoints preserve HTTP identity across language and framework boundaries. */
+/**
+ * Endpoints preserve HTTP identity across language and framework boundaries.
+ */
 export interface Endpoint {
+  /**
+   * Protocol used to match a boundary request to a destination implementation.
+   */
   protocol: string;
+
+  /**
+   * Operation name or HTTP verb matched together with the destination path.
+   */
   method: string;
+
+  /**
+   * Protocol-specific path used for destination matching.
+   */
   path: string;
 }
 
-/** Named implementation units and boundary resources share a traversable graph. */
+/**
+ * Named implementation units and boundary resources share a traversable graph.
+ */
 export interface GraphNode extends SourceLocation {
+  /**
+   * Identity shared by source definitions, relationships, and viewer selections.
+   */
   id: string;
+
+  /**
+   * Source-project owner, kept separate from deployment ownership.
+   */
   projectId: string;
+
+  /**
+   * Owning deployment identity used for grouping and request resolution.
+   */
   serviceId: string;
+
+  /**
+   * Graph role from the shared vocabulary used by every analyzer and the viewer.
+   */
   kind: NodeKind;
+
+  /**
+   * Human-readable name used in navigation, search, and graph details.
+   */
   label: string;
+
+  /**
+   * Language reported by the contributing analyzer.
+   */
   language: string;
+
+  /**
+   * Execution-environment label supplied by discovery or the analyzer.
+   */
   runtime: Runtime;
+
+  /**
+   * Architectural placement independent of the runtime's display name.
+   */
   layer: Layer;
+
+  /**
+   * Protocol identity when this node represents an addressable API.
+   */
   endpoint?: Endpoint;
+
+  /**
+   * Syntactic implementation counts rather than runtime measurements.
+   */
   metrics?: SymbolMetrics;
+
+  /**
+   * Analyzer-specific facts restricted to scalar JSON values.
+   */
   properties?: Record<string, string | number | boolean>;
 }
 
-/** Confidence and extraction rule accompany every static relationship. */
+/**
+ * Confidence and extraction rule accompany every static relationship.
+ */
 export interface GraphEdge extends SourceLocation {
+  /**
+   * Identity of this source occurrence and relationship kind.
+   */
   id: string;
+
+  /**
+   * Source node identity for a relationship or boundary request.
+   */
   from: string;
+
+  /**
+   * Destination node identity for this relationship.
+   */
   to: string;
+
+  /**
+   * Relationship type supplied by the analyzer, such as call, read, write, or a protocol.
+   */
   kind: string;
+
+  /**
+   * Whether evidence resolves the relationship or only suggests it.
+   */
   confidence: "resolved" | "inferred";
+
+  /**
+   * Extraction rule explaining how the relationship or request was observed.
+   */
   evidence: string;
 }
 
-/** Unresolved calls remain observable rather than becoming invented edges. */
+/**
+ * Unresolved calls remain observable rather than becoming invented edges.
+ */
 export interface UnresolvedReference extends SourceLocation {
+  /**
+   * Source node identity for a relationship or boundary request.
+   */
   from: string;
+
+  /**
+   * Callee description retained without embedding argument bodies.
+   */
   expression: string;
+
+  /**
+   * Explanation for retaining a call or destination as unresolved.
+   */
   reason: string;
 }
 
-/** Coverage and parse limitations are included in machine-readable output. */
+/**
+ * Coverage and parse limitations are included in machine-readable output.
+ */
 export interface Diagnostic {
+  /**
+   * Stable diagnostic category for filtering analysis limitations.
+   */
   code: string;
+
+  /**
+   * Human-readable detail about the analysis limitation.
+   */
   message: string;
+
+  /**
+   * Source identity relative to the analyzed workspace root.
+   */
   file?: string;
+
+  /**
+   * One-based line at the start of the source occurrence.
+   */
   line?: number;
 }
 
-/** Aggregated view edges still identify the original call-site evidence. */
+/**
+ * Aggregated view edges still identify the original call-site evidence.
+ */
 export interface DisplayEdge {
+  /**
+   * Viewer identity for a relationship that may summarize several source paths.
+   */
   id: string;
+
+  /**
+   * Source node identity for a relationship or boundary request.
+   */
   from: string;
+
+  /**
+   * Destination node identity for this relationship.
+   */
   to: string;
+
+  /**
+   * Original source edges supporting this collapsed viewer relationship.
+   */
   edgeIds: string[];
+
+  /**
+   * Whether any source edge in the aggregate relies on inference.
+   */
   inferred: boolean;
 }
 
-/** Stable IDs use source identity, never an absolute machine-specific path. */
+/**
+ * Stable IDs use source identity, never an absolute machine-specific path.
+ */
 export function nodeId(kind: NodeKind, file: string, line: number, name: string): string {
   return `${kind}:${file}:${line}:${name}`;
 }
 
-/** Call sites on the same line may still represent different targets or effects. */
+/**
+ * Call sites on the same line may still represent different targets or effects.
+ */
 export function edgeId(edge: Omit<GraphEdge, "id">): string {
   return `${edge.from}>${edge.to}:${edge.file}:${edge.line}:${edge.column ?? 0}:${edge.kind}`;
 }
 
-/** Validate saved analysis before graph traversal or HTML rendering. */
+/**
+ * Validate saved analysis before graph traversal or HTML rendering.
+ */
 export function parseSnapshot(value: unknown): Snapshot {
+  /**
+   * Guard decoded JSON objects before reading saved-analysis fields.
+   */
   const record = (item: unknown): item is Record<string, unknown> =>
     typeof item === "object" && item !== null && !Array.isArray(item);
+
+  /**
+   * Accept strings, including intentionally empty captured source bodies.
+   */
   const text = (item: unknown): item is string => typeof item === "string";
+
+  /**
+   * Reject fractional, negative, and unsafe counts at the snapshot boundary.
+   */
   const natural = (item: unknown): item is number =>
     Number.isSafeInteger(item) && (item as number) >= 0;
+
+  /**
+   * Validate portable relative paths and one-based source coordinates.
+   */
   const span = (item: Record<string, unknown>) =>
     text(item.file) &&
     !item.file.startsWith("/") &&

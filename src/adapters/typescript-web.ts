@@ -7,7 +7,9 @@ import {
   type TypeScriptRule,
 } from "./typescript.ts";
 
-/** Join framework base paths without changing URL origins. */
+/**
+ * Join framework base paths without changing URL origins.
+ */
 function joinPath(...parts: string[]): string {
   return `/${parts
     .map((part) => part.replace(/^\/+|\/+$/g, ""))
@@ -15,7 +17,9 @@ function joinPath(...parts: string[]): string {
     .join("/")}`;
 }
 
-/** Factory returns exclude nested callbacks, which belong to different functions. */
+/**
+ * Factory returns exclude nested callbacks, which belong to different functions.
+ */
 function factoryReturns(declaration: ts.Declaration | undefined): ts.Expression[] {
   const candidate =
     declaration && ts.isVariableDeclaration(declaration) ? declaration.initializer : declaration;
@@ -31,6 +35,10 @@ function factoryReturns(declaration: ts.Declaration | undefined): ts.Expression[
     return [];
   if (!ts.isBlock(candidate.body)) return [candidate.body];
   const returned: ts.Expression[] = [];
+
+  /**
+   * Collect factory returns without entering implementations owned by nested functions.
+   */
   const visit = (node: ts.Node) => {
     if (node !== candidate.body && (ts.isFunctionLike(node) || ts.isClassLike(node))) return;
     if (ts.isReturnStatement(node) && node.expression) returned.push(node.expression);
@@ -40,30 +48,124 @@ function factoryReturns(declaration: ts.Declaration | undefined): ts.Expression[
   return returned;
 }
 
-/** Web framework rules are optional composition above the general TypeScript adapter. */
+/**
+ * Web framework rules are optional composition above the general TypeScript adapter.
+ */
 export function webRules(c: TypeScriptContext): TypeScriptRule {
-  const routers = new Map<string, { key: string; prefix: string }>();
-  const mounts: { parent: string; child: string; path: string }[] = [];
-  const routes: {
-    router: string;
-    method: string;
+  const routers = new Map<
+    string,
+    {
+      /**
+       * Source-derived router identity shared by mounts and route registrations.
+       */
+      key: string;
+
+      /**
+       * Static base path applied to this router instance.
+       */
+      prefix: string;
+    }
+  >();
+  const mounts: {
+    /**
+     * Parent router identity contributing a mount prefix.
+     */
+    parent: string;
+
+    /**
+     * Child router identity mounted beneath the parent.
+     */
+    child: string;
+
+    /**
+     * Static path contributed by this route or middleware registration.
+     */
     path: string;
+  }[] = [];
+  const routes: {
+    /**
+     * Router identity used to associate a registration with its mount ancestry.
+     */
+    router: string;
+
+    /**
+     * Operation name or HTTP verb matched together with the destination path.
+     */
+    method: string;
+
+    /**
+     * Static path contributed by this route or middleware registration.
+     */
+    path: string;
+
+    /**
+     * Registration syntax retained for source locations and handler lookup.
+     */
     node: ts.CallExpression;
+
+    /**
+     * Handler expressions retained for symbol linking and unresolved-call evidence.
+     */
     handlers: readonly ts.Expression[];
   }[] = [];
   const middleware: {
+    /**
+     * Router identity used to associate a registration with its mount ancestry.
+     */
     router: string;
+
+    /**
+     * Static path contributed by this route or middleware registration.
+     */
     path: string;
+
+    /**
+     * Registration syntax retained for source locations and handler lookup.
+     */
     node: ts.CallExpression;
+
+    /**
+     * Handler expressions retained for symbol linking and unresolved-call evidence.
+     */
     handlers: readonly ts.Expression[];
   }[] = [];
   const tables = new Map<string, GraphNode>();
-  const tableNames: { variable: string; node: GraphNode }[] = [];
+  const tableNames: {
+    /**
+     * Schema variable name used by relational queries that expose a property name.
+     */
+    variable: string;
+
+    /**
+     * Storage graph node associated with the schema variable.
+     */
+    node: GraphNode;
+  }[] = [];
+
+  /**
+   * Identify router and schema declarations by their original source offsets.
+   */
   const identity = (node: ts.Node) => `${c.location(node).file}@${node.getStart()}`;
+
+  /**
+   * Resolve static routers through aliases, chained builders, base paths, and supported factories.
+   */
   const router = (
     node: ts.Node,
     seen = new Set<ts.Node>(),
-  ): { key: string; prefix: string } | undefined => {
+  ):
+    | {
+        /**
+         * Source-derived router identity shared by mounts and route registrations.
+         */
+        key: string;
+
+        /**
+         * Static base path applied to this router instance.
+         */
+        prefix: string;
+      }
+    | undefined => {
     if (seen.has(node)) return;
     const visited = new Set([...seen, node]);
     if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isAwaitExpression(node))
@@ -106,6 +208,10 @@ export function webRules(c: TypeScriptContext): TypeScriptRule {
     if (decl && ts.isVariableDeclaration(decl) && decl.initializer)
       return router(decl.initializer, visited);
   };
+
+  /**
+   * Expand router mount ancestry into route prefixes while stopping at cycles.
+   */
   const prefixes = (key: string, seen = new Set<string>()): string[] => {
     if (seen.has(key)) {
       c.fragment.diagnostics.push({
@@ -125,6 +231,10 @@ export function webRules(c: TypeScriptContext): TypeScriptRule {
         )
       : [own];
   };
+
+  /**
+   * Collect parent router identities used to attach inherited middleware.
+   */
   const ancestors = (key: string, seen = new Set<string>()): Set<string> => {
     if (seen.has(key)) return seen;
     seen.add(key);
@@ -132,6 +242,10 @@ export function webRules(c: TypeScriptContext): TypeScriptRule {
       ancestors(mount.parent, seen);
     return seen;
   };
+
+  /**
+   * Link registrations to handler symbols and retain evidence for unknown handlers.
+   */
   const connectHandlers = (
     entry: GraphNode,
     handlers: readonly ts.Expression[],
@@ -158,11 +272,29 @@ export function webRules(c: TypeScriptContext): TypeScriptRule {
         });
     }
   };
+
+  /**
+   * Find a storage definition through the compiler-resolved schema declaration.
+   */
   const table = (node: ts.Node): GraphNode | undefined => {
     const decl = c.declaration(node);
     return decl ? tables.get(identity(decl)) : undefined;
   };
-  const rpcClient = (node: ts.Node, seen = new Set<ts.Node>()): { base: string } | undefined => {
+
+  /**
+   * Resolve supported Hono clients and factories to their static URL prefixes.
+   */
+  const rpcClient = (
+    node: ts.Node,
+    seen = new Set<ts.Node>(),
+  ):
+    | {
+        /**
+         * Static client URL prefix, or an empty string when only a relative address is known.
+         */
+        base: string;
+      }
+    | undefined => {
     if (seen.has(node)) return;
     const visited = new Set([...seen, node]);
     if (ts.isAwaitExpression(node) || ts.isParenthesizedExpression(node) || ts.isAsExpression(node))
@@ -183,6 +315,10 @@ export function webRules(c: TypeScriptContext): TypeScriptRule {
   };
   return {
     id: "web",
+
+    /**
+     * Collect routes, mounts, screens, and schema definitions before linking ordinary calls.
+     */
     prepare() {
       for (const file of c.files)
         walk(file, (node) => {
@@ -410,6 +546,10 @@ export function webRules(c: TypeScriptContext): TypeScriptRule {
           }
         }
     },
+
+    /**
+     * Extract supported network and storage boundaries with their original call-site evidence.
+     */
     call(node) {
       const expression = node.expression;
       const method = ts.isPropertyAccessExpression(expression) ? expression.name.text : "";

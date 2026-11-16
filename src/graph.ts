@@ -1,6 +1,8 @@
 import type { DisplayEdge, GraphEdge, Snapshot } from "./model.ts";
 
-/** Build adjacency once per traversal, including cycles and shared dependencies. */
+/**
+ * Build adjacency once per traversal, including cycles and shared dependencies.
+ */
 export function adjacency(snapshot: Pick<Snapshot, "edges">, side: "up" | "down") {
   const result = new Map<string, GraphEdge[]>();
   for (const edge of snapshot.edges) {
@@ -12,7 +14,9 @@ export function adjacency(snapshot: Pick<Snapshot, "edges">, side: "up" | "down"
   return result;
 }
 
-/** Traverse directions independently so an API never acquires sibling APIs. */
+/**
+ * Traverse directions independently so an API never acquires sibling APIs.
+ */
 export function trace(
   snapshot: Snapshot,
   id: string | string[],
@@ -42,7 +46,9 @@ export function trace(
   return { nodes, edges };
 }
 
-/** Collapse method chains without enumerating exponentially many paths. */
+/**
+ * Collapse method chains without enumerating exponentially many paths.
+ */
 export function project(snapshot: Snapshot, showFunctions: boolean) {
   const nodes = snapshot.nodes.filter((node) => showFunctions || node.kind !== "function");
   if (showFunctions)
@@ -101,7 +107,9 @@ export function project(snapshot: Snapshot, showFunctions: boolean) {
   return { nodes, edges };
 }
 
-/** Detail panels list direct neighbors; hover traces include transitive ones. */
+/**
+ * Detail panels list direct neighbors; hover traces include transitive ones.
+ */
 export function neighbors(snapshot: Snapshot, id: string, side: "up" | "down") {
   const ids = new Set(
     (adjacency(snapshot, side).get(id) ?? []).map((edge) => (side === "up" ? edge.from : edge.to)),
@@ -109,14 +117,36 @@ export function neighbors(snapshot: Snapshot, id: string, side: "up" | "down") {
   return snapshot.nodes.filter((node) => ids.has(node.id));
 }
 
-/** Return source evidence useful for refactoring without prescribing architecture. */
+/**
+ * Return source evidence useful for refactoring without prescribing architecture.
+ */
 export function inspect(snapshot: Snapshot) {
   const incoming = adjacency(snapshot, "up");
   const outgoing = adjacency(snapshot, "down");
   const byId = new Map(snapshot.nodes.map((node) => [node.id, node]));
   const coupling = new Map<
     string,
-    { from: string; to: string; calls: number; evidence: string[] }
+    {
+      /**
+       * Source node identity for a relationship or boundary request.
+       */
+      from: string;
+
+      /**
+       * Destination node identity for this relationship.
+       */
+      to: string;
+
+      /**
+       * Number of source occurrences connecting the two deployment units.
+       */
+      calls: number;
+
+      /**
+       * Original edge identities supporting this service-to-service dependency.
+       */
+      evidence: string[];
+    }
   >();
   for (const edge of snapshot.edges) {
     const from = byId.get(edge.from)!.serviceId;

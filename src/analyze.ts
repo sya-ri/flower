@@ -5,16 +5,39 @@ import { linkRequests, type RequestResolver } from "./link.ts";
 import { parseSnapshot, type Snapshot } from "./model.ts";
 import type { BoundaryRequest, LanguageAdapter } from "./adapters/types.ts";
 
-/** Applications may supply in-process adapters or trust explicit executable add-ons. */
+/**
+ * Applications may supply in-process adapters or trust explicit executable add-ons.
+ */
 export interface AnalyzeOptions {
+  /**
+   * Optional declarative discovery settings supplied instead of loading the root configuration.
+   */
   config?: FlowerConfig;
+
+  /**
+   * Language analyzers supplied by the caller and executed before configured add-ons.
+   */
   adapters?: LanguageAdapter[];
+
+  /**
+   * Protocol-specific rules used after language analyzers have contributed their facts.
+   */
   resolvers?: RequestResolver[];
+
+  /**
+   * Explicit permission to execute commands declared in repository configuration.
+   */
   allowAddons?: boolean;
+
+  /**
+   * Include captured source bodies in the returned snapshot when explicitly requested.
+   */
   details?: boolean;
 }
 
-/** Coordinate discovery, language adapters and protocol resolvers without web assumptions. */
+/**
+ * Coordinate discovery, language adapters and protocol resolvers without web assumptions.
+ */
 export async function analyze(root: string, options: AnalyzeOptions = {}): Promise<Snapshot> {
   const workspace = await discover(root, options.config);
   if (workspace.config.addons?.length && !options.allowAddons)

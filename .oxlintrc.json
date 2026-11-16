@@ -1,13 +1,38 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["eslint", "typescript", "unicorn", "oxc", "jsdoc"],
-  "categories": {
-    "correctness": "error"
+  "jsPlugins": [{ "name": "jsdoc-js", "specifier": "eslint-plugin-jsdoc" }],
+  "categories": { "correctness": "error" },
+  "rules": {
+    "jsdoc-js/require-jsdoc": [
+      "error",
+      {
+        "enableFixer": false,
+        "require": {
+          "FunctionDeclaration": true,
+          "ClassDeclaration": true,
+          "ClassExpression": true,
+          "MethodDefinition": true,
+          "ArrowFunctionExpression": false,
+          "FunctionExpression": false
+        },
+        "contexts": [
+          "TSInterfaceDeclaration",
+          "TSTypeAliasDeclaration",
+          "TSPropertySignature",
+          "TSMethodSignature",
+          "PropertyDefinition",
+          "Property[method=true]",
+          "VariableDeclarator > ArrowFunctionExpression",
+          "VariableDeclarator > FunctionExpression",
+          "Program > VariableDeclaration",
+          "ExportNamedDeclaration[declaration.type=VariableDeclaration]"
+        ]
+      }
+    ],
+    "jsdoc-js/require-description": "error"
   },
-  "env": {
-    "browser": true,
-    "node": true
-  },
+  "env": { "browser": true, "node": true },
   "ignorePatterns": [
     "node_modules/**",
     "dist/**",

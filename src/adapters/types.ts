@@ -8,53 +8,174 @@ import type {
   UnresolvedReference,
 } from "../model.ts";
 
-/** Source contents are supplied by discovery; adapters never execute the project. */
+/**
+ * Source contents are supplied by discovery; adapters never execute the project.
+ */
 export interface SourceFile {
+  /**
+   * Input path relative to the analyzed workspace root, used as graph source identity.
+   */
   path: string;
+
+  /**
+   * Absolute local input path used by the analyzer process, not graph identity.
+   */
   absolute: string;
+
+  /**
+   * Captured source contents supplied to the parser without executing the project.
+   */
   text: string;
+
+  /**
+   * Source-project owner, kept separate from deployment ownership.
+   */
   projectId: string;
+
+  /**
+   * Owning deployment identity used for grouping and request resolution.
+   */
   serviceId: string;
 }
 
-/** Protocol resolvers run after every language adapter, including cross-language calls. */
+/**
+ * Protocol resolvers run after every language adapter, including cross-language calls.
+ */
 export interface BoundaryRequest extends SourceLocation {
+  /**
+   * Source node identity for a relationship or boundary request.
+   */
   from: string;
+
+  /**
+   * Protocol used to match a boundary request to a destination implementation.
+   */
   protocol: string;
+
+  /**
+   * Operation name or HTTP verb matched together with the destination path.
+   */
   method: string;
+
+  /**
+   * Static or parameterized destination before protocol-specific resolution.
+   */
   address: string;
+
+  /**
+   * Owning deployment identity used for grouping and request resolution.
+   */
   serviceId: string;
+
+  /**
+   * Destination deployment identified by explicit binding or address evidence.
+   */
   targetServiceId?: string;
+
+  /**
+   * Extraction rule explaining how the relationship or request was observed.
+   */
   evidence: string;
 }
 
-/** The fragment boundary contains portable evidence, never parser-owned AST nodes. */
+/**
+ * The fragment boundary contains portable evidence, never parser-owned AST nodes.
+ */
 export interface AnalysisFragment {
+  /**
+   * New definitions contributed by this analyzer; do not repeat earlier nodes.
+   */
   nodes: GraphNode[];
+
+  /**
+   * New source relationships, including links to previously defined nodes.
+   */
   edges: GraphEdge[];
+
+  /**
+   * Boundary calls linked only after every language analyzer has contributed its definitions.
+   */
   requests: BoundaryRequest[];
+
+  /**
+   * Discovery, parsing, and coverage limitations needed to interpret results.
+   */
   diagnostics: Diagnostic[];
+
+  /**
+   * Call-site evidence whose implementation or destination could not be determined.
+   */
   unresolved: UnresolvedReference[];
+
+  /**
+   * Input-relative paths that this analyzer successfully processed.
+   */
   analyzedFiles: string[];
 }
 
-/** Later languages implement this interface and participate in the same linking pass. */
+/**
+ * Later languages implement this interface and participate in the same linking pass.
+ */
 export interface LanguageAdapter {
+  /**
+   * Coordinator key used to select or disable this analyzer.
+   */
   id: string;
+
+  /**
+   * File extensions, including their leading dots, assigned to the analyzer.
+   */
   extensions: readonly string[];
+
+  /**
+   * Return portable evidence for assigned inputs without executing the analyzed project.
+   */
   analyze(context: AnalysisContext): Promise<AnalysisFragment>;
 }
 
-/** Project roots carry configuration scope; deployment metadata carries HTTP identity. */
+/**
+ * Project roots carry configuration scope; deployment metadata carries HTTP identity.
+ */
 export interface AnalysisContext {
+  /**
+   * Absolute local workspace directory used for discovery and analyzer execution.
+   */
   root: string;
+
+  /**
+   * Captured source inputs assigned to this analyzer by extension matching.
+   */
   files: SourceFile[];
+
+  /**
+   * Source ownership scopes kept independent of deployed services.
+   */
   projects: Project[];
+
+  /**
+   * Deployment ownership and address metadata available for connection matching.
+   */
   services: Service[];
-  previous?: { nodes: GraphNode[]; edges: GraphEdge[] };
+
+  /**
+   * Earlier analyzer output that overlays may reference without repeating nodes.
+   */
+  previous?: {
+    /**
+     * Earlier graph nodes that overlays can reference without re-emitting them.
+     */
+    nodes: GraphNode[];
+
+    /**
+     * Earlier relationships available to extraction overlays.
+     */
+    edges: GraphEdge[];
+  };
 }
 
-/** Empty fragments make unsupported-file handling explicit at adapter boundaries. */
+/**
+ * Empty fragments make unsupported-file handling explicit at adapter boundaries.
+ */
 export function emptyFragment(): AnalysisFragment {
   return { nodes: [], edges: [], requests: [], diagnostics: [], unresolved: [], analyzedFiles: [] };
 }

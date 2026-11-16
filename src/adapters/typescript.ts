@@ -10,25 +10,105 @@ import {
   type SourceFile,
 } from "./types.ts";
 
-/** Framework rules receive compiler symbols but return only portable evidence. */
+/**
+ * Framework rules receive compiler symbols but return only portable evidence.
+ */
 export interface TypeScriptContext {
+  /**
+   * Discovery inputs and ownership metadata shared by compiler extraction rules.
+   */
   workspace: AnalysisContext;
+
+  /**
+   * Selected parsed source files, excluding dependency implementation bodies.
+   */
   files: ts.SourceFile[];
+
+  /**
+   * Portable evidence accumulated by the current language analyzer and its rules.
+   */
   fragment: AnalysisFragment;
+
+  /**
+   * Recover the captured source input that owns a compiler node.
+   */
   source(node: ts.Node): SourceFile;
+
+  /**
+   * Convert compiler positions to portable source coordinates.
+   */
   location(node: ts.Node): {
+    /**
+     * Source identity relative to the analyzed workspace root.
+     */
     file: string;
+
+    /**
+     * One-based line at the start of the source occurrence.
+     */
     line: number;
+
+    /**
+     * Optional one-based UTF-16 column at the start of the occurrence.
+     */
     column: number;
+
+    /**
+     * One-based line at the exclusive end of the source range.
+     */
     endLine: number;
+
+    /**
+     * Optional one-based UTF-16 column at the exclusive end of the range.
+     */
     endColumn: number;
   };
+
+  /**
+   * Resolve aliases and default exports to the underlying compiler declaration.
+   */
   declaration(node: ts.Node): ts.Declaration | undefined;
+
+  /**
+   * Find a registered graph function for a syntax node or resolved symbol.
+   */
   target(node: ts.Node): GraphNode | undefined;
+
+  /**
+   * Find the lexical function or materialize a module-initialization entry point.
+   */
   owner(node: ts.Node): GraphNode;
+
+  /**
+   * Evaluate supported static string forms without executing target code.
+   */
   value(node: ts.Node | undefined, seen?: Set<ts.Node>): string | undefined;
-  imported(node: ts.Node): { module: string; name: string } | undefined;
+
+  /**
+   * Identify a symbol's supplying module and original export name.
+   */
+  imported(node: ts.Node):
+    | {
+        /**
+         * Import specifier identifying the library that supplies a symbol.
+         */
+        module: string;
+
+        /**
+         * Original exported name before local aliasing, including default and namespace imports.
+         */
+        name: string;
+      }
+    | undefined;
+
+  /**
+   * Register a source-derived node with optional framework ownership and runtime overrides.
+   */
   addNode(kind: NodeKind, label: string, node: ts.Node, overrides?: Partial<GraphNode>): GraphNode;
+
+  /**
+   * Record a source occurrence and extraction rule for a relationship between two nodes.
+   */
   addEdge(
     from: GraphNode,
     to: GraphNode,
@@ -39,23 +119,42 @@ export interface TypeScriptContext {
   ): void;
 }
 
-/** A language adapter can host independently replaceable framework extraction rules. */
+/**
+ * A language adapter can host independently replaceable framework extraction rules.
+ */
 export interface TypeScriptRule {
+  /**
+   * Framework extraction-rule identifier.
+   */
   id: string;
+
+  /**
+   * Register framework nodes and handlers before ordinary call traversal begins.
+   */
   prepare?(): void;
+
+  /**
+   * Extract framework evidence; return true to suppress a generic unresolved-call record.
+   */
   call?(node: ts.CallExpression): boolean | void;
 }
 
-/** Factories isolate mutable rule state between analysis runs. */
+/**
+ * Factories isolate mutable rule state between analysis runs.
+ */
 export type TypeScriptRuleFactory = (context: TypeScriptContext) => TypeScriptRule;
 
-/** Walk syntax without relying on regular expressions or executing project code. */
+/**
+ * Walk syntax without relying on regular expressions or executing project code.
+ */
 export function walk(node: ts.Node, visit: (node: ts.Node) => void): void {
   visit(node);
   ts.forEachChild(node, (child) => walk(child, visit));
 }
 
-/** Callee metadata never includes argument bodies, even for chained factory calls. */
+/**
+ * Callee metadata never includes argument bodies, even for chained factory calls.
+ */
 export function expressionLabel(node: ts.Node): string {
   if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) return node.text;
   if (ts.isPropertyAccessExpression(node))
@@ -74,7 +173,9 @@ export function expressionLabel(node: ts.Node): string {
   return ts.SyntaxKind[node.kind];
 }
 
-/** Only functions with implementations become graph symbols. */
+/**
+ * Only functions with implementations become graph symbols.
+ */
 function implemented(
   node: ts.Node,
 ): node is
@@ -97,10 +198,16 @@ function implemented(
   );
 }
 
-/** Syntax metrics exclude nested function bodies owned by other symbols. */
+/**
+ * Syntax metrics exclude nested function bodies owned by other symbols.
+ */
 function metrics(node: ts.Node, file: ts.SourceFile) {
   let branches = 0;
   let dataTransforms = 0;
+
+  /**
+   * Count supported syntax while leaving nested implementations to their own symbols.
+   */
   const visit = (child: ts.Node) => {
     if (child !== node && implemented(child)) return;
     if (
@@ -143,13 +250,19 @@ function metrics(node: ts.Node, file: ts.SourceFile) {
   };
 }
 
-/** Build programs in their own tsconfig scopes; cross-file identity uses source positions. */
+/**
+ * Build programs in their own tsconfig scopes; cross-file identity uses source positions.
+ */
 export function createTypeScriptAdapter(
   ruleFactories: TypeScriptRuleFactory[] = [],
 ): LanguageAdapter {
   return {
     id: "typescript",
     extensions: [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
+
+    /**
+     * Resolve selected source symbols and apply independent framework extraction rules.
+     */
     async analyze(workspace) {
       const fragment = emptyFragment();
       const sourceByPath = new Map(workspace.files.map((file) => [resolve(file.absolute), file]));
@@ -244,8 +357,20 @@ export function createTypeScriptAdapter(
           });
       const functions = new Map<string, GraphNode>();
       const nodes = new Map<string, GraphNode>();
+
+      /**
+       * Match declarations across compiler nodes by file identity and syntax offset.
+       */
       const key = (node: ts.Node) => `${resolve(node.getSourceFile().fileName)}@${node.getStart()}`;
+
+      /**
+       * Recover the captured source input that owns a compiler node.
+       */
       const source = (node: ts.Node) => sourceByPath.get(resolve(node.getSourceFile().fileName))!;
+
+      /**
+       * Convert zero-based compiler positions to portable one-based UTF-16 source ranges.
+       */
       const location = (node: ts.Node) => {
         const file = node.getSourceFile();
         const start = file.getLineAndCharacterOfPosition(node.getStart(file)),
@@ -258,6 +383,10 @@ export function createTypeScriptAdapter(
           endColumn: end.character + 1,
         };
       };
+
+      /**
+       * Resolve import aliases and default exports without looping through cyclic aliases.
+       */
       const declaration = (
         node: ts.Node,
         seen = new Set<ts.Node>(),
@@ -273,7 +402,25 @@ export function createTypeScriptAdapter(
           ? declaration(result.expression, new Set([...seen, node]))
           : result;
       };
-      const imported = (node: ts.Node): { module: string; name: string } | undefined => {
+
+      /**
+       * Identify the supplying module and original export name before resolving an import alias.
+       */
+      const imported = (
+        node: ts.Node,
+      ):
+        | {
+            /**
+             * Import specifier identifying the library that supplies a symbol.
+             */
+            module: string;
+
+            /**
+             * Original exported name before local aliasing, including default and namespace imports.
+             */
+            name: string;
+          }
+        | undefined => {
         const checker = checkers.get(node.getSourceFile());
         const symbol = checker?.getSymbolAtLocation(node);
         for (const decl of symbol?.declarations ?? []) {
@@ -294,6 +441,10 @@ export function createTypeScriptAdapter(
             };
         }
       };
+
+      /**
+       * Register source evidence once and derive execution and ownership metadata.
+       */
       const addNode: TypeScriptContext["addNode"] = (kind, label, node, overrides = {}) => {
         const input = source(node);
         const project = workspace.projects.find((project) => project.id === input.projectId)!;
@@ -333,6 +484,10 @@ export function createTypeScriptAdapter(
         fragment.nodes.push(result);
         return result;
       };
+
+      /**
+       * Retain full call-site ranges so multiple occurrences on the same line stay distinct.
+       */
       const addEdge: TypeScriptContext["addEdge"] = (
         from,
         to,
@@ -361,6 +516,10 @@ export function createTypeScriptAdapter(
           if (ts.isVariableDeclaration(parent) || ts.isPropertyAssignment(parent))
             functions.set(key(parent), symbol);
         });
+
+      /**
+       * Find a registered function through a direct expression or resolved declaration.
+       */
       const target = (node: ts.Node): GraphNode | undefined => {
         if (
           ts.isParenthesizedExpression(node) ||
@@ -373,6 +532,10 @@ export function createTypeScriptAdapter(
         const decl = declaration(node);
         return decl ? functions.get(key(decl)) : undefined;
       };
+
+      /**
+       * Find a lexical function without inventing module entry points for unknown calls.
+       */
       const functionOwner = (node: ts.Node): GraphNode | undefined => {
         let cursor: ts.Node | undefined = node.parent;
         while (cursor) {
@@ -381,6 +544,10 @@ export function createTypeScriptAdapter(
           cursor = cursor.parent;
         }
       };
+
+      /**
+       * Use the lexical function or create a module-initialization entry point for known evidence.
+       */
       const owner = (node: ts.Node): GraphNode => {
         const found = functionOwner(node);
         if (found) return found;
@@ -389,6 +556,10 @@ export function createTypeScriptAdapter(
           properties: { entrypoint: "module-initialization" },
         });
       };
+
+      /**
+       * Evaluate supported static strings and templates without executing expressions.
+       */
       const value: TypeScriptContext["value"] = (node, seen = new Set()) => {
         if (!node || seen.has(node)) return;
         const visited = new Set([...seen, node]);

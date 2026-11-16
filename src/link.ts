@@ -1,13 +1,37 @@
 import { edgeId, type GraphNode, type Snapshot } from "./model.ts";
 import type { BoundaryRequest } from "./adapters/types.ts";
 
-/** Resolvers translate a protocol address into evidence-backed graph targets. */
+/**
+ * Resolvers translate a protocol address into evidence-backed graph targets.
+ */
 export interface RequestResolver {
+  /**
+   * Protocol used to match a boundary request to a destination implementation.
+   */
   protocol: string;
-  resolve(request: BoundaryRequest, snapshot: Snapshot): { targets: string[]; reason?: string };
+
+  /**
+   * Choose supported destinations and retain a reason when static evidence is insufficient.
+   */
+  resolve(
+    request: BoundaryRequest,
+    snapshot: Snapshot,
+  ): {
+    /**
+     * Justified destination node IDs; empty when no matching implementation is known.
+     */
+    targets: string[];
+
+    /**
+     * Explanation for retaining a call or destination as unresolved.
+     */
+    reason?: string;
+  };
 }
 
-/** Strip secrets from resource labels even when source code contains literal credentials. */
+/**
+ * Strip secrets from resource labels even when source code contains literal credentials.
+ */
 function publicAddress(address: string): string {
   if (/^https?:\/\//.test(address)) {
     try {
@@ -20,7 +44,9 @@ function publicAddress(address: string): string {
   return address.split(/[?#]/)[0].slice(0, 300);
 }
 
-/** Unknown protocols and ambiguous endpoints remain inspectable boundary nodes. */
+/**
+ * Unknown protocols and ambiguous endpoints remain inspectable boundary nodes.
+ */
 export function linkRequests(
   snapshot: Snapshot,
   requests: BoundaryRequest[],

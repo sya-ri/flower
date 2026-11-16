@@ -14,16 +14,19 @@ def analyze(context):
     projects = {item["id"]: item for item in context["projects"]}
 
     def span(path, node):
+        """Convert Python UTF-8 AST positions to portable one-based UTF-16 source ranges."""
         line = getattr(node, "lineno", 1)
         end_line = getattr(node, "end_lineno", line)
         lines = files[path]["text"].splitlines()
         def column(number, offset):
+            """Translate a byte offset on one source line to an exclusive or inclusive UTF-16 column."""
             text = lines[number - 1] if 0 < number <= len(lines) else ""
             prefix = text.encode("utf-8")[:offset].decode("utf-8", errors="ignore")
             return len(prefix.encode("utf-16-le")) // 2 + 1
         return {"file": path, "line": line, "column": column(line, getattr(node, "col_offset", 0)), "endLine": end_line, "endColumn": column(end_line, getattr(node, "end_col_offset", 0))}
 
     def add_node(path, node, kind, label, **overrides):
+        """Register a source-owned definition once and return its portable graph identity."""
         source, location = files[path], span(path, node)
         project = projects[source["projectId"]]
         identity = overrides.pop("id", f"{kind}:{path}:{location['line']}:{label}#{getattr(node, 'col_offset', 0) + 1}")
@@ -36,12 +39,14 @@ def analyze(context):
         return nodes[identity]
 
     def edge(source, target, path, node, kind="call", evidence="python-symbol", confidence="resolved"):
+        """Retain the source occurrence and confidence for a dependency between two nodes."""
         line = getattr(node, "lineno", 1)
         item = {"from": source["id"], "to": target["id"], "kind": kind, "confidence": confidence, "evidence": evidence, **span(path, node)}
         item["id"] = f"{item['from']}>{item['to']}:{path}:{line}:{item['column']}:{kind}"
         result["edges"].append(item)
 
     def module_name(path):
+        """Derive an import identity relative to the owning source project."""
         root = projects[files[path]["projectId"]]["root"]
         local = path if root == "." else path[len(root) + 1:]
         if local.startswith("src/"):
@@ -49,6 +54,7 @@ def analyze(context):
         return re.sub(r"(?:/__init__)?\.py$", "", local).replace("/", ".")
 
     def qualified(path, node):
+        """Resolve supported names and attributes through recorded import aliases."""
         if isinstance(node, ast.Name):
             return imports[path].get(node.id, f"{modules[path]}.{node.id}")
         if isinstance(node, ast.Attribute):
@@ -57,6 +63,7 @@ def analyze(context):
         return None
 
     def value(path, node, seen=None):
+        """Recover supported static values without evaluating project code or recursive assignments."""
         if node is None:
             return None
         seen = set() if seen is None else seen
@@ -75,12 +82,14 @@ def analyze(context):
         return None
 
     def symbol(path, node, owner=None):
+        """Find a known implementation, including methods reached through self or cls."""
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in ("self", "cls") and owner:
             parent = owner["label"].rsplit(".", 1)[0]
             return names.get(f"{modules[path]}.{parent}.{node.attr}")
         return names.get(qualified(path, node))
 
     def counts(node):
+        """Count syntax metrics while excluding nested implementations from the current function."""
         branches = transforms = 0
         pending = list(ast.iter_child_nodes(node))
         while pending:
@@ -95,6 +104,7 @@ def analyze(context):
         return {"lines": getattr(node, "end_lineno", node.lineno) - node.lineno + 1, "branches": branches, "dataTransforms": transforms}
 
     def definitions(path, node, prefix=""):
+        """Register function definitions and declared storage resources before resolving calls."""
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 label = f"{prefix}{child.name}"
@@ -157,6 +167,7 @@ def analyze(context):
                     routers[child]["parents"].append((parent, prefix))
 
     def prefixes(key, seen=None):
+        """Expand router mount ancestry into static URL prefixes while stopping cycles."""
         seen = set() if seen is None else seen
         if key in seen:
             result["diagnostics"].append({"code": "ROUTER_CYCLE", "message": "Cyclic FastAPI router mount"})
@@ -192,12 +203,15 @@ def analyze(context):
         """Keep call sites with their lexical owner, including nested definitions."""
 
         def __init__(self, path):
+            """Keep the source path, lexical owner, and parameter shadowing local to this traversal."""
             self.path, self.owner, self.parameters = path, None, set()
 
         def source(self, node):
+            """Return the enclosing function or materialize a module-initialization entry point."""
             return self.owner or add_node(self.path, trees[self.path], "entrypoint", f"{self.path} (module)", id=f"module:{self.path}", properties={"entrypoint": "module-initialization"})
 
         def visit_FunctionDef(self, node):
+            """Traverse a function body with its own owner and parameter-shadowing scope."""
             previous, parameters = self.owner, self.parameters
             self.owner = functions[id(node)]
             self.parameters = {item.arg for item in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]}
@@ -208,6 +222,7 @@ def analyze(context):
         visit_AsyncFunctionDef = visit_FunctionDef
 
         def visit_Call(self, node):
+            """Extract symbol, network, storage, and callback evidence with the original call site."""
             path = self.path
             qualified_name = qualified(path, node.func) or ""
             name = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id if isinstance(node.func, ast.Name) else ""

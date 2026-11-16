@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { sourceWorkspace } from "./helpers.ts";
 
-/** Exercise the distributed CLI entrypoint rather than private command functions. */
+/**
+ * Exercise the distributed CLI entrypoint rather than private command functions.
+ */
 async function cli(...args: string[]) {
   return promisify(execFile)(process.execPath, ["dist/cli.js", ...args], {
     windowsHide: true,
@@ -30,7 +32,14 @@ test("CLI analyzes, renders, traces and inspects a project without source embedd
   const snapshot = JSON.parse(await readFile(json, "utf8"));
   assert.equal(snapshot.sources, undefined);
   assert.ok(!(await readFile(html, "utf8")).includes("SOURCE_ONLY_MARKER"));
-  const id = snapshot.nodes.find((node: { label: string }) => node.label === "start").id;
+  const id = snapshot.nodes.find(
+    (node: {
+      /**
+       * Display name used to find the test's entry symbol.
+       */
+      label: string;
+    }) => node.label === "start",
+  ).id;
   assert.equal(
     JSON.parse((await cli("trace", json, id, "--direction", "down")).stdout).nodes.length,
     2,

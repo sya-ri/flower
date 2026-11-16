@@ -1,14 +1,33 @@
 import type { DisplayEdge, GraphNode, Snapshot } from "../model.ts";
 
-/** Source groups and deployed groups use the same layout and selection contract. */
+/**
+ * Source groups and deployed groups use the same layout and selection contract.
+ */
 export interface ViewGroup {
+  /**
+   * Compound-node identity shared by both grouping modes.
+   */
   id: string;
+
+  /**
+   * Human-readable name used in navigation, search, and graph details.
+   */
   label: string;
+
+  /**
+   * Ownership scope relative to the analyzed workspace root.
+   */
   root: string;
+
+  /**
+   * Source nodes owned by this group; storage and external resources remain outside it.
+   */
   members: GraphNode[];
 }
 
-/** Storage and external resources sit outside source/deployment containers. */
+/**
+ * Storage and external resources sit outside source/deployment containers.
+ */
 export function viewGroups(snapshot: Snapshot, grouping: "project" | "service"): ViewGroup[] {
   const resources = new Set(["store", "external"]);
   return grouping === "service"
@@ -30,7 +49,9 @@ export function viewGroups(snapshot: Snapshot, grouping: "project" | "service"):
       }));
 }
 
-/** Keep related services in dependency order, with deterministic fallback for cycles. */
+/**
+ * Keep related services in dependency order, with deterministic fallback for cycles.
+ */
 function orderGroups(groups: ViewGroup[], edges: DisplayEdge[]): ViewGroup[] {
   const ownership = new Map(
     groups.flatMap((group) => group.members.map((node) => [node.id, group.id] as const)),
@@ -52,7 +73,9 @@ function orderGroups(groups: ViewGroup[], edges: DisplayEdge[]): ViewGroup[] {
   return ordered;
 }
 
-/** Assign stable lanes and non-overlapping group rows for arbitrary adapter output. */
+/**
+ * Assign stable lanes and non-overlapping group rows for arbitrary adapter output.
+ */
 export function layoutGraph(
   groups: ViewGroup[],
   nodes: GraphNode[],
@@ -72,7 +95,20 @@ export function layoutGraph(
   const active = groups
     .map((group) => ({ ...group, members: group.members.filter((node) => visible.has(node.id)) }))
     .filter((group) => group.members.length);
-  const positions = new Map<string, { x: number; y: number }>();
+  const positions = new Map<
+    string,
+    {
+      /**
+       * Horizontal graph-model coordinate before viewport pan and zoom.
+       */
+      x: number;
+
+      /**
+       * Vertical graph-model coordinate before viewport pan and zoom.
+       */
+      y: number;
+    }
+  >();
   const categories = new Map<string, "client" | "service" | "mixed">();
   for (const group of active) {
     const entrance = group.members.some(
@@ -147,12 +183,54 @@ export function layoutGraph(
   return { positions, groups: active };
 }
 
-/** Detour between group frames with room for labels and rounded corners. */
+/**
+ * Detour between group frames with room for labels and rounded corners.
+ */
 export function routeBelow(
-  source: { x: number; y: number },
-  target: { x: number; y: number },
-  sourceBox: { x2: number; y2: number },
-  targetBox: { x1: number; y1: number },
+  source: {
+    /**
+     * Horizontal graph-model coordinate before viewport pan and zoom.
+     */
+    x: number;
+
+    /**
+     * Vertical graph-model coordinate before viewport pan and zoom.
+     */
+    y: number;
+  },
+  target: {
+    /**
+     * Horizontal graph-model coordinate before viewport pan and zoom.
+     */
+    x: number;
+
+    /**
+     * Vertical graph-model coordinate before viewport pan and zoom.
+     */
+    y: number;
+  },
+  sourceBox: {
+    /**
+     * Right edge of the source container used to place the outgoing detour.
+     */
+    x2: number;
+
+    /**
+     * Bottom edge of the source container used to reserve the inter-group routing gap.
+     */
+    y2: number;
+  },
+  targetBox: {
+    /**
+     * Left edge of the target container used to place the incoming detour.
+     */
+    x1: number;
+
+    /**
+     * Top edge of the target container, including its label clearance.
+     */
+    y1: number;
+  },
 ) {
   const right = sourceBox.x2 + 64;
   const left = targetBox.x1 - 56;
