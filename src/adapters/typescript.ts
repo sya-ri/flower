@@ -10,7 +10,7 @@ export interface TypeScriptContext {
   files: ts.SourceFile[];
   fragment: AnalysisFragment;
   source(node: ts.Node): SourceFile;
-  location(node: ts.Node): { file: string; line: number; endLine: number };
+  location(node: ts.Node): { file: string; line: number; column: number; endLine: number; endColumn: number };
   declaration(node: ts.Node): ts.Declaration | undefined;
   target(node: ts.Node): GraphNode | undefined;
   owner(node: ts.Node): GraphNode;
@@ -28,6 +28,16 @@ export type TypeScriptRuleFactory = (context: TypeScriptContext) => TypeScriptRu
 
 /** Walk syntax without relying on regular expressions or executing project code. */
 export function walk(node: ts.Node, visit: (node: ts.Node) => void): void { visit(node); ts.forEachChild(node, child => walk(child, visit)); }
+
+/** Callee metadata never includes argument bodies, even for chained factory calls. */
+export function expressionLabel(node: ts.Node): string {
+  if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) return node.text;
+  if (ts.isPropertyAccessExpression(node)) return `${expressionLabel(node.expression)}.${node.name.text}`;
+  if (ts.isElementAccessExpression(node)) return `${expressionLabel(node.expression)}[${node.argumentExpression && ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text.slice(0, 80) : "computed"}]`;
+  if (ts.isCallExpression(node) || ts.isNewExpression(node)) return `${expressionLabel(node.expression)}()`;
+  if (ts.isAwaitExpression(node) || ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)) return expressionLabel(node.expression);
+  return ts.SyntaxKind[node.kind];
+}
 
 /** Only functions with implementations become graph symbols. */
 function implemented(node: ts.Node): node is ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration | ts.GetAccessorDeclaration | ts.SetAccessorDeclaration | ts.ConstructorDeclaration {
@@ -66,37 +76,50 @@ export function createTypeScriptAdapter(ruleFactories: TypeScriptRuleFactory[] =
       }
       const parsed = new Map<string, ts.SourceFile>();
       const checkers = new Map<ts.SourceFile, ts.TypeChecker>();
+      const optionsByFile = new Map<string, ts.CompilerOptions>();
+      const caches = new Map<ts.CompilerOptions, ts.ModuleResolutionCache>();
+      const defaults: ts.CompilerOptions = { target: ts.ScriptTarget.Latest, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, allowJs: true, jsx: ts.JsxEmit.Preserve, noEmit: true, skipLibCheck: true, noLib: true, noResolve: true };
       for (const [configPath, inputs] of scopes) {
-        let options: ts.CompilerOptions = { target: ts.ScriptTarget.Latest, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, allowJs: true, jsx: ts.JsxEmit.Preserve, noEmit: true, skipLibCheck: true };
+        let options: ts.CompilerOptions = defaults;
         if (configPath) {
           const config = ts.readConfigFile(configPath, ts.sys.readFile);
           if (config.error) fragment.diagnostics.push({ code: "TSCONFIG", message: ts.flattenDiagnosticMessageText(config.error.messageText, " "), file: portable(relative(workspace.root, configPath)) });
           else {
             const result = ts.parseJsonConfigFileContent(config.config, ts.sys, dirname(configPath));
-            options = { ...result.options, allowJs: true, noEmit: true };
+            options = { ...defaults, ...result.options };
             for (const error of result.errors.filter(error => error.code !== 18003)) fragment.diagnostics.push({ code: "TSCONFIG", message: ts.flattenDiagnosticMessageText(error.messageText, " "), file: portable(relative(workspace.root, configPath)) });
           }
         }
-        const program = ts.createProgram(inputs.map(file => file.absolute), options);
-        const checker = program.getTypeChecker();
-        for (const file of program.getSourceFiles()) {
-          if (!sourceByPath.has(resolve(file.fileName))) continue;
-          checkers.set(file, checker);
-          if (!parsed.has(resolve(file.fileName))) parsed.set(resolve(file.fileName), file);
-        }
-        for (const error of program.getSyntacticDiagnostics()) if (error.file && sourceByPath.has(resolve(error.file.fileName))) fragment.diagnostics.push({ code: "TS_SYNTAX", message: ts.flattenDiagnosticMessageText(error.messageText, " "), file: sourceByPath.get(resolve(error.file.fileName))!.path, line: error.file.getLineAndCharacterOfPosition(error.start ?? 0).line + 1 });
+        for (const input of inputs) optionsByFile.set(resolve(input.absolute), options);
       }
+      const host = ts.createCompilerHost(defaults, true);
+      host.getSourceFile = (fileName, languageVersion) => {
+        const input = sourceByPath.get(resolve(fileName));
+        return input ? ts.createSourceFile(fileName, input.text, languageVersion, true) : undefined;
+      };
+      host.resolveModuleNames = (moduleNames, containingFile) => {
+        const options = optionsByFile.get(resolve(containingFile)) ?? defaults;
+        let cache = caches.get(options);
+        if (!cache) { cache = ts.createModuleResolutionCache(workspace.root, path => ts.sys.useCaseSensitiveFileNames ? path : path.toLowerCase(), options); caches.set(options, cache); }
+        return moduleNames.map(name => ts.resolveModuleName(name, containingFile, options, ts.sys, cache).resolvedModule);
+      };
+      const program = ts.createProgram(workspace.files.map(file => file.absolute), defaults, host);
+      const checker = program.getTypeChecker();
+      for (const file of program.getSourceFiles()) if (sourceByPath.has(resolve(file.fileName))) { parsed.set(resolve(file.fileName), file); checkers.set(file, checker); }
+      for (const error of program.getSyntacticDiagnostics()) if (error.file && sourceByPath.has(resolve(error.file.fileName))) fragment.diagnostics.push({ code: "TS_SYNTAX", message: ts.flattenDiagnosticMessageText(error.messageText, " "), file: sourceByPath.get(resolve(error.file.fileName))!.path, line: error.file.getLineAndCharacterOfPosition(error.start ?? 0).line + 1 });
       const functions = new Map<string, GraphNode>();
       const nodes = new Map<string, GraphNode>();
       const key = (node: ts.Node) => `${resolve(node.getSourceFile().fileName)}@${node.getStart()}`;
       const source = (node: ts.Node) => sourceByPath.get(resolve(node.getSourceFile().fileName))!;
-      const location = (node: ts.Node) => { const file = node.getSourceFile(); return { file: source(node).path, line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1, endLine: file.getLineAndCharacterOfPosition(node.end).line + 1 }; };
-      const declaration = (node: ts.Node): ts.Declaration | undefined => {
+      const location = (node: ts.Node) => { const file = node.getSourceFile(); const start = file.getLineAndCharacterOfPosition(node.getStart(file)), end = file.getLineAndCharacterOfPosition(node.end); return { file: source(node).path, line: start.line + 1, column: start.character + 1, endLine: end.line + 1, endColumn: end.character + 1 }; };
+      const declaration = (node: ts.Node, seen = new Set<ts.Node>()): ts.Declaration | undefined => {
+        if (seen.has(node)) return;
         const checker = checkers.get(node.getSourceFile());
         if (!checker) return;
         let symbol = checker.getSymbolAtLocation(node);
         if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-        return symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+        const result = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+        return result && ts.isExportAssignment(result) ? declaration(result.expression, new Set([...seen, node])) : result;
       };
       const imported = (node: ts.Node): { module: string; name: string } | undefined => {
         const checker = checkers.get(node.getSourceFile());
@@ -123,13 +146,13 @@ export function createTypeScriptAdapter(ruleFactories: TypeScriptRuleFactory[] =
         return result;
       };
       const addEdge: TypeScriptContext["addEdge"] = (from, to, node, kind, confidence, evidence) => {
-        const edge = { from: from.id, to: to.id, kind, confidence, evidence, file: location(node).file, line: location(node).line };
+        const edge = { from: from.id, to: to.id, kind, confidence, evidence, ...location(node) };
         fragment.edges.push({ id: edgeId(edge), ...edge });
       };
       for (const file of parsed.values()) walk(file, node => {
         if (!implemented(node)) return;
         const parent = node.parent;
-        const name = ("name" in node && node.name ? node.name.getText(file) : ts.isVariableDeclaration(parent) || ts.isPropertyAssignment(parent) ? parent.name.getText(file) : ts.isCallExpression(parent) ? `${parent.expression.getText(file)} callback` : "callback");
+        const name = ("name" in node && node.name ? node.name.getText(file).slice(0, 140) : ts.isVariableDeclaration(parent) || ts.isPropertyAssignment(parent) ? parent.name.getText(file).slice(0, 140) : ts.isCallExpression(parent) ? `${expressionLabel(parent.expression)} callback`.slice(0, 140) : "callback");
         const symbol = addNode("function", name, node, { metrics: metrics(node, file) });
         functions.set(key(node), symbol);
         if (ts.isVariableDeclaration(parent) || ts.isPropertyAssignment(parent)) functions.set(key(parent), symbol);
@@ -141,9 +164,13 @@ export function createTypeScriptAdapter(ruleFactories: TypeScriptRuleFactory[] =
         const decl = declaration(node);
         return decl ? functions.get(key(decl)) : undefined;
       };
-      const owner = (node: ts.Node): GraphNode => {
+      const functionOwner = (node: ts.Node): GraphNode | undefined => {
         let cursor: ts.Node | undefined = node.parent;
         while (cursor) { const found = functions.get(key(cursor)); if (found) return found; cursor = cursor.parent; }
+      };
+      const owner = (node: ts.Node): GraphNode => {
+        const found = functionOwner(node);
+        if (found) return found;
         return addNode("entrypoint", `${source(node).path} (module)`, node.getSourceFile(), { id: `module:${source(node).path}`, properties: { entrypoint: "module-initialization" } });
       };
       const value: TypeScriptContext["value"] = (node, seen = new Set()) => {
@@ -174,8 +201,10 @@ export function createTypeScriptAdapter(ruleFactories: TypeScriptRuleFactory[] =
               if (callback) addEdge(owner(node), callback, argument, "call", "inferred", "callback-reference");
             }
             if (!handled && !called && !ts.isNewExpression(node)) {
-              const from = owner(node);
-              fragment.unresolved.push({ from: from.id, file: source(node).path, line: location(node).line, expression: node.expression.getText(file).slice(0, 180), reason: "external-library-or-dynamic-call" });
+              const from = functionOwner(node);
+              const expression = expressionLabel(node.expression).slice(0, 180);
+              if (from) fragment.unresolved.push({ from: from.id, file: source(node).path, line: location(node).line, expression, reason: "external-library-or-dynamic-call" });
+              else fragment.diagnostics.push({ code: "UNRESOLVED_INITIALIZER_CALL", message: expression, file: source(node).path, line: location(node).line });
             }
           } else if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
             const component = target(node.tagName);

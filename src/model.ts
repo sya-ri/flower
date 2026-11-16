@@ -31,7 +31,7 @@ export type Layer = "client" | "service" | "data" | "external" | "local" | "unkn
 export type NodeKind = "screen" | "entrypoint" | "api" | "function" | "store" | "external";
 
 /** A one-based source span; calls and definitions keep independent spans. */
-export interface SourceLocation { file: string; line: number; endLine?: number }
+export interface SourceLocation { file: string; line: number; column?: number; endLine?: number; endColumn?: number }
 
 /** Counts describe syntax only. A transformation is not automatically misplaced. */
 export interface SymbolMetrics { lines: number; branches: number; dataTransforms: number }
@@ -80,7 +80,7 @@ export function nodeId(kind: NodeKind, file: string, line: number, name: string)
 
 /** Call sites on the same line may still represent different targets or effects. */
 export function edgeId(edge: Omit<GraphEdge, "id">): string {
-  return `${edge.from}>${edge.to}:${edge.file}:${edge.line}:${edge.kind}`;
+  return `${edge.from}>${edge.to}:${edge.file}:${edge.line}:${edge.column ?? 0}:${edge.kind}`;
 }
 
 /** Validate saved analysis before graph traversal or HTML rendering. */
@@ -88,7 +88,7 @@ export function parseSnapshot(value: unknown): Snapshot {
   const record = (item: unknown): item is Record<string, unknown> => typeof item === "object" && item !== null && !Array.isArray(item);
   const text = (item: unknown): item is string => typeof item === "string";
   const natural = (item: unknown): item is number => Number.isSafeInteger(item) && (item as number) >= 0;
-  const span = (item: Record<string, unknown>) => text(item.file) && !item.file.startsWith("/") && !/^[A-Za-z]:|(?:^|\/)\.\.(?:\/|$)|\\/.test(item.file) && natural(item.line) && item.line > 0 && (item.endLine === undefined || natural(item.endLine) && item.endLine >= item.line);
+  const span = (item: Record<string, unknown>) => text(item.file) && !item.file.startsWith("/") && !/^[A-Za-z]:|(?:^|\/)\.\.(?:\/|$)|\\/.test(item.file) && natural(item.line) && item.line > 0 && (item.column === undefined || natural(item.column) && item.column > 0) && (item.endColumn === undefined || natural(item.endColumn) && item.endColumn > 0) && (item.endLine === undefined || natural(item.endLine) && item.endLine >= item.line);
   if (!record(value) || value.schemaVersion !== 1 || !text(value.project)) throw new Error("Unsupported FLOWer snapshot (schemaVersion must be 1)");
   for (const key of ["projects", "services", "nodes", "edges", "diagnostics", "unresolved"]) if (!Array.isArray(value[key])) throw new Error(`Invalid snapshot: ${key}`);
   const projects = value.projects as unknown[];
@@ -103,6 +103,7 @@ export function parseSnapshot(value: unknown): Snapshot {
   if (ids.size !== nodes.length || projectIds.size !== projects.length || serviceIds.size !== services.length) throw new Error("Duplicate graph identity");
   const edges = value.edges as unknown[];
   if (!edges.every(item => record(item) && span(item) && text(item.id) && ids.has(item.from as string) && ids.has(item.to as string) && text(item.kind) && ["resolved", "inferred"].includes(item.confidence as string) && text(item.evidence))) throw new Error("Invalid edges");
+  if (new Set(edges.map(item => (item as GraphEdge).id)).size !== edges.length) throw new Error("Duplicate edge identity");
   if (!record(value.coverage) || !natural(value.coverage.files) || !natural(value.coverage.analyzed) || !record(value.coverage.languages) || !Object.values(value.coverage.languages).every(natural)) throw new Error("Invalid coverage");
   if (!(value.diagnostics as unknown[]).every(item => record(item) && text(item.code) && text(item.message) && (item.file === undefined || text(item.file)) && (item.line === undefined || natural(item.line)))) throw new Error("Invalid diagnostics");
   if (!(value.unresolved as unknown[]).every(item => record(item) && span(item) && ids.has(item.from as string) && text(item.expression) && text(item.reason))) throw new Error("Invalid unresolved references");

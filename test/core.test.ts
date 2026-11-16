@@ -31,6 +31,9 @@ test("snapshot validation rejects dangling references and invalid source locatio
   const outside = fixture();
   outside.nodes[0].file = "../secret.java";
   assert.throws(() => parseSnapshot(outside), /Invalid nodes/);
+  const duplicate = fixture();
+  duplicate.edges.push({ ...duplicate.edges[0] });
+  assert.throws(() => parseSnapshot(duplicate), /Duplicate edge/);
 });
 
 test("configuration permits native runtimes and refuses escaping or duplicate scopes", () => {

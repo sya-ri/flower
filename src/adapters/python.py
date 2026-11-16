@@ -14,7 +14,14 @@ def analyze(context):
     projects = {item["id"]: item for item in context["projects"]}
 
     def span(path, node):
-        return {"file": path, "line": getattr(node, "lineno", 1), "endLine": getattr(node, "end_lineno", getattr(node, "lineno", 1))}
+        line = getattr(node, "lineno", 1)
+        end_line = getattr(node, "end_lineno", line)
+        lines = files[path]["text"].splitlines()
+        def column(number, offset):
+            text = lines[number - 1] if 0 < number <= len(lines) else ""
+            prefix = text.encode("utf-8")[:offset].decode("utf-8", errors="ignore")
+            return len(prefix.encode("utf-16-le")) // 2 + 1
+        return {"file": path, "line": line, "column": column(line, getattr(node, "col_offset", 0)), "endLine": end_line, "endColumn": column(end_line, getattr(node, "end_col_offset", 0))}
 
     def add_node(path, node, kind, label, **overrides):
         source, location = files[path], span(path, node)
@@ -30,8 +37,8 @@ def analyze(context):
 
     def edge(source, target, path, node, kind="call", evidence="python-symbol", confidence="resolved"):
         line = getattr(node, "lineno", 1)
-        item = {"from": source["id"], "to": target["id"], "kind": kind, "confidence": confidence, "evidence": evidence, "file": path, "line": line}
-        item["id"] = f"{item['from']}>{item['to']}:{path}:{line}:{kind}"
+        item = {"from": source["id"], "to": target["id"], "kind": kind, "confidence": confidence, "evidence": evidence, **span(path, node)}
+        item["id"] = f"{item['from']}>{item['to']}:{path}:{line}:{item['column']}:{kind}"
         result["edges"].append(item)
 
     def module_name(path):
@@ -250,10 +257,10 @@ def analyze(context):
 
 def main():
     """The worker is also a standalone implementation of the add-on protocol."""
-    context = json.load(sys.stdin)
+    context = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     if context.get("protocolVersion") != 1:
         raise ValueError("Expected protocolVersion 1")
-    json.dump({"protocolVersion": 1, "analysis": analyze(context)}, sys.stdout, ensure_ascii=False)
+    sys.stdout.buffer.write(json.dumps({"protocolVersion": 1, "analysis": analyze(context)}, ensure_ascii=False).encode("utf-8"))
 
 
 if __name__ == "__main__":

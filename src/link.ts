@@ -37,7 +37,7 @@ export function linkRequests(snapshot: Snapshot, requests: BoundaryRequest[], re
     }
     for (const target of targets) {
       if (!byId.has(target)) throw new Error(`Resolver returned an unknown node: ${target}`);
-      const edge = { from: request.from, to: target, kind: request.protocol, confidence: "inferred" as const, evidence: request.evidence, file: request.file, line: request.line };
+      const edge = { from: request.from, to: target, kind: request.protocol, confidence: "inferred" as const, evidence: request.evidence, file: request.file, line: request.line, column: request.column, endLine: request.endLine, endColumn: request.endColumn };
       snapshot.edges.push({ id: edgeId(edge), ...edge });
     }
   }

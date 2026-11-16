@@ -69,3 +69,27 @@ test("a local fetch parameter is not mistaken for network I/O", async t => {
   assert.ok(snapshot.edges.every(edge => edge.kind !== "http"));
   assert.ok(snapshot.unresolved.some(item => item.expression === "fetch"));
 });
+
+test("same-line call occurrences remain distinct and metadata omits factory argument bodies", async t => {
+  const root = await sourceWorkspace({ "main.ts": `function helper(){} export function start(){helper(); helper();} unknownFactory({payload:'SOURCE_ONLY_MARKER'}).on('event',()=>helper());` });
+  t.after(async () => { assert.ok(root.startsWith(resolve(tmpdir()))); await rm(root, { recursive: true, force: true }); });
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  const calls = snapshot.edges.filter(edge => snapshot.nodes.find(node => node.id === edge.from)?.label === "start");
+  assert.equal(calls.length, 2);
+  assert.notEqual(calls[0].column, calls[1].column);
+  assert.ok(!JSON.stringify(snapshot).includes("SOURCE_ONLY_MARKER"));
+});
+
+test("default-exported router factories and server routes retain API identities", async t => {
+  const root = await sourceWorkspace({
+    "routes.ts": `import {Hono} from 'hono';function createRoutes(){return new Hono().get('/items',()=>1);} const routes=createRoutes();export default routes;`,
+    "main.ts": `import {Hono} from 'hono';import routes from './routes.ts';const app=new Hono();app.route('/api',routes);`,
+    "server.ts": `import {createFileRoute} from '@tanstack/react-router';export const Route=createFileRoute('/health')({server:{handlers:{GET:()=>({ok:true})}}});`,
+  });
+  t.after(async () => { assert.ok(root.startsWith(resolve(tmpdir()))); await rm(root, { recursive: true, force: true }); });
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([webRules])], resolvers: [httpResolver] });
+  assert.ok(snapshot.nodes.some(node => node.label === "GET /api/items" && node.kind === "api"));
+  assert.ok(snapshot.nodes.some(node => node.label === "GET /health" && node.kind === "api"));
+  assert.ok(!snapshot.nodes.some(node => node.kind === "screen" && node.label === "/health"));
+  assert.ok(!snapshot.diagnostics.some(item => item.code === "DYNAMIC_ROUTER_MOUNT"));
+});

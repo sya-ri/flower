@@ -1,9 +1,24 @@
 import ts from "typescript";
 import { nodeId, type GraphNode } from "../model.ts";
-import { walk, type TypeScriptContext, type TypeScriptRule } from "./typescript.ts";
+import { walk, expressionLabel, type TypeScriptContext, type TypeScriptRule } from "./typescript.ts";
 
 /** Join framework base paths without changing URL origins. */
 function joinPath(...parts: string[]): string { return `/${parts.map(part => part.replace(/^\/+|\/+$/g, "")).filter(Boolean).join("/")}`; }
+
+/** Factory returns exclude nested callbacks, which belong to different functions. */
+function factoryReturns(declaration: ts.Declaration | undefined): ts.Expression[] {
+  const candidate = declaration && ts.isVariableDeclaration(declaration) ? declaration.initializer : declaration;
+  if (!candidate || !(ts.isFunctionDeclaration(candidate) || ts.isFunctionExpression(candidate) || ts.isArrowFunction(candidate)) || !candidate.body) return [];
+  if (!ts.isBlock(candidate.body)) return [candidate.body];
+  const returned: ts.Expression[] = [];
+  const visit = (node: ts.Node) => {
+    if (node !== candidate.body && (ts.isFunctionLike(node) || ts.isClassLike(node))) return;
+    if (ts.isReturnStatement(node) && node.expression) returned.push(node.expression);
+    ts.forEachChild(node, visit);
+  };
+  visit(candidate.body);
+  return returned;
+}
 
 /** Web framework rules are optional composition above the general TypeScript adapter. */
 export function webRules(c: TypeScriptContext): TypeScriptRule {
@@ -38,6 +53,10 @@ export function webRules(c: TypeScriptContext): TypeScriptRule {
         return base;
       }
     }
+    if (ts.isCallExpression(node)) {
+      const returned = factoryReturns(c.declaration(node.expression)).map(expression => router(expression, visited));
+      if (returned.length && returned.every(item => item && item.key === returned[0]?.key)) return returned[0];
+    }
     const decl = c.declaration(node);
     if (decl && ts.isVariableDeclaration(decl) && decl.initializer) return router(decl.initializer, visited);
   };
@@ -57,8 +76,8 @@ export function webRules(c: TypeScriptContext): TypeScriptRule {
     for (const handler of handlers) {
       if (ts.isArrayLiteralExpression(handler)) { connectHandlers(entry, handler.elements, evidence); continue; }
       const target = c.target(handler);
-      if (target) c.addEdge(entry, target, handler, "call", "resolved", evidence);
-      else c.fragment.unresolved.push({ from: entry.id, ...c.location(handler), expression: handler.getText().slice(0, 180), reason: "unresolved-route-handler" });
+      if (target) { if (entry.kind === "api") { target.layer = "service"; target.runtime = "server"; } c.addEdge(entry, target, handler, "call", "resolved", evidence); }
+      else c.fragment.unresolved.push({ from: entry.id, ...c.location(handler), expression: expressionLabel(handler).slice(0, 180), reason: "unresolved-route-handler" });
     }
   };
   const table = (node: ts.Node): GraphNode | undefined => {
@@ -72,13 +91,8 @@ export function webRules(c: TypeScriptContext): TypeScriptRule {
     if (ts.isCallExpression(node)) {
       const imported = c.imported(node.expression);
       if (imported?.module === "hono/client" && imported.name === "hc") return { base: c.value(node.arguments[0]) ?? "" };
-      const decl = c.declaration(node.expression);
-      if (decl && (ts.isFunctionDeclaration(decl) || ts.isFunctionExpression(decl) || ts.isArrowFunction(decl)) && decl.body) {
-        const returned: ts.Expression[] = [];
-        walk(decl.body, child => { if (ts.isReturnStatement(child) && child.expression) returned.push(child.expression); });
-        if (!ts.isBlock(decl.body)) returned.push(decl.body);
-        for (const expression of returned) { const result = rpcClient(expression, visited); if (result) return result; }
-      }
+      const returned = factoryReturns(c.declaration(node.expression)).map(expression => rpcClient(expression, visited));
+      if (returned.length && returned.every(item => item && item.base === returned[0]?.base)) return returned[0];
     }
     const decl = c.declaration(node);
     if (decl && ts.isVariableDeclaration(decl) && decl.initializer) return rpcClient(decl.initializer, visited);
@@ -101,9 +115,24 @@ export function webRules(c: TypeScriptContext): TypeScriptRule {
           if (factory?.module.startsWith("@tanstack/") && ["createFileRoute", "createLazyFileRoute"].includes(factory.name)) {
             const path = c.value(node.expression.arguments[0]);
             if (path !== undefined) {
-              const screen = c.addNode("screen", path, node, { runtime: "browser-ssr", layer: "client", properties: { framework: "tanstack-router" } });
               const options = node.arguments[0];
-              if (options && ts.isObjectLiteralExpression(options)) for (const property of options.properties) {
+              const server = options && ts.isObjectLiteralExpression(options) ? options.properties.find(property => ts.isPropertyAssignment(property) && property.name.getText() === "server") : undefined;
+              if (server && ts.isPropertyAssignment(server) && ts.isObjectLiteralExpression(server.initializer)) {
+                const handlers = server.initializer.properties.find(property => ts.isPropertyAssignment(property) && property.name.getText() === "handlers");
+                if (handlers && ts.isPropertyAssignment(handlers) && ts.isObjectLiteralExpression(handlers.initializer)) {
+                  for (const handler of handlers.initializer.properties) if ((ts.isPropertyAssignment(handler) || ts.isMethodDeclaration(handler)) && /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(handler.name.getText().replace(/["']/g, ""))) {
+                    const method = handler.name.getText().replace(/["']/g, "");
+                    const address = joinPath(...path.split("/").filter(segment => !/^_|^\(/.test(segment)).map(segment => segment.replace(/_$/, "").replace(/^\$$/, "*")));
+                    const api = c.addNode("api", `${method} ${address}`, handler, { runtime: "server", layer: "service", endpoint: { protocol: "http", method, path: address } });
+                    if (ts.isPropertyAssignment(handler)) connectHandlers(api, [handler.initializer], "tanstack-server-handler");
+                    else { const target = c.target(handler); if (target) { target.runtime = "server"; target.layer = "service"; c.addEdge(api, target, handler, "call", "resolved", "tanstack-server-handler"); } }
+                  }
+                } else c.fragment.diagnostics.push({ code: "DYNAMIC_SERVER_HANDLERS", message: "Could not statically read TanStack server handlers", ...c.location(server) });
+              }
+              const screenOptions = options && ts.isObjectLiteralExpression(options) ? options.properties.filter(property => "name" in property && property.name && ["component", "loader", "beforeLoad", "errorComponent", "pendingComponent"].includes(property.name.getText().replace(/["']/g, ""))) : [];
+              if (server && !screenOptions.length) return;
+              const screen = c.addNode("screen", path, node, { runtime: "browser-ssr", layer: "client", properties: { framework: "tanstack-router" } });
+              for (const property of screenOptions) {
                 if (ts.isPropertyAssignment(property) && ["component", "loader", "beforeLoad", "errorComponent", "pendingComponent"].includes(property.name.getText().replace(/["']/g, ""))) connectHandlers(screen, [property.initializer], "tanstack-route-option");
                 else if (ts.isMethodDeclaration(property) && ["loader", "beforeLoad"].includes(property.name.getText())) { const target = c.target(property); if (target) c.addEdge(screen, target, property, "call", "resolved", "tanstack-route-option"); }
               }
@@ -144,6 +173,7 @@ export function webRules(c: TypeScriptContext): TypeScriptRule {
       const expression = node.expression;
       const method = ts.isPropertyAccessExpression(expression) ? expression.name.text : "";
       const imported = c.imported(expression);
+      if (ts.isCallExpression(expression) && c.imported(expression.expression)?.module.startsWith("@tanstack/")) return true;
       if (imported?.module === "hono/client" || imported?.module.startsWith("@tanstack/")) return true;
       if (ts.isPropertyAccessExpression(expression) && router(expression.expression)) return true;
       const fetchDeclaration = ts.isIdentifier(expression) ? c.declaration(expression) : undefined;

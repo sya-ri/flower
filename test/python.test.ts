@@ -35,7 +35,7 @@ test("TypeScript -> FastAPI -> imported Python function -> SQL -> external HTTP 
 
 test("Python parses without executing imports or top-level code and reports syntax failures", async t => {
   const root = await sourceWorkspace({
-    "main.py": "raise RuntimeError('DO NOT EXECUTE')\ndef helper():\n    return helper()\n",
+    "main.py": "# 日本語・絵文字 🌸 を含むソース\nraise RuntimeError('DO NOT EXECUTE')\ndef helper():\n    return helper()\n",
     "broken.py": "def invalid(:\n",
   });
   t.after(async () => { assert.ok(root.startsWith(resolve(tmpdir()))); await rm(root, { recursive: true, force: true }); });
