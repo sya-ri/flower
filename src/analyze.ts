@@ -6,23 +6,52 @@ import { parseSnapshot, type Snapshot } from "./model.ts";
 import type { BoundaryRequest, LanguageAdapter } from "./adapters/types.ts";
 
 /** Applications may supply in-process adapters or trust explicit executable add-ons. */
-export interface AnalyzeOptions { config?: FlowerConfig; adapters?: LanguageAdapter[]; resolvers?: RequestResolver[]; allowAddons?: boolean; details?: boolean }
+export interface AnalyzeOptions {
+  config?: FlowerConfig;
+  adapters?: LanguageAdapter[];
+  resolvers?: RequestResolver[];
+  allowAddons?: boolean;
+  details?: boolean;
+}
 
 /** Coordinate discovery, language adapters and protocol resolvers without web assumptions. */
 export async function analyze(root: string, options: AnalyzeOptions = {}): Promise<Snapshot> {
   const workspace = await discover(root, options.config);
-  if (workspace.config.addons?.length && !options.allowAddons) throw new Error("Executable add-ons require --allow-addons (review flower.config.json first)");
-  const adapters = [...options.adapters ?? [], ...(workspace.config.addons ?? []).map(executableAddon)].filter(adapter => !workspace.config.disabledAnalyzers?.includes(adapter.id));
-  if (new Set(adapters.map(adapter => adapter.id)).size !== adapters.length) throw new Error("Duplicate analyzer ID");
-  const snapshot: Snapshot = { schemaVersion: 1, project: workspace.name, projects: workspace.projects, services: workspace.services, nodes: [], edges: [], diagnostics: [...workspace.diagnostics], unresolved: [], coverage: { files: workspace.files.length, analyzed: 0, languages: {} } };
+  if (workspace.config.addons?.length && !options.allowAddons)
+    throw new Error("Executable add-ons require --allow-addons (review flower.config.json first)");
+  const adapters = [
+    ...(options.adapters ?? []),
+    ...(workspace.config.addons ?? []).map(executableAddon),
+  ].filter((adapter) => !workspace.config.disabledAnalyzers?.includes(adapter.id));
+  if (new Set(adapters.map((adapter) => adapter.id)).size !== adapters.length)
+    throw new Error("Duplicate analyzer ID");
+  const snapshot: Snapshot = {
+    schemaVersion: 1,
+    project: workspace.name,
+    projects: workspace.projects,
+    services: workspace.services,
+    nodes: [],
+    edges: [],
+    diagnostics: [...workspace.diagnostics],
+    unresolved: [],
+    coverage: { files: workspace.files.length, analyzed: 0, languages: {} },
+  };
   const requests: BoundaryRequest[] = [];
   const analyzed = new Set<string>();
   const claimed = new Set<string>();
   for (const adapter of adapters) {
-    const files = workspace.files.filter(file => adapter.extensions.includes(extname(file.path).toLowerCase()));
+    const files = workspace.files.filter((file) =>
+      adapter.extensions.includes(extname(file.path).toLowerCase()),
+    );
     if (!files.length) continue;
     for (const file of files) claimed.add(file.path);
-    const fragment = await adapter.analyze({ root: workspace.root, files, projects: workspace.projects, services: workspace.services, previous: { nodes: [...snapshot.nodes], edges: [...snapshot.edges] } });
+    const fragment = await adapter.analyze({
+      root: workspace.root,
+      files,
+      projects: workspace.projects,
+      services: workspace.services,
+      previous: { nodes: [...snapshot.nodes], edges: [...snapshot.edges] },
+    });
     snapshot.nodes.push(...fragment.nodes);
     snapshot.edges.push(...fragment.edges);
     snapshot.diagnostics.push(...fragment.diagnostics);
@@ -31,7 +60,14 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     for (const file of fragment.analyzedFiles) analyzed.add(file);
   }
   for (const file of workspace.files) {
-    if (!analyzed.has(file.path)) snapshot.diagnostics.push({ code: claimed.has(file.path) ? "NOT_ANALYZED" : "NO_ANALYZER", message: claimed.has(file.path) ? "Analyzer did not return analysis for this file" : `No analyzer claimed ${extname(file.path)}`, file: file.path });
+    if (!analyzed.has(file.path))
+      snapshot.diagnostics.push({
+        code: claimed.has(file.path) ? "NOT_ANALYZED" : "NO_ANALYZER",
+        message: claimed.has(file.path)
+          ? "Analyzer did not return analysis for this file"
+          : `No analyzer claimed ${extname(file.path)}`,
+        file: file.path,
+      });
     else {
       const language = extname(file.path).toLowerCase();
       snapshot.coverage.languages[language] = (snapshot.coverage.languages[language] ?? 0) + 1;
@@ -43,10 +79,30 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
   const edges = new Map<string, Snapshot["edges"][number]>();
   for (const edge of snapshot.edges) {
     const previous = edges.get(edge.id);
-    if (previous && ["from", "to", "kind", "file", "line", "column", "endLine", "endColumn", "confidence", "evidence"].some(key => previous[key as keyof typeof previous] !== edge[key as keyof typeof edge])) throw new Error(`Conflicting edge identity: ${edge.id}`);
+    if (
+      previous &&
+      [
+        "from",
+        "to",
+        "kind",
+        "file",
+        "line",
+        "column",
+        "endLine",
+        "endColumn",
+        "confidence",
+        "evidence",
+      ].some((key) => previous[key as keyof typeof previous] !== edge[key as keyof typeof edge])
+    )
+      throw new Error(`Conflicting edge identity: ${edge.id}`);
     edges.set(edge.id, edge);
   }
   snapshot.edges = [...edges.values()].sort((a, b) => a.id.localeCompare(b.id));
-  if (options.details) snapshot.sources = Object.fromEntries(workspace.files.filter(file => analyzed.has(file.path)).map(file => [file.path, file.text]));
+  if (options.details)
+    snapshot.sources = Object.fromEntries(
+      workspace.files
+        .filter((file) => analyzed.has(file.path))
+        .map((file) => [file.path, file.text]),
+    );
   return parseSnapshot(snapshot);
 }

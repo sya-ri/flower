@@ -38,7 +38,11 @@ FLOWer discovers source projects from markers such as `package.json`, `pyproject
 {
   "projects": [{ "root": "mobile", "runtime": "android", "layer": "client" }],
   "services": [
-    { "name": "catalog-api", "root": "services/catalog", "addresses": { "http": ["https://catalog.example"] } },
+    {
+      "name": "catalog-api",
+      "root": "services/catalog",
+      "addresses": { "http": ["https://catalog.example"] }
+    },
     { "name": "status-api", "root": "services/status", "bindings": ["STATUS"] }
   ],
   "exclude": ["generated/**"]

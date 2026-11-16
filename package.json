@@ -2,19 +2,47 @@
   "name": "flower-code-analysis",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
   "description": "FLOWer: source evidence from screens through APIs to data and external systems",
-  "bin": { "flower": "dist/cli.js" },
-  "exports": { ".": { "types": "./dist/types/index.d.ts", "import": "./dist/index.js" } },
-  "files": ["dist", "src", "README.md", "docs"],
+  "bin": {
+    "flower": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "docs"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
   "scripts": {
     "build": "node scripts/build.ts",
-    "check": "tsc --noEmit",
+    "check": "npm run format:check && npm run lint && npm run typecheck",
     "pretest": "npm run build",
     "test": "node --test test/*.test.ts",
-    "test:browser": "npm run build && playwright test"
+    "test:browser": "npm run build && playwright test",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "lint": "oxlint --deny-warnings",
+    "typecheck": "tsc --noEmit"
   },
-  "dependencies": { "cytoscape": "3.35.0", "typescript": "5.9.3" },
-  "devDependencies": { "@playwright/test": "1.65.1", "@types/node": "26.6.6", "esbuild": "0.28.2" },
-  "engines": { "node": ">=24.12.0" }
+  "dependencies": {
+    "cytoscape": "3.35.0",
+    "typescript": "5.9.3"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "26.6.6",
+    "esbuild": "0.28.2",
+    "eslint-plugin-jsdoc": "65.4.8",
+    "oxfmt": "0.78.0",
+    "oxlint": "1.93.0"
+  },
+  "engines": {
+    "node": ">=24.12.0"
+  }
 }

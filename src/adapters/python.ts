@@ -7,7 +7,16 @@ export const pythonAdapter: LanguageAdapter = {
   id: "python",
   extensions: [".py"],
   async analyze(context) {
-    const response = await runProcess([process.env.FLOWER_PYTHON ?? "python", "-I", "-S", fileURLToPath(new URL("./python.py", import.meta.url))], { protocolVersion: 1, ...context }, context.root);
+    const response = await runProcess(
+      [
+        process.env.FLOWER_PYTHON ?? "python",
+        "-I",
+        "-S",
+        fileURLToPath(new URL("./python.py", import.meta.url)),
+      ],
+      { protocolVersion: 1, ...context },
+      context.root,
+    );
     return parseFragment(response, context);
   },
 };

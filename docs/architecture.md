@@ -27,12 +27,12 @@ When importing existing analysis, preserve the originating tool, extraction rule
 
 ## Current analysis coverage
 
-| Analyzer or rule | Supported patterns |
-| --- | --- |
-| TypeScript / JavaScript | Functions, methods, references through imports within the analyzed source, callback and JSX references, and syntax metrics |
+| Analyzer or rule         | Supported patterns                                                                                                                                                                                  |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| TypeScript / JavaScript  | Functions, methods, references through imports within the analyzed source, callback and JSX references, and syntax metrics                                                                          |
 | Web rules for TypeScript | TanStack screens, loaders, and server handlers; static Hono / Express routes, mounts, factories returning a single router, and middleware; fetch; Hono RPC; service bindings; Drizzle; SQL literals |
-| Python | Functions, methods, references through imports; static FastAPI routes, include_router, and Depends; httpx / requests; SQLAlchemy model references; SQL literals |
-| HTTP resolver | Matching by configured service addresses, methods, paths, and path parameters |
+| Python                   | Functions, methods, references through imports; static FastAPI routes, include_router, and Depends; httpx / requests; SQLAlchemy model references; SQL literals                                     |
+| HTTP resolver            | Matching by configured service addresses, methods, paths, and path parameters                                                                                                                       |
 
 GraphQL operations and resolvers, gRPC stubs and implementations, generated clients, reflection, dependency injection containers, and routes assembled at runtime need dedicated rules or analyzers. When static evidence cannot identify a unique destination, FLOWer does not connect an edge to a candidate implementation.
 

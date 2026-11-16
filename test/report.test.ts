@@ -13,7 +13,9 @@ test("HTML embeds inert graph data and code only when supplied explicitly", () =
   snapshot.sources = { "src/Main.java": payload };
   const html = renderReport(snapshot, { script: "window.ready=true", style: "" });
   assert.ok(!html.includes(payload));
-  const data = html.match(/<script id="flower-data" type="application\/json">([\s\S]*?)<\/script>/)![1];
+  const data = html.match(
+    /<script id="flower-data" type="application\/json">([\s\S]*?)<\/script>/,
+  )![1];
   assert.equal(JSON.parse(data).sources["src/Main.java"], payload);
   assert.ok(html.includes("connect-src 'none'"));
   assert.ok(!/<(?:script|link)[^>]+(?:src|href)=/.test(html));
@@ -26,6 +28,6 @@ test("generic layout supports native entrypoints, cycles and independent resourc
   assert.equal(layout.positions.size, snapshot.nodes.length);
   assert.ok(layout.positions.get("event")!.x < layout.positions.get("handler")!.x);
   assert.ok(layout.positions.get("handler")!.x < layout.positions.get("store")!.x);
-  const coordinates = [...layout.positions.values()].map(point => `${point.x}:${point.y}`);
+  const coordinates = [...layout.positions.values()].map((point) => `${point.x}:${point.y}`);
   assert.equal(new Set(coordinates).size, coordinates.length);
 });

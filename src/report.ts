@@ -5,9 +5,15 @@ import { parseSnapshot, type Snapshot } from "./model.ts";
  * Embed analysis in one file without interpreting its data as executable HTML.
  * CSP blocks network access, and viewer dependencies are bundled locally.
  */
-export function renderReport(snapshot: Snapshot, assets: { script: string; style: string }): string {
+export function renderReport(
+  snapshot: Snapshot,
+  assets: { script: string; style: string },
+): string {
   parseSnapshot(snapshot);
-  const data = JSON.stringify(snapshot).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+  const data = JSON.stringify(snapshot)
+    .replace(/</g, "\\u003c")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
   const script = assets.script.replace(/<\/script/gi, "<\\/script");
   const hash = createHash("sha256").update(script).digest("base64");
   return `<!doctype html>

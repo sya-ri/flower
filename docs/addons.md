@@ -16,7 +16,9 @@ Specify an executable and its file extensions in `flower.config.json`. Command a
 The process receives one JSON object on standard input:
 
 ```ts
-{ protocolVersion: 1, root, projects, services, files, previous }
+{
+  protocolVersion: (1, root, projects, services, files, previous);
+}
 // files: { path, absolute, text, projectId, serviceId }[]
 // previous: { nodes, edges } from analyzers that have already run
 ```

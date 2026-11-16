@@ -22,30 +22,56 @@ test.beforeAll(async () => {
     "api/package.json": '{"name":"catalog-api"}',
     "api/main.ts": `import {Hono} from 'hono';const app=new Hono();\napp.get('/api/items',()=>db.prepare('SELECT * FROM items').all());\napp.get('/api/categories',()=>db.prepare('SELECT * FROM categories').all());\n`,
   });
-  snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([webRules])], resolvers: [httpResolver], details: true });
-  const assets = { script: await readFile("dist/assets/viewer.js", "utf8"), style: await readFile("dist/assets/viewer.css", "utf8") };
+  snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([webRules])],
+    resolvers: [httpResolver],
+    details: true,
+  });
+  const assets = {
+    script: await readFile("dist/assets/viewer.js", "utf8"),
+    style: await readFile("dist/assets/viewer.css", "utf8"),
+  };
   await writeFile(join(root, "details.html"), renderReport(snapshot, assets));
-  await writeFile(join(root, "normal.html"), renderReport({ ...snapshot, sources: undefined }, assets));
+  await writeFile(
+    join(root, "normal.html"),
+    renderReport({ ...snapshot, sources: undefined }, assets),
+  );
   await writeFile(join(root, "native.html"), renderReport(fixture(), assets));
 });
 
-test.afterAll(async () => { if (root) { expect(root.startsWith(resolve(tmpdir()))).toBe(true); await rm(root, { recursive: true, force: true }); } });
+test.afterAll(async () => {
+  if (root) {
+    expect(root.startsWith(resolve(tmpdir()))).toBe(true);
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
-test("actual analysis renders offline; API hover traces callers without sibling APIs", async ({ page, context }) => {
-  const errors: string[] = [], requests: string[] = [];
-  page.on("pageerror", error => errors.push(error.message));
-  page.on("request", request => { if (/^https?:/.test(request.url())) requests.push(request.url()); });
+test("actual analysis renders offline; API hover traces callers without sibling APIs", async ({
+  page,
+  context,
+}) => {
+  const errors: string[] = [],
+    requests: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("request", (request) => {
+    if (/^https?:/.test(request.url())) requests.push(request.url());
+  });
   await context.setOffline(true);
   await page.goto(pathToFileURL(join(root, "normal.html")).href);
   await expect(page.locator("html")).toHaveAttribute("data-ready", "true");
   const list = page.locator("#graph-list");
-  const api = snapshot.nodes.find(node => node.label === "GET /api/categories")!;
-  const sibling = snapshot.nodes.find(node => node.label === "GET /api/items")!;
-  const screen = snapshot.nodes.find(node => node.kind === "screen" && node.label === "/detail")!;
+  const api = snapshot.nodes.find((node) => node.label === "GET /api/categories")!;
+  const sibling = snapshot.nodes.find((node) => node.label === "GET /api/items")!;
+  const screen = snapshot.nodes.find((node) => node.kind === "screen" && node.label === "/detail")!;
   await list.getByRole("button", { name: api.label, exact: true }).hover();
   await expect(page.locator("#graph")).toHaveAttribute("data-active", api.id);
-  await expect(list.locator("button[data-node]").filter({ hasText: sibling.label })).toHaveAttribute("data-highlighted", "false");
-  await expect(list.getByRole("button", { name: screen.label, exact: true })).toHaveAttribute("data-highlighted", "true");
+  await expect(
+    list.locator("button[data-node]").filter({ hasText: sibling.label }),
+  ).toHaveAttribute("data-highlighted", "false");
+  await expect(list.getByRole("button", { name: screen.label, exact: true })).toHaveAttribute(
+    "data-highlighted",
+    "true",
+  );
   await list.getByRole("button", { name: api.label, exact: true }).click();
   await page.getByRole("tab", { name: "呼び出し箇所", exact: true }).click();
   await expect(page.locator("#detail-location")).toContainText("web/load.ts:");
@@ -59,7 +85,9 @@ test("actual analysis renders offline; API hover traces callers without sibling 
   expect(requests).toEqual([]);
 });
 
-test("definitions and call sites show different files when details were explicitly included", async ({ page }) => {
+test("definitions and call sites show different files when details were explicitly included", async ({
+  page,
+}) => {
   await page.goto(pathToFileURL(join(root, "details.html")).href);
   await page.getByRole("combobox", { name: /検索/ }).fill("GET /api/categories");
   await page.keyboard.press("Enter");
@@ -67,18 +95,23 @@ test("definitions and call sites show different files when details were explicit
   await expect(page.locator("#detail-location")).toContainText("api/main.ts:3");
   await page.getByRole("tab", { name: "呼び出し箇所", exact: true }).click();
   await expect(page.locator("#detail-location")).toContainText("web/load.ts:");
-  await expect(page.locator("#source-lines .active-line")).toContainText("fetch('/api/categories')");
+  await expect(page.locator("#source-lines .active-line")).toContainText(
+    "fetch('/api/categories')",
+  );
   await expect(page.locator("#callsite-list button")).toHaveCount(2);
 });
 
-test("collapsed sidebar leaves no rail; settings open above the bottom-right button", async ({ page }) => {
+test("collapsed sidebar leaves no rail; settings open above the bottom-right button", async ({
+  page,
+}) => {
   await page.goto(pathToFileURL(join(root, "normal.html")).href);
   await page.getByRole("button", { name: "対象一覧を折りたたむ", exact: true }).click();
   await expect(page.locator("#sidebar")).toBeHidden();
   expect((await page.locator("#graph").boundingBox())!.x).toBe(0);
   await expect(page.getByRole("button", { name: "対象一覧を開く", exact: true })).toBeFocused();
   const button = page.getByRole("button", { name: "表示設定", exact: true });
-  const area = (await page.locator("#graph").boundingBox())!, control = (await button.boundingBox())!;
+  const area = (await page.locator("#graph").boundingBox())!,
+    control = (await button.boundingBox())!;
   expect(control.x + control.width).toBeGreaterThan(area.x + area.width - 24);
   expect(control.y + control.height).toBeGreaterThan(area.y + area.height - 24);
   await button.click();
@@ -94,14 +127,18 @@ test("collapsed sidebar leaves no rail; settings open above the bottom-right but
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test("native event entrypoints use the same graph, sidebar and detail interactions", async ({ page }) => {
+test("native event entrypoints use the same graph, sidebar and detail interactions", async ({
+  page,
+}) => {
   await page.goto(pathToFileURL(join(root, "native.html")).href);
   await expect(page.locator("html")).toHaveAttribute("data-ready", "true");
   await page.locator("#graph-list").getByRole("button", { name: "event", exact: true }).click();
   await expect(page.locator("#detail-runtime")).toHaveText("jvm");
   await expect(page.locator("#outgoing")).toContainText("handler");
   await page.getByRole("button", { name: "表示設定", exact: true }).click();
-  await expect(page.getByRole("combobox", { name: "表示単位", exact: true })).toHaveValue("service");
+  await expect(page.getByRole("combobox", { name: "表示単位", exact: true })).toHaveValue(
+    "service",
+  );
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "全体に戻す", exact: true }).click();
   await expect(page.locator("#details")).toBeHidden();

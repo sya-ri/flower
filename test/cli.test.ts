@@ -8,19 +8,33 @@ import { resolve, join } from "node:path";
 import { sourceWorkspace } from "./helpers.ts";
 
 /** Exercise the distributed CLI entrypoint rather than private command functions. */
-async function cli(...args: string[]) { return promisify(execFile)(process.execPath, ["dist/cli.js", ...args], { windowsHide: true, maxBuffer: 16 * 1024 * 1024 }); }
+async function cli(...args: string[]) {
+  return promisify(execFile)(process.execPath, ["dist/cli.js", ...args], {
+    windowsHide: true,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+}
 
-test("CLI analyzes, renders, traces and inspects a project without source embedding", async t => {
-  const root = await sourceWorkspace({ "main.ts": `export function start(){ return helper(); } function helper(){return 'SOURCE_ONLY_MARKER';}` });
-  t.after(async () => { assert.ok(root.startsWith(resolve(tmpdir()))); await rm(root, { recursive: true, force: true }); });
-  const html = join(root, "report.html"), json = join(root, "report.json");
+test("CLI analyzes, renders, traces and inspects a project without source embedding", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `export function start(){ return helper(); } function helper(){return 'SOURCE_ONLY_MARKER';}`,
+  });
+  t.after(async () => {
+    assert.ok(root.startsWith(resolve(tmpdir())));
+    await rm(root, { recursive: true, force: true });
+  });
+  const html = join(root, "report.html"),
+    json = join(root, "report.json");
   const run = await cli("analyze", root, "--out", html, "--json", json);
   assert.equal(JSON.parse(run.stdout).coverage.analyzed, 1);
   const snapshot = JSON.parse(await readFile(json, "utf8"));
   assert.equal(snapshot.sources, undefined);
   assert.ok(!(await readFile(html, "utf8")).includes("SOURCE_ONLY_MARKER"));
   const id = snapshot.nodes.find((node: { label: string }) => node.label === "start").id;
-  assert.equal(JSON.parse((await cli("trace", json, id, "--direction", "down")).stdout).nodes.length, 2);
+  assert.equal(
+    JSON.parse((await cli("trace", json, id, "--direction", "down")).stdout).nodes.length,
+    2,
+  );
   assert.equal(JSON.parse((await cli("inspect", json, "--node", id)).stdout).outgoing.length, 1);
   await cli("render", json, "--out", join(root, "again.html"));
   await assert.rejects(cli("trace", json, id, "--direction", "sideways"), /up, down or both/);

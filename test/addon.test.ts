@@ -10,45 +10,112 @@ import { httpResolver } from "../src/resolvers/http.ts";
 import { fixture } from "./helpers.ts";
 import { createTypeScriptAdapter } from "../src/adapters/typescript.ts";
 
-test("a non-web executable add-on returns native entrypoints through JSON", async t => {
+test("a non-web executable add-on returns native entrypoints through JSON", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "flower-addon-"));
-  t.after(async () => { assert.ok(root.startsWith(resolve(tmpdir()))); await rm(root, { recursive: true, force: true }); });
+  t.after(async () => {
+    assert.ok(root.startsWith(resolve(tmpdir())));
+    await rm(root, { recursive: true, force: true });
+  });
   await mkdir(join(root, "app"));
   await writeFile(join(root, "app", "build.gradle.kts"), "// project marker");
   await writeFile(join(root, "app", "Main.kt"), "fun onStart() {}\n");
   const script = `let data='';for await(const chunk of process.stdin)data+=chunk;const input=JSON.parse(data),file=input.files[0];console.log(JSON.stringify({protocolVersion:1,analysis:{nodes:[{id:'start',kind:'entrypoint',label:'onStart',runtime:'android',layer:'client',language:'kotlin',file:file.path,line:1,projectId:file.projectId,serviceId:file.serviceId}],edges:[],requests:[],unresolved:[],diagnostics:[],analyzedFiles:[file.path]}}));`;
-  const config = { addons: [{ id: "native-test", command: [process.execPath, "-e", script], extensions: [".kt"] }] };
+  const config = {
+    addons: [{ id: "native-test", command: [process.execPath, "-e", script], extensions: [".kt"] }],
+  };
   await assert.rejects(analyze(root, { config }), /--allow-addons/);
   const snapshot = await analyze(root, { config, allowAddons: true });
   assert.equal(snapshot.nodes[0].runtime, "android");
   assert.equal(snapshot.coverage.analyzed, 1);
-  assert.equal(snapshot.projects.find(project => project.id === snapshot.nodes[0].projectId)!.root, "app");
+  assert.equal(
+    snapshot.projects.find((project) => project.id === snapshot.nodes[0].projectId)!.root,
+    "app",
+  );
   assert.equal(snapshot.sources, undefined);
   const detailed = await analyze(root, { config, allowAddons: true, details: true });
   assert.equal(detailed.sources!["app/Main.kt"], "fun onStart() {}\n");
 });
 
 test("analyzer processes fail on malformed output, nonzero exits and timeouts", async () => {
-  await assert.rejects(runProcess([process.execPath, "-e", "console.log('bad')"], {}, process.cwd()), /single JSON/);
-  await assert.rejects(runProcess([process.execPath, "-e", "process.exit(3)"], {}, process.cwd()), /exited with 3/);
-  await assert.rejects(runProcess([process.execPath, "-e", "setTimeout(()=>{},10000)"], {}, process.cwd(), 30), /timed out/);
+  await assert.rejects(
+    runProcess([process.execPath, "-e", "console.log('bad')"], {}, process.cwd()),
+    /single JSON/,
+  );
+  await assert.rejects(
+    runProcess([process.execPath, "-e", "process.exit(3)"], {}, process.cwd()),
+    /exited with 3/,
+  );
+  await assert.rejects(
+    runProcess([process.execPath, "-e", "setTimeout(()=>{},10000)"], {}, process.cwd(), 30),
+    /timed out/,
+  );
 });
 
 test("HTTP links by configured origin and never guesses among identical endpoints", () => {
   const snapshot = fixture();
-  snapshot.services.push({ ...snapshot.services[0], id: "api-service", name: "api", addresses: { http: ["https://api.example/v1"] } });
-  snapshot.nodes.push({ ...snapshot.nodes[0], id: "api", kind: "api", serviceId: "api-service", endpoint: { protocol: "http", method: "GET", path: "/users/:id" } });
-  linkRequests(snapshot, [{ from: "event", protocol: "http", method: "GET", address: "https://api.example/v1/users/{param}?token=secret", serviceId: "s", evidence: "fetch", file: "src/Main.java", line: 2 }], [httpResolver]);
-  assert.ok(snapshot.edges.some(edge => edge.from === "event" && edge.to === "api"));
+  snapshot.services.push({
+    ...snapshot.services[0],
+    id: "api-service",
+    name: "api",
+    addresses: { http: ["https://api.example/v1"] },
+  });
+  snapshot.nodes.push({
+    ...snapshot.nodes[0],
+    id: "api",
+    kind: "api",
+    serviceId: "api-service",
+    endpoint: { protocol: "http", method: "GET", path: "/users/:id" },
+  });
+  linkRequests(
+    snapshot,
+    [
+      {
+        from: "event",
+        protocol: "http",
+        method: "GET",
+        address: "https://api.example/v1/users/{param}?token=secret",
+        serviceId: "s",
+        evidence: "fetch",
+        file: "src/Main.java",
+        line: 2,
+      },
+    ],
+    [httpResolver],
+  );
+  assert.ok(snapshot.edges.some((edge) => edge.from === "event" && edge.to === "api"));
   snapshot.nodes.push({ ...snapshot.nodes.at(-1)!, id: "second-api", serviceId: "s" });
-  linkRequests(snapshot, [{ from: "event", protocol: "http", method: "GET", address: "/users/{param}", serviceId: "s", evidence: "fetch", file: "src/Main.java", line: 3 }], [httpResolver]);
+  linkRequests(
+    snapshot,
+    [
+      {
+        from: "event",
+        protocol: "http",
+        method: "GET",
+        address: "/users/{param}",
+        serviceId: "s",
+        evidence: "fetch",
+        file: "src/Main.java",
+        line: 3,
+      },
+    ],
+    [httpResolver],
+  );
   assert.match(snapshot.unresolved.at(-1)!.reason, /ambiguous/);
-  assert.ok(!snapshot.edges.some(edge => edge.line === 3 && edge.to === "second-api"));
+  assert.ok(!snapshot.edges.some((edge) => edge.line === 3 && edge.to === "second-api"));
   assert.ok(!JSON.stringify(snapshot).includes("token=secret"));
 });
 
 test("unknown protocols remain visible and custom resolvers can link them", () => {
-  const request = { from: "event", protocol: "ipc", method: "send", address: "inventory/get", serviceId: "s", evidence: "native-addon", file: "src/Main.java", line: 2 };
+  const request = {
+    from: "event",
+    protocol: "ipc",
+    method: "send",
+    address: "inventory/get",
+    serviceId: "s",
+    evidence: "native-addon",
+    file: "src/Main.java",
+    line: 2,
+  };
   const unknown = fixture();
   linkRequests(unknown, [request]);
   assert.equal(unknown.nodes.at(-1)!.kind, "external");
@@ -59,15 +126,35 @@ test("unknown protocols remain visible and custom resolvers can link them", () =
   assert.equal(linked.edges.at(-1)!.to, "handler");
 });
 
-test("framework add-ons overlay existing symbols without duplicating language parsers", async t => {
+test("framework add-ons overlay existing symbols without duplicating language parsers", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "flower-overlay-"));
-  t.after(async () => { assert.ok(root.startsWith(resolve(tmpdir()))); await rm(root, { recursive: true, force: true }); });
+  t.after(async () => {
+    assert.ok(root.startsWith(resolve(tmpdir())));
+    await rm(root, { recursive: true, force: true });
+  });
   await writeFile(join(root, "main.ts"), "export function onStart() {}\n");
   const script = `let data='';for await(const chunk of process.stdin)data+=chunk;const input=JSON.parse(data),file=input.files[0],target=input.previous.nodes.find(n=>n.label==='onStart');const node={id:'lifecycle',kind:'entrypoint',label:'start',runtime:'native',layer:'local',language:'typescript',file:file.path,line:1,projectId:file.projectId,serviceId:file.serviceId};console.log(JSON.stringify({protocolVersion:1,analysis:{nodes:[node],edges:[{id:'registration',from:node.id,to:target.id,kind:'lifecycle',confidence:'resolved',evidence:'overlay-test',file:file.path,line:1}],requests:[],unresolved:[],diagnostics:[],analyzedFiles:[file.path]}}));`;
-  const config = { addons: [{ id: "lifecycle-overlay", command: [process.execPath, "-e", script], extensions: [".ts"] }] };
-  const snapshot = await analyze(root, { config, adapters: [createTypeScriptAdapter()], allowAddons: true });
-  assert.ok(snapshot.edges.some(edge => edge.kind === "lifecycle" && snapshot.nodes.find(node => node.id === edge.to)?.label === "onStart"));
-  const disabled = await analyze(root, { adapters: [createTypeScriptAdapter()], config: { disabledAnalyzers: ["typescript"] } });
+  const config = {
+    addons: [
+      { id: "lifecycle-overlay", command: [process.execPath, "-e", script], extensions: [".ts"] },
+    ],
+  };
+  const snapshot = await analyze(root, {
+    config,
+    adapters: [createTypeScriptAdapter()],
+    allowAddons: true,
+  });
+  assert.ok(
+    snapshot.edges.some(
+      (edge) =>
+        edge.kind === "lifecycle" &&
+        snapshot.nodes.find((node) => node.id === edge.to)?.label === "onStart",
+    ),
+  );
+  const disabled = await analyze(root, {
+    adapters: [createTypeScriptAdapter()],
+    config: { disabledAnalyzers: ["typescript"] },
+  });
   assert.equal(disabled.coverage.analyzed, 0);
-  assert.ok(disabled.diagnostics.some(item => item.code === "NO_ANALYZER"));
+  assert.ok(disabled.diagnostics.some((item) => item.code === "NO_ANALYZER"));
 });

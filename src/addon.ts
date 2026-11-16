@@ -4,26 +4,62 @@ import { parseSnapshot } from "./model.ts";
 import type { AnalysisContext, AnalysisFragment, LanguageAdapter } from "./adapters/types.ts";
 
 /** A bounded, versioned stdin/stdout protocol also supports non-JavaScript parsers. */
-export async function runProcess(command: string[], input: unknown, cwd: string, timeout = 120_000): Promise<unknown> {
+export async function runProcess(
+  command: string[],
+  input: unknown,
+  cwd: string,
+  timeout = 120_000,
+): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command[0], command.slice(1), { cwd, windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(command[0], command.slice(1), {
+      cwd,
+      windowsHide: true,
+      shell: false,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
     const output: Buffer[] = [];
     let bytes = 0;
     let errorBytes = 0;
     let errorText = "";
     let failed = false;
-    const fail = (error: Error) => { if (!failed) { failed = true; child.kill(); reject(error); } };
+    const fail = (error: Error) => {
+      if (!failed) {
+        failed = true;
+        child.kill();
+        reject(error);
+      }
+    };
     const timer = setTimeout(() => fail(new Error("Analyzer process timed out")), timeout);
-    child.stdout.on("data", (data: Buffer) => { bytes += data.length; if (bytes > 64 * 1024 * 1024) fail(new Error("Analyzer response exceeds 64 MiB")); else output.push(data); });
-    child.stderr.on("data", (data: Buffer) => { errorBytes += data.length; if (errorBytes <= 4096) errorText += data.toString("utf8"); });
-    child.on("error", error => { clearTimeout(timer); fail(error); });
-    child.stdin.on("error", error => { if ((error as NodeJS.ErrnoException).code !== "EPIPE") fail(error); });
-    child.on("close", code => {
+    child.stdout.on("data", (data: Buffer) => {
+      bytes += data.length;
+      if (bytes > 64 * 1024 * 1024) fail(new Error("Analyzer response exceeds 64 MiB"));
+      else output.push(data);
+    });
+    child.stderr.on("data", (data: Buffer) => {
+      errorBytes += data.length;
+      if (errorBytes <= 4096) errorText += data.toString("utf8");
+    });
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      fail(error);
+    });
+    child.stdin.on("error", (error) => {
+      if ((error as NodeJS.ErrnoException).code !== "EPIPE") fail(error);
+    });
+    child.on("close", (code) => {
       clearTimeout(timer);
       if (failed) return;
-      if (code !== 0) { reject(new Error(`Analyzer exited with ${code}${errorText ? `: ${errorText.trim()}` : ""}`)); return; }
-      try { resolve(JSON.parse(Buffer.concat(output).toString("utf8"))); }
-      catch { reject(new Error("Analyzer stdout must be a single JSON response")); }
+      if (code !== 0) {
+        reject(
+          new Error(`Analyzer exited with ${code}${errorText ? `: ${errorText.trim()}` : ""}`),
+        );
+        return;
+      }
+      try {
+        resolve(JSON.parse(Buffer.concat(output).toString("utf8")));
+      } catch {
+        reject(new Error("Analyzer stdout must be a single JSON response"));
+      }
     });
     child.stdin.end(JSON.stringify(input));
   });
@@ -31,16 +67,63 @@ export async function runProcess(command: string[], input: unknown, cwd: string,
 
 /** Validate an executable response using the same identities and spans as snapshots. */
 export function parseFragment(response: unknown, context: AnalysisContext): AnalysisFragment {
-  const envelope = response as { protocolVersion?: unknown; analysis?: Partial<AnalysisFragment> } | null;
-  if (!envelope || envelope.protocolVersion !== 1 || !envelope.analysis || typeof envelope.analysis !== "object") throw new Error("Unsupported analyzer protocolVersion (expected 1)");
+  const envelope = response as {
+    protocolVersion?: unknown;
+    analysis?: Partial<AnalysisFragment>;
+  } | null;
+  if (
+    !envelope ||
+    envelope.protocolVersion !== 1 ||
+    !envelope.analysis ||
+    typeof envelope.analysis !== "object"
+  )
+    throw new Error("Unsupported analyzer protocolVersion (expected 1)");
   const fragment = envelope.analysis;
-  if (![fragment.nodes, fragment.edges, fragment.requests, fragment.diagnostics, fragment.unresolved, fragment.analyzedFiles].every(Array.isArray)) throw new Error("Incomplete analyzer fragment");
-  const combinedNodes = [...context.previous?.nodes ?? [], ...fragment.nodes!];
-  parseSnapshot({ schemaVersion: 1, project: "fragment", projects: context.projects, services: context.services, nodes: combinedNodes, edges: fragment.edges, diagnostics: fragment.diagnostics, unresolved: fragment.unresolved, coverage: { files: 0, analyzed: 0, languages: {} } });
-  const nodeIds = new Set(combinedNodes.map(node => node.id));
-  const fileNames = new Set(context.files.map(file => file.path));
-  if (!fragment.analyzedFiles!.every(path => typeof path === "string" && fileNames.has(path))) throw new Error("Analyzer claimed a file outside its inputs");
-  if (!fragment.requests!.every(request => request && nodeIds.has(request.from) && typeof request.protocol === "string" && typeof request.method === "string" && typeof request.address === "string" && typeof request.evidence === "string" && context.services.some(service => service.id === request.serviceId) && (request.targetServiceId === undefined || context.services.some(service => service.id === request.targetServiceId)) && fileNames.has(request.file) && Number.isSafeInteger(request.line) && request.line > 0)) throw new Error("Invalid analyzer boundary requests");
+  if (
+    ![
+      fragment.nodes,
+      fragment.edges,
+      fragment.requests,
+      fragment.diagnostics,
+      fragment.unresolved,
+      fragment.analyzedFiles,
+    ].every(Array.isArray)
+  )
+    throw new Error("Incomplete analyzer fragment");
+  const combinedNodes = [...(context.previous?.nodes ?? []), ...fragment.nodes!];
+  parseSnapshot({
+    schemaVersion: 1,
+    project: "fragment",
+    projects: context.projects,
+    services: context.services,
+    nodes: combinedNodes,
+    edges: fragment.edges,
+    diagnostics: fragment.diagnostics,
+    unresolved: fragment.unresolved,
+    coverage: { files: 0, analyzed: 0, languages: {} },
+  });
+  const nodeIds = new Set(combinedNodes.map((node) => node.id));
+  const fileNames = new Set(context.files.map((file) => file.path));
+  if (!fragment.analyzedFiles!.every((path) => typeof path === "string" && fileNames.has(path)))
+    throw new Error("Analyzer claimed a file outside its inputs");
+  if (
+    !fragment.requests!.every(
+      (request) =>
+        request &&
+        nodeIds.has(request.from) &&
+        typeof request.protocol === "string" &&
+        typeof request.method === "string" &&
+        typeof request.address === "string" &&
+        typeof request.evidence === "string" &&
+        context.services.some((service) => service.id === request.serviceId) &&
+        (request.targetServiceId === undefined ||
+          context.services.some((service) => service.id === request.targetServiceId)) &&
+        fileNames.has(request.file) &&
+        Number.isSafeInteger(request.line) &&
+        request.line > 0,
+    )
+  )
+    throw new Error("Invalid analyzer boundary requests");
   return fragment as AnalysisFragment;
 }
 
@@ -50,7 +133,11 @@ export function executableAddon(config: AddonConfig): LanguageAdapter {
     id: config.id,
     extensions: config.extensions,
     async analyze(context) {
-      const response = await runProcess(config.command, { protocolVersion: 1, ...context }, context.root);
+      const response = await runProcess(
+        config.command,
+        { protocolVersion: 1, ...context },
+        context.root,
+      );
       return parseFragment(response, context);
     },
   };

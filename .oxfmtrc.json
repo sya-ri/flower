@@ -1,0 +1,14 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 100,
+  "endOfLine": "lf",
+  "ignorePatterns": [
+    "node_modules/**",
+    "dist/**",
+    "output/**",
+    "prototype/**",
+    "test-results/**",
+    "playwright-report/**",
+    "package-lock.json"
+  ]
+}

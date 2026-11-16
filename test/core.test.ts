@@ -7,11 +7,18 @@ import { fixture } from "./helpers.ts";
 
 test("core traverses event handlers, cycles and storage without web assumptions", () => {
   const snapshot = fixture();
-  assert.deepEqual([...trace(snapshot, "event", "down").nodes].sort(), ["event", "handler", "shared", "store"]);
+  assert.deepEqual([...trace(snapshot, "event", "down").nodes].sort(), [
+    "event",
+    "handler",
+    "shared",
+    "store",
+  ]);
   assert.ok(!trace(snapshot, "handler", "both").nodes.has("other-unrelated"));
   const view = project(snapshot, false);
   assert.equal(view.nodes.length, 3);
-  assert.ok(view.edges.find(edge => edge.from === "event" && edge.to === "store")!.edgeIds.includes("e3"));
+  assert.ok(
+    view.edges.find((edge) => edge.from === "event" && edge.to === "store")!.edgeIds.includes("e3"),
+  );
   assert.equal(project(snapshot, true).edges.length, 5);
 });
 
@@ -37,10 +44,26 @@ test("snapshot validation rejects dangling references and invalid source locatio
 });
 
 test("configuration permits native runtimes and refuses escaping or duplicate scopes", () => {
-  assert.equal(parseConfig({ projects: [{ root: "app", runtime: "ios", layer: "client" }] }).projects![0].runtime, "ios");
+  assert.equal(
+    parseConfig({ projects: [{ root: "app", runtime: "ios", layer: "client" }] }).projects![0]
+      .runtime,
+    "ios",
+  );
   assert.throws(() => parseConfig({ services: [{ root: "../other", name: "bad" }] }), /inside/);
-  assert.throws(() => parseConfig({ addons: [{ id: "bad", command: "run me", extensions: [".java"] }] }), /add-on/);
-  assert.throws(() => parseConfig({ services: [{ root: ".", name: "a" }, { root: ".", name: "b" }] }), /Duplicate/);
+  assert.throws(
+    () => parseConfig({ addons: [{ id: "bad", command: "run me", extensions: [".java"] }] }),
+    /add-on/,
+  );
+  assert.throws(
+    () =>
+      parseConfig({
+        services: [
+          { root: ".", name: "a" },
+          { root: ".", name: "b" },
+        ],
+      }),
+    /Duplicate/,
+  );
 });
 
 test("inspection reports client processing evidence without a refactoring verdict", () => {
