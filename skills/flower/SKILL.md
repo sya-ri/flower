@@ -1,0 +1,79 @@
+---
+name: flower
+description: Analyze application flows across screens, entry points, APIs, storage, and external systems with FLOWer. Use its source-backed JSON graph to investigate architectural boundaries and prepare refactoring proposals.
+metadata:
+  github-repo: sya-ri/flower
+  github-path: skills/flower
+  github-ref: refs/heads/main
+---
+
+# FLOWer
+
+Use FLOWer to collect code evidence across application boundaries. Read JSON output for analysis; HTML reports are for human exploration. Make refactoring decisions using the evidence, source code, and the project's requirements.
+
+## Select the installation and add-ons
+
+Find an installed `flower` command, a checkout supplied by the caller, or `FLOWER_HOME`. A sibling FLOWer checkout can be used after verifying its Git origin. Run commands through that checkout's `mise.toml`; build it with `mise exec -- pnpm run build` when needed. FLOWer is not yet published to the npm registry, so do not substitute an unrelated registry package with a similar name.
+
+For a linked Git worktree, use the absolute Git common directory to locate the original checkout before looking for a sibling FLOWer repository. Verify its origin before executing it.
+
+The core has no built-in language or framework analyzers. Select optional add-ons from the target's manifests and imports:
+
+| Evidence needed                                    | Add-on          |
+| -------------------------------------------------- | --------------- |
+| JavaScript / TypeScript symbols and source scopes  | `typescript`    |
+| Python symbols and syntax metrics                  | `python`        |
+| JSX / TSX component and callback references        | `jsx`           |
+| FastAPI routes, prefixes, and dependency injection | `fastapi`       |
+| SQLModel tables and model operations               | `sqlmodel`      |
+| SQLAlchemy tables and query references             | `sqlalchemy`    |
+| Python HTTP clients                                | `python-http`   |
+| Literal SQL in Python                              | `python-sql`    |
+| Hono routes, middleware, and typed RPC             | `hono`          |
+| Express routes and middleware                      | `express`       |
+| TanStack Router screens and server handlers        | `tanstack`      |
+| TanStack Query option factories and callbacks      | `react-query`   |
+| Generated Hey API HTTP operations                  | `hey-api`       |
+| Platform fetch calls                               | `fetch`         |
+| Cloudflare service bindings                        | `cloudflare`    |
+| Drizzle schemas and table references               | `drizzle`       |
+| Literal SQL references                             | `sql`           |
+| HTTP destination matching after analysis           | `http` resolver |
+
+Run the language add-on before framework overlays, using the same source files and checkout. Run protocol resolvers after all analyzers. Executable commands belong in `addons` or `resolvers` in a temporary FLOWer configuration. Use trusted, installed executables; `--allow-addons` authorizes those commands to run. See the [add-on contract](https://github.com/sya-ri/flower/blob/main/docs/addons.md) when writing a configuration or another analyzer.
+
+Match the Python interpreter to the syntax used by the target. `FLOWER_PYTHON` can select an interpreter explicitly. No target imports, build scripts, or application code need to execute for static analysis.
+
+## Collect and query evidence
+
+Keep generated artifacts outside the source checkout. Configure source projects and deployed services separately; supply public addresses and binding names only when supported by the target's configuration.
+
+```sh
+flower analyze /path/to/project --config /path/to/analysis-config.json --allow-addons --out /path/to/results/report.html --json /path/to/results/snapshot.json
+flower inspect /path/to/results/snapshot.json
+flower trace /path/to/results/snapshot.json node-id --direction down
+flower trace /path/to/results/snapshot.json node-id --direction up
+flower inspect /path/to/results/snapshot.json --node node-id
+```
+
+From a source checkout, replace `flower` with `node /path/to/flower/dist/cli.js`. Add-on command arrays can similarly use `node /path/to/flower/addons/<name>/dist/cli.js`.
+
+Read the relevant JSON subgraph rather than loading every node into the conversation. Start with `inspect` for data transformations and service coupling, then trace the entry point or API under investigation. `dataProcessing` includes each symbol's configured layer. Definitions and call sites have independent source locations. Verify important relationships against both locations.
+
+Define architectural lane names and depths separately from languages and runtimes. Assign projects to lanes, and use ordered `layerRules` for resource or project-specific placement. See [architectural lanes](https://github.com/sya-ri/flower/blob/main/docs/architecture.md#architectural-lanes). Report summaries and isolation settings do not remove evidence from JSON.
+
+Use `--details` only when embedded source is needed. The default JSON and HTML omit source bodies. Read original files with the available source tools when investigating a particular implementation.
+
+## Interpret the results
+
+- `coverage` measures files processed, not execution paths proved. Inspect `diagnostics` and `unresolved` before making coverage claims.
+- Preserve each edge's `evidence`, source span, and `confidence`. A callback registration, generated client URL, or configured default can support an inferred relationship without proving runtime behavior.
+- Configuration defaults can be overridden. Check effective settings before treating a default address or route prefix as deployed behavior.
+- An unresolved call means the selected analyzers could not establish the destination. Inspect the source and relevant configuration; add a general rule or an add-on when static evidence permits resolution.
+- Client transformations and dependency counts are investigation leads. Check ownership, authorization, data availability, and performance requirements before proposing a server move or a new architecture.
+
+Support proposals with paths, line numbers, the observed dependency, and the reason for the proposed boundary change. Distinguish code facts from architectural judgments. Read project documentation directly; do not expect the HTML to serve as an AI knowledge source.
+
+Reanalyze after relevant edits and verify the checkout and configuration before comparing results. Use precise symbol tools for definition, reference, rename, and editing tasks. Avoid retrieving the same evidence through FLOWer, codegraph, and Serena when it adds no new information. Validate changes with the project's type checks and relevant tests.
+
+Publish only reports from explicitly selected public sources. Keep private snapshots, captured source, and credentials out of repositories and public example sites.
