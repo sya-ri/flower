@@ -1,0 +1,579 @@
+import cytoscape from "cytoscape";
+import type { Core, ElementDefinition, StylesheetStyle } from "cytoscape";
+import { neighbors, project, trace } from "../graph.ts";
+import { layoutGraph, routeBelow, viewGroups } from "./layout.ts";
+import type { GraphEdge, GraphNode, NodeKind, Snapshot, SourceLocation } from "../model.ts";
+import "./style.css";
+
+/**
+ * HTML 内のデータだけで表示する。ソースや接続先をネットワークから取得しない。
+ */
+const snapshot: Snapshot = JSON.parse(document.getElementById("flower-data")!.textContent!);
+
+/**
+ * UI に表示する短い種類名。色だけに意味を依存させない。
+ */
+const kindLabels: Record<NodeKind, string> = { screen: "画面", entrypoint: "入口", api: "API", function: "メソッド", store: "保存先", external: "外部" };
+
+/** Built-in execution labels remain readable; add-on runtime names pass through. */
+function runtimeLabel(runtime: string): string { return ({ browser: "ブラウザー", "browser-ssr": "ブラウザー / SSR", server: "サーバー", database: "DB", external: "外部システム", unknown: "未判定" } as Record<string, string>)[runtime] ?? runtime; }
+
+/** Column numbers distinguish multiple calls to the same function on one line. */
+function locationLabel(location: SourceLocation): string { return `${location.file}:${location.line}${location.column ? `:${location.column}` : ""}`; }
+
+/**
+ * 要素の存在はテンプレートが保証する。
+ */
+function element<T extends HTMLElement = HTMLElement>(id: string): T {
+  return document.getElementById(id) as T;
+}
+
+/**
+ * 一覧は図を覆うポップアップではなく、幅を確保する折りたたみサイドバー。
+ * 選択中の経路は保持し、未選択なら広がった描画領域へ全体を収め直す。
+ */
+function setSidebar(open: boolean, updateGraph = true) {
+  const hadFocus = element("sidebar").contains(document.activeElement);
+  const openedByButton = document.activeElement === element("open-list");
+  element("sidebar").dataset.collapsed = String(!open);
+  element("sidebar").hidden = !open;
+  element("graph-list").hidden = !open;
+  element("open-list").hidden = open;
+  element("open-list").setAttribute("aria-expanded", String(open));
+  element("show-list").setAttribute("aria-expanded", String(open));
+  if (!updateGraph) return;
+  requestAnimationFrame(() => {
+    graph.resize();
+    if (pinned) keepSelectionVisible(); else fitGraph();
+    updateViewport();
+    if (!open && hadFocus) element("open-list").focus();
+    if (open && openedByButton) element("show-list").focus();
+  });
+}
+
+/**
+ * 表示設定は必要なときだけ開く非モーダルのパネル。
+ */
+function setSettings(open: boolean, restoreFocus = false) {
+  element("view-settings").hidden = !open;
+  element("settings-button").setAttribute("aria-expanded", String(open));
+  if (open) element("grouping").focus();
+  else if (restoreFocus) element("settings-button").focus();
+}
+
+/**
+ * 選択の固定と、一時的なホバーを分けて管理する。
+ */
+let pinned: string | null = null;
+
+let current: string | null = null;
+
+let showFunctions = !snapshot.nodes.some(node => ["screen", "entrypoint", "api"].includes(node.kind));
+
+/**
+ * ソースの置き場所と稼働単位を混同しない。サンプルはサービス単位から表示する。
+ */
+let grouping: "project" | "service" = "service";
+
+let searchIndex = -1;
+
+let searchMatches: GraphNode[] = [];
+
+let graph: Core;
+
+/**
+ * ノードの位置と文字を主体にし、依存関係をたどるときだけ色を使う。
+ */
+const styles: StylesheetStyle[] = [
+  { selector: "node", style: { label: "data(label)", "text-valign": "center", "text-halign": "center", color: "#273345", "font-family": "Segoe UI, Yu Gothic UI, sans-serif", "font-size": 16, "font-weight": 500, width: 180, height: 52, shape: "round-rectangle", "background-color": "#ffffff", "border-width": 1.3, "border-color": "#bbc7d7", "text-wrap": "none", "overlay-opacity": 0 } },
+  { selector: "node[kind = 'screen'], node[kind = 'entrypoint']", style: { width: 210, height: 56, "font-size": 17, "font-weight": 600, "border-width": 1.7, "text-wrap": "ellipsis", "text-max-width": "190px" } },
+  { selector: "node[kind = 'api']", style: { width: 274, height: 46, "font-size": 14.5, "font-family": "Consolas, monospace", "border-color": "#c5cedb" } },
+  { selector: "node[kind = 'store']", style: { shape: "barrel", width: 166, height: 48, "font-size": 15, "font-family": "Consolas, monospace", "background-color": "#edf2f7", "border-color": "#b8c5d5" } },
+  { selector: "node[kind = 'external']", style: { shape: "hexagon", width: 184, height: 56, "background-color": "#f1f1fa", "border-color": "#c3c4d6", "font-size": 15 } },
+  { selector: "node[kind = 'function']", style: { width: 216, height: 38, "font-size": 14, "font-family": "Consolas, monospace", "background-color": "#e9eef5", "border-width": 0, "text-wrap": "ellipsis", "text-max-width": "204px" } },
+  { selector: "node[kind = 'group']", style: { shape: "round-rectangle", "background-color": "#eaf0f8", "background-opacity": .55, "border-width": 1.2, "border-color": "#c0cede", padding: "24px", "text-valign": "top", "text-margin-y": -7, "text-events": "yes", "font-size": 17, "font-weight": 600, color: "#35465e" } },
+  { selector: "node.project-related", style: { "border-color": "#829bb9", "border-width": 1.6 } },
+  { selector: "edge", style: { width: 1.35, "line-color": "#aab7c8", "target-arrow-color": "#aab7c8", "target-arrow-shape": "triangle", "arrow-scale": .8, "curve-style": "bezier", "control-point-step-size": 52, "source-endpoint": "90deg", "target-endpoint": "270deg", opacity: .8, "overlay-opacity": 0, events: "no" } },
+  { selector: "edge.vertical-transition", style: { "curve-style": "round-segments", "edge-distances": "node-position", "segment-weights": "data(segmentWeights)", "segment-distances": "data(segmentDistances)", "segment-radii": [10] } },
+  { selector: "edge[inferred = 1]", style: { "line-style": "dashed", "line-dash-pattern": [7, 5] } },
+  { selector: "node.faded", style: { opacity: .17 } },
+  { selector: "edge.faded", style: { opacity: .08 } },
+  { selector: "node.upstream", style: { "border-color": "#405acc", "border-width": 2, "background-color": "#edf0ff", color: "#253c9a" } },
+  { selector: "node.downstream", style: { "border-color": "#087c73", "border-width": 2, "background-color": "#e8f6f2", color: "#125b54" } },
+  { selector: "edge.upstream", style: { "line-color": "#405acc", "target-arrow-color": "#405acc", width: 2.4, opacity: 1 } },
+  { selector: "edge.downstream", style: { "line-color": "#087c73", "target-arrow-color": "#087c73", width: 2.4, opacity: 1 } },
+  { selector: "node.active", style: { "border-color": "#24324b", "border-width": 2.8, "background-color": "#ffffff", color: "#172b42" } },
+];
+
+/**
+ * ノードを選択するとき以外には位置を変えない、比較しやすい列配置。
+ */
+function groups() {
+  return viewGroups(snapshot, grouping);
+}
+
+/**
+ * サービス全体の呼び出し元は内部の辺を除外し、コード位置を保持する。
+ */
+function callersFor(id: string) {
+  const group = groups().find(item => item.id === id);
+  if (!group) return snapshot.edges.filter(edge => edge.to === id);
+  const ids = new Set(group.members.map(node => node.id));
+  return snapshot.edges.filter(edge => ids.has(edge.to) && !ids.has(edge.from));
+}
+
+/**
+ * 処理を集約した線と展開した線は、同じ元の辺を参照する。
+ */
+function rebuild(fit = true) {
+  const visible = project(snapshot, showFunctions);
+  element("empty-graph").hidden = visible.nodes.length > 0;
+  const layout = layoutGraph(groups(), visible.nodes, visible.edges, element("graph").clientWidth);
+  const elements: ElementDefinition[] = layout.groups.map(item => ({ data: { id: item.id, label: item.label, kind: "group" } }));
+  elements.push(...visible.nodes.map(node => ({ data: { id: node.id, label: node.label, kind: node.kind, ...(node.kind !== "store" && node.kind !== "external" ? { parent: `group-${grouping === "service" ? node.serviceId : node.projectId}` } : {}) }, position: layout.positions.get(node.id) })));
+  elements.push(...visible.edges.map(edge => ({ data: { id: edge.id, source: edge.from, target: edge.to, edgeIds: edge.edgeIds, inferred: edge.inferred ? 1 : 0 } })));
+  graph.batch(() => { graph.elements().remove(); graph.add(elements); });
+  graph.edges().forEach(edge => {
+    const source = edge.source();
+    const target = edge.target();
+    if (!source.parent().length || !target.parent().length || source.data("parent") === target.data("parent")) return;
+    if (target.position().y <= source.position().y || target.position().x > source.position().x) return;
+    const route = routeBelow(source.position(), target.position(), source.parent().boundingBox(), target.parent().boundingBox());
+    edge.data({ segmentWeights: route.weights, segmentDistances: route.distances });
+    edge.addClass("vertical-transition");
+  });
+  buildList(visible.nodes);
+  if (fit && visible.nodes.length) fitGraph();
+  highlight(pinned);
+  updateViewport();
+}
+
+/**
+ * 上流・下流の和だけを強調し、上流の画面から派生する別の経路を混ぜない。
+ */
+function highlight(id: string | null) {
+  current = id;
+  element("graph").dataset.active = id ?? "";
+  graph.batch(() => {
+    graph.elements().removeClass("faded upstream downstream active project-related");
+    if (!id) return;
+    const group = groups().find(item => item.id === id);
+    const node = snapshot.nodes.find(item => item.id === id);
+    const down = { nodes: new Set<string>(), edges: new Set<string>() };
+    const up = { nodes: new Set<string>(), edges: new Set<string>() };
+    const seeds = group ? group.members.map(item => item.id) : [id];
+    for (const [direction, result] of [["down", down], ["up", up]] as const) {
+        if (direction === "up" && !group && ["screen", "entrypoint"].includes(node?.kind ?? "")) continue;
+        const path = trace(snapshot, seeds, direction);
+        for (const item of path.nodes) result.nodes.add(item);
+        for (const item of path.edges) result.edges.add(item);
+    }
+    graph.elements().not("node[kind = 'group']").addClass("faded");
+    for (const [result, name] of [[up, "upstream"], [down, "downstream"]] as const) {
+      for (const nodeId of result.nodes) { const item = graph.getElementById(nodeId); item.removeClass("faded").addClass(name); item.parent().addClass("project-related"); }
+      graph.edges().forEach(edge => {
+        const edgeIds: string[] = edge.data("edgeIds");
+        if (edgeIds.every(edgeId => result.edges.has(edgeId))) edge.removeClass("faded").addClass(name);
+      });
+    }
+    graph.getElementById(id).removeClass("upstream downstream faded").addClass("active");
+  });
+  for (const button of element("graph-list").querySelectorAll<HTMLButtonElement>("button[data-node]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.node === pinned));
+    button.dataset.highlighted = String(!id || !graph.getElementById(button.dataset.node!).hasClass("faded"));
+  }
+  for (const button of element("graph-list").querySelectorAll<HTMLButtonElement>("button[data-group]")) button.setAttribute("aria-pressed", String(button.dataset.group === pinned));
+}
+
+/**
+ * マウスとキーボードに同じノード選択を提供する一覧。
+ */
+function buildList(nodes: GraphNode[]) {
+  const list = element("graph-list");
+  list.replaceChildren();
+  const sections = [...groups().map(item => ({ id: item.id, label: item.label, nodes: nodes.filter(node => item.members.some(member => member.id === node.id)) })), { id: "", label: "保存先・外部システム", nodes: nodes.filter(node => node.kind === "store" || node.kind === "external") }];
+  for (const group of sections) {
+    const matching = group.nodes;
+    if (!matching.length) continue;
+    const heading = document.createElement("h2");
+    if (group.id) {
+      const button = document.createElement("button");
+      button.className = "group-title";
+      button.dataset.group = group.id;
+      button.setAttribute("aria-pressed", "false");
+      button.textContent = group.label;
+      button.addEventListener("click", () => selectGroup(group.id));
+      heading.append(button);
+    } else heading.textContent = group.label;
+    list.append(heading);
+    for (const node of matching) {
+      const button = document.createElement("button");
+      button.textContent = node.label;
+      button.dataset.node = node.id;
+      button.setAttribute("aria-pressed", "false");
+      button.addEventListener("pointerenter", () => { if (!pinned) highlight(node.id); });
+      button.addEventListener("pointerleave", () => { if (!pinned) highlight(null); });
+      button.addEventListener("focus", () => { if (!pinned) highlight(node.id); });
+      button.addEventListener("click", () => select(node.id));
+      list.append(button);
+    }
+  }
+}
+
+/**
+ * ラベルやコードを HTML として解釈せず、DOM の文字列として配置する。
+ */
+function select(id: string) {
+  element("group-members").hidden = true;
+  element("connections-panel").classList.remove("group-summary");
+  pinned = id;
+  const node = snapshot.nodes.find(item => item.id === id)!;
+  element("graph").dataset.selected = id;
+  element("details").hidden = false;
+  element("detail-title").textContent = node.label;
+  element("detail-title").title = node.label;
+  element("detail-project").textContent = snapshot.projects.find(item => item.id === node.projectId)?.root ?? node.projectId;
+  element("detail-runtime").textContent = runtimeLabel(node.runtime);
+  element("detail-location").textContent = locationLabel(node);
+  const inferred = snapshot.edges.some(edge => (edge.from === id || edge.to === id) && edge.confidence === "inferred");
+  element("detail-confidence").textContent = inferred ? "推定を含む" : "ソースで解決";
+  for (const side of ["up", "down"] as const) {
+    const container = element(side === "up" ? "incoming" : "outgoing");
+    container.replaceChildren();
+    for (const related of neighbors(snapshot, id, side)) {
+      const button = document.createElement("button");
+      const relation = document.createElement("span");
+      relation.className = "relation";
+      const edge = snapshot.edges.find(item => side === "up" ? item.from === related.id && item.to === id : item.from === id && item.to === related.id)!;
+      relation.textContent = edge.kind === "read" ? "READ" : edge.kind === "write" ? "WRITE" : kindLabels[related.kind];
+      const label = document.createElement("span");
+      label.textContent = related.label;
+      button.append(relation, label);
+      button.addEventListener("click", () => { if (!graph.getElementById(related.id).length) { showFunctions = true; element<HTMLInputElement>("show-functions").checked = true; rebuild(false); } select(related.id); });
+      container.append(button);
+    }
+    if (!container.childElementCount) { const none = document.createElement("p"); none.className = "none"; none.textContent = "なし"; container.append(none); }
+  }
+  const source = snapshot.sources?.[node.file];
+  element("source-tab").hidden = source === undefined;
+  const callers = callersFor(id);
+  buildCallsites(callers);
+  switchTab("connections");
+  highlight(id);
+  graph.resize();
+  keepSelectionVisible();
+  if (innerWidth < 700 && element("sidebar").dataset.collapsed === "false") setSidebar(false);
+  element("announcement").textContent = `${node.label}を選択しました。${neighbors(snapshot, id, "up").length}件の呼び出し元、${neighbors(snapshot, id, "down").length}件の呼び出し先。`;
+}
+
+/**
+ * 稼働単位を選んだときは、内部の API と外部への依存をまとめて表示する。
+ */
+function selectGroup(id: string) {
+  const group = groups().find(item => item.id === id)!;
+  pinned = id;
+  element("graph").dataset.selected = id;
+  element("details").hidden = false;
+  element("detail-title").textContent = group.label;
+  element("detail-project").textContent = group.root;
+  element("detail-runtime").textContent = grouping === "service" ? "サービス・アプリ" : "プロジェクト";
+  element("detail-location").textContent = group.root;
+  element("detail-confidence").textContent = "";
+  element("source-tab").hidden = true;
+  element("group-members").hidden = false;
+  element("connections-panel").classList.add("group-summary");
+  const ids = new Set(group.members.map(node => node.id));
+  for (const side of ["up", "down"] as const) {
+    const edges = snapshot.edges.filter(edge => side === "up" ? ids.has(edge.to) && !ids.has(edge.from) : ids.has(edge.from) && !ids.has(edge.to));
+    const neighbors = [...new Set(edges.map(edge => side === "up" ? edge.from : edge.to))].map(key => snapshot.nodes.find(node => node.id === key)!);
+    fillGroupItems(element(side === "up" ? "incoming" : "outgoing"), neighbors);
+  }
+  fillGroupItems(element("members"), group.members.filter(node => node.kind !== "function" || showFunctions));
+  buildCallsites(callersFor(id));
+  switchTab("connections");
+  highlight(id);
+  graph.resize();
+  keepSelectionVisible();
+  if (innerWidth < 700 && element("sidebar").dataset.collapsed === "false") setSidebar(false);
+}
+
+/**
+ * API 名と元のサービスを併記し、プロジェクト名だけから稼働単位を推測させない。
+ */
+function fillGroupItems(container: HTMLElement, nodes: GraphNode[]) {
+  container.replaceChildren();
+  for (const node of nodes) {
+    const button = document.createElement("button");
+    const context = document.createElement("span");
+    context.className = "relation";
+    context.textContent = container.id === "members" || node.kind === "store" || node.kind === "external" ? kindLabels[node.kind] : snapshot.services.find(item => item.id === node.serviceId)?.name ?? node.projectId;
+    const label = document.createElement("span");
+    label.textContent = node.label;
+    button.append(context, label);
+    button.addEventListener("click", () => { if (!graph.getElementById(node.id).length) { showFunctions = true; element<HTMLInputElement>("show-functions").checked = true; rebuild(false); } select(node.id); });
+    container.append(button);
+  }
+  if (!nodes.length) container.textContent = "なし";
+}
+
+/**
+ * 単一シンボルとサービス全体で、同じ呼び出し位置の表示を使う。
+ */
+function buildCallsites(callers: GraphEdge[]) {
+  element("callsites-tab").hidden = callers.length === 0;
+  element("callsite-list").replaceChildren();
+  for (const edge of callers) {
+    const button = document.createElement("button");
+    const caller = snapshot.nodes.find(item => item.id === edge.from)!;
+    const name = document.createElement("span");
+    name.textContent = caller.label;
+    const path = document.createElement("span");
+    path.className = "callsite-path";
+    path.textContent = locationLabel(edge);
+    button.dataset.edge = edge.id;
+    button.append(name, path);
+    button.addEventListener("click", () => selectCallsite(edge));
+    element("callsite-list").append(button);
+  }
+}
+
+/**
+ * 小さなコード表示用の強調。入力文字列を HTML に変換しない。
+ */
+function colorCode(parent: HTMLElement, line: string) {
+  const pattern = /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`|\b(?:import|from|export|const|let|async|await|function|return|if|throw|new|type|string)\b)/g;
+  let offset = 0;
+  for (const match of line.matchAll(pattern)) {
+    parent.append(document.createTextNode(line.slice(offset, match.index)));
+    const token = document.createElement("span");
+    token.className = /^["'`]/.test(match[0]) ? "token-string" : "token-keyword";
+    token.textContent = match[0];
+    parent.append(token);
+    offset = match.index + match[0].length;
+  }
+  parent.append(document.createTextNode(line.slice(offset) || " "));
+}
+
+/**
+ * コードがない通常版には、コードを開く操作を表示しない。
+ */
+function switchTab(tab: "connections" | "definition" | "callsites") {
+  element("connections-panel").hidden = tab !== "connections";
+  element("source-panel").hidden = tab === "connections";
+  element("source-panel").setAttribute("aria-labelledby", tab === "callsites" ? "callsites-tab" : "source-tab");
+  element("connections-tab").setAttribute("aria-selected", String(tab === "connections"));
+  element("source-tab").setAttribute("aria-selected", String(tab === "definition"));
+  element("callsites-tab").setAttribute("aria-selected", String(tab === "callsites"));
+  element("callsite-list").hidden = tab !== "callsites";
+  const node = snapshot.nodes.find(item => item.id === pinned);
+  const group = groups().find(item => item.id === pinned);
+  if (!node && !group) return;
+  if (tab === "callsites") {
+    const caller = callersFor(pinned!)[0];
+    if (caller) selectCallsite(caller);
+  } else if (group) {
+    element("detail-location").textContent = group.root;
+    element("detail-project").textContent = group.root;
+    element("detail-runtime").textContent = grouping === "service" ? "サービス・アプリ" : "プロジェクト";
+  } else {
+    element("detail-location").textContent = locationLabel(node!);
+    element("detail-project").textContent = snapshot.projects.find(item => item.id === node!.projectId)?.root ?? node!.projectId;
+    element("detail-runtime").textContent = runtimeLabel(node!.runtime);
+    if (tab === "definition") showSource(node!.file, node!.line);
+  }
+}
+
+/**
+ * 定義と呼び出し位置は別のファイルになり得る。選んだ呼び出しの位置をそのまま表示する。
+ */
+function selectCallsite(edge: GraphEdge) {
+  element("detail-location").textContent = locationLabel(edge);
+  const caller = snapshot.nodes.find(node => node.id === edge.from)!;
+  element("detail-project").textContent = snapshot.projects.find(item => item.id === caller.projectId)?.root ?? caller.projectId;
+  element("detail-runtime").textContent = runtimeLabel(caller.runtime);
+  for (const button of element("callsite-list").querySelectorAll("button")) button.setAttribute("aria-pressed", String(button.dataset.edge === edge.id));
+  showSource(edge.file, edge.line);
+}
+
+/**
+ * 本文がない通常版でも位置は示し、コードを取得するための通信は行わない。
+ */
+function showSource(file: string, selectedLine: number) {
+  const source = snapshot.sources?.[file];
+  element("source-lines").replaceChildren();
+  element("source-unavailable").hidden = source !== undefined;
+  if (source === undefined) return;
+  source.split("\n").forEach((line, index) => {
+    const item = document.createElement("li");
+    if (index + 1 === selectedLine) item.className = "active-line";
+    colorCode(item, line);
+    element("source-lines").append(item);
+  });
+  element("source-lines").querySelector(".active-line")?.scrollIntoView({ block: "center" });
+}
+
+/**
+ * 背景クリック、閉じる、Escape は同じ解除処理を使う。
+ */
+function clearSelection() {
+  pinned = null;
+  element("graph").dataset.selected = "";
+  element("details").hidden = true;
+  highlight(null);
+  graph.resize();
+}
+
+/**
+ * 下部パネルで隠れる選択経路だけをパンして見える位置へ戻す。
+ * ホバー中は呼ばず、ノード同士の配置とズーム倍率を維持する。
+ */
+function keepSelectionVisible() {
+  if (pinned && graph.zoom() < .45) {
+    const selected = graph.getElementById(pinned).renderedPosition();
+    graph.zoom({ level: .75, renderedPosition: selected });
+  }
+  const related = graph.nodes(".active, .upstream, .downstream");
+  if (!related.length) return;
+  const box = related.renderedBoundingBox();
+  const margin = 34;
+  const bottomMargin = 94;
+  let x = 0;
+  let y = 0;
+  if (box.x2 > graph.width() - margin) x = graph.width() - margin - box.x2;
+  if (box.x1 + x < margin) x = margin - box.x1;
+  if (box.h < graph.height() - margin - bottomMargin) {
+    if (box.y2 > graph.height() - bottomMargin) y = graph.height() - bottomMargin - box.y2;
+    if (box.y1 + y < margin) y = margin - box.y1;
+  } else {
+    const selected = pinned ? graph.getElementById(pinned).renderedPosition() : null;
+    if (selected && selected.y > graph.height() - 70) y = graph.height() - 70 - selected.y;
+  }
+  if (x || y) graph.panBy({ x, y });
+}
+
+/**
+ * ヘッダーは図のパン・ズームに追従させ、種類の列を見失わせない。
+ */
+function updateViewport() {
+  element("zoom-level").textContent = `${Math.round(graph.zoom() * 100)}%`;
+}
+
+/**
+ * 全体表示は利用者の操作時と表示対象が変わったときだけ実行する。
+ */
+function fitGraph() {
+  graph.fit(undefined, 45);
+  if (graph.zoom() > 1.08) graph.zoom({ level: 1.08, renderedPosition: { x: graph.width() / 2, y: graph.height() / 2 } });
+}
+
+/**
+ * 検索は図を消さず、対象の選択と詳細表示へ直接移動する。
+ */
+function updateSearch() {
+  const query = element<HTMLInputElement>("search").value.trim().toLowerCase();
+  const results = element("search-results");
+  results.replaceChildren();
+  searchMatches = query ? snapshot.nodes.filter(node => `${node.label} ${node.file}`.toLowerCase().includes(query)).slice(0, 12) : [];
+  searchIndex = -1;
+  results.hidden = !query;
+  element("search").setAttribute("aria-expanded", String(!!query));
+  element("search").removeAttribute("aria-activedescendant");
+  searchMatches.forEach((node, index) => {
+    const button = document.createElement("button");
+    button.id = `search-match-${index}`;
+    button.className = "search-result";
+    button.setAttribute("role", "option");
+    button.setAttribute("aria-selected", "false");
+    button.tabIndex = -1;
+    const kind = document.createElement("span");
+    kind.className = "kind";
+    kind.textContent = kindLabels[node.kind];
+    const label = document.createElement("span");
+    label.className = "result-label";
+    label.textContent = node.label;
+    button.append(kind, label);
+    button.addEventListener("click", () => chooseSearch(node.id));
+    results.append(button);
+  });
+  if (query && !searchMatches.length) { const message = document.createElement("p"); message.className = "no-results"; message.textContent = "見つかりませんでした。"; results.append(message); }
+}
+
+/**
+ * 検索でメソッドを選択した場合は、メソッドも表示して移動する。
+ */
+function chooseSearch(id: string) {
+  const node = snapshot.nodes.find(item => item.id === id)!;
+  if (node.kind === "function") { showFunctions = true; element<HTMLInputElement>("show-functions").checked = true; }
+  element<HTMLInputElement>("search").value = "";
+  updateSearch();
+  rebuild();
+  select(id);
+  element("graph").focus();
+}
+
+element("project-name").textContent = snapshot.project;
+element("analysis-coverage").textContent = `解析済み ${snapshot.coverage.analyzed} / ${snapshot.coverage.files} ファイル ・ 未解決 ${snapshot.unresolved.length}`;
+graph = cytoscape({ container: element("graph"), elements: [], style: styles, layout: { name: "preset" }, minZoom: .015, maxZoom: 2.4, wheelSensitivity: 4, userPanningEnabled: true, autoungrabify: true, boxSelectionEnabled: false, selectionType: "single" });
+graph.on("mouseover", "node", event => { element("graph").style.cursor = "pointer"; if (!pinned) highlight(event.target.id()); });
+graph.on("mouseout", "node", () => { element("graph").style.cursor = "default"; if (!pinned) highlight(null); });
+graph.on("tap", "node", event => { if (event.target.data("kind") === "group") selectGroup(event.target.id()); else select(event.target.id()); });
+graph.on("tap", event => { if (event.target === graph) clearSelection(); });
+graph.on("pan zoom", updateViewport);
+
+document.querySelector(".brand")!.addEventListener("click", event => { event.preventDefault(); clearSelection(); rebuild(); });
+element("reset").addEventListener("click", () => { clearSelection(); rebuild(); });
+element("close-details").addEventListener("click", () => { clearSelection(); element("graph").focus(); });
+element("connections-tab").addEventListener("click", () => switchTab("connections"));
+element("source-tab").addEventListener("click", () => switchTab("definition"));
+element("callsites-tab").addEventListener("click", () => switchTab("callsites"));
+element("zoom-in").addEventListener("click", () => graph.zoom({ level: Math.min(2.4, graph.zoom() * 1.2), renderedPosition: { x: graph.width() / 2, y: graph.height() / 2 } }));
+element("zoom-out").addEventListener("click", () => graph.zoom({ level: Math.max(.015, graph.zoom() / 1.2), renderedPosition: { x: graph.width() / 2, y: graph.height() / 2 } }));
+element("zoom-level").addEventListener("click", () => graph.zoom({ level: 1, renderedPosition: { x: graph.width() / 2, y: graph.height() / 2 } }));
+element("show-functions").addEventListener("change", () => { showFunctions = element<HTMLInputElement>("show-functions").checked; if (!showFunctions && snapshot.nodes.find(node => node.id === pinned)?.kind === "function") clearSelection(); rebuild(); });
+element("grouping").addEventListener("change", () => { grouping = element<HTMLSelectElement>("grouping").value as "project" | "service"; clearSelection(); rebuild(); });
+element("show-list").addEventListener("click", () => setSidebar(element("sidebar").dataset.collapsed === "true"));
+element("open-list").addEventListener("click", () => setSidebar(true));
+element("settings-button").addEventListener("click", () => setSettings(element("view-settings").hidden === true));
+element("close-settings").addEventListener("click", () => setSettings(false, true));
+element("search").addEventListener("input", updateSearch);
+element("search").addEventListener("keydown", event => {
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    searchIndex = Math.max(0, Math.min(searchMatches.length - 1, searchIndex + (event.key === "ArrowDown" ? 1 : -1)));
+    for (const [index, option] of [...element("search-results").querySelectorAll("[role='option']")].entries()) option.setAttribute("aria-selected", String(index === searchIndex));
+    if (searchMatches[searchIndex]) element("search").setAttribute("aria-activedescendant", `search-match-${searchIndex}`);
+  } else if (event.key === "Enter" && searchMatches.length) { event.preventDefault(); chooseSearch(searchMatches[Math.max(0, searchIndex)].id); }
+});
+document.addEventListener("pointerdown", event => {
+  const target = event.target as HTMLElement;
+  if (!target.closest(".settings-control")) setSettings(false);
+  if (!target.closest(".search-wrap")) { element("search-results").hidden = true; element("search").setAttribute("aria-expanded", "false"); }
+});
+document.addEventListener("focusin", event => { if (!(event.target as HTMLElement).closest(".settings-control")) setSettings(false); });
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    if (!element("view-settings").hidden) { setSettings(false, true); return; }
+    element<HTMLInputElement>("search").value = ""; updateSearch(); clearSelection();
+  }
+  if (event.key === "/" && !(event.target instanceof HTMLInputElement)) { event.preventDefault(); element("search").focus(); }
+});
+element("graph").addEventListener("keydown", event => {
+  if (event.key === "Enter" && current) { event.preventDefault(); select(current); return; }
+  if (!event.key.startsWith("Arrow")) return;
+  event.preventDefault();
+  const nodes = project(snapshot, showFunctions).nodes;
+  const active = nodes.find(node => node.id === current);
+  const position = active ? graph.getElementById(active.id).position() : null;
+  const next = position ? nodes.filter(node => node.id !== active!.id).map(node => ({ node, point: graph.getElementById(node.id).position() })).filter(({ point }) => event.key === "ArrowRight" ? point.x > position.x : event.key === "ArrowLeft" ? point.x < position.x : event.key === "ArrowDown" ? point.y > position.y : point.y < position.y).sort((left, right) => {
+    const horizontal = event.key === "ArrowRight" || event.key === "ArrowLeft";
+    const distance = (point: { x: number; y: number }) => horizontal ? Math.abs(point.x - position.x) + Math.abs(point.y - position.y) * 2 : Math.abs(point.y - position.y) + Math.abs(point.x - position.x) * 3;
+    return distance(left.point) - distance(right.point);
+  })[0]?.node : nodes[0];
+  if (next) { clearSelection(); highlight(next.id); element("announcement").textContent = next.label; }
+});
+
+element<HTMLInputElement>("show-functions").checked = showFunctions;
+setSidebar(innerWidth >= 900, false);
+rebuild();
+new ResizeObserver(() => { graph.resize(); updateViewport(); }).observe(element("graph"));
+document.documentElement.dataset.ready = "true";

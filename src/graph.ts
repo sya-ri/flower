@@ -13,14 +13,16 @@ export function adjacency(snapshot: Pick<Snapshot, "edges">, side: "up" | "down"
 }
 
 /** Traverse directions independently so an API never acquires sibling APIs. */
-export function trace(snapshot: Snapshot, id: string, direction: "up" | "down" | "both") {
-  if (!snapshot.nodes.some(node => node.id === id)) throw new Error(`Unknown node: ${id}`);
-  const nodes = new Set([id]);
+export function trace(snapshot: Snapshot, id: string | string[], direction: "up" | "down" | "both") {
+  const seeds = typeof id === "string" ? [id] : id;
+  const known = new Set(snapshot.nodes.map(node => node.id));
+  for (const seed of seeds) if (!known.has(seed)) throw new Error(`Unknown node: ${seed}`);
+  const nodes = new Set(seeds);
   const edges = new Set<string>();
   for (const side of direction === "both" ? ["up", "down"] as const : [direction]) {
     const links = adjacency(snapshot, side);
     const visited = new Set<string>();
-    const pending = [id];
+    const pending = [...seeds];
     while (pending.length) {
       const current = pending.pop()!;
       if (visited.has(current)) continue;
