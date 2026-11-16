@@ -13,3 +13,4 @@ export type { RequestResolver } from "./link.ts";
 export { createTypeScriptAdapter } from "./adapters/typescript.ts";
 export type { TypeScriptContext, TypeScriptRule, TypeScriptRuleFactory } from "./adapters/typescript.ts";
 export { webRules } from "./adapters/typescript-web.ts";
+export { pythonAdapter } from "./adapters/python.ts";
