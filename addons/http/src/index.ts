@@ -1,4 +1,4 @@
-import type { RequestResolver } from "../link.ts";
+import type { RequestResolver } from "flower-code-analysis";
 
 /**
  * Parameterized route syntax is normalized only by the HTTP resolver.

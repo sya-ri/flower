@@ -565,12 +565,6 @@ button {
   border-left: 2px solid var(--blue);
   padding-left: 10px;
 }
-.token-keyword {
-  color: #6b449c;
-}
-.token-string {
-  color: #177064;
-}
 .visually-hidden {
   width: 1px;
   height: 1px;

@@ -1,12 +1,11 @@
 import { build } from "rolldown";
-import { copyFile } from "node:fs/promises";
+import { copyFile, readdir, readFile, mkdir } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 
-// Keep the compiler installed as a runtime dependency and bundle the Node entry points together.
+// Bundle core Node entry points without importing optional analyzer implementations.
 await build({
   input: { index: "src/index.ts", cli: "src/cli.ts" },
   platform: "node",
-  external: ["typescript"],
   transform: { target: "node24" },
   output: { dir: "dist", format: "esm", sourcemap: true, cleanDir: true },
 });
@@ -26,10 +25,67 @@ await build({
 
 await copyFile("src/viewer/style.css", "dist/assets/viewer.css");
 
-// Include the isolated Python worker and public type declarations in the npm package.
-await copyFile("src/adapters/python.py", "dist/python.py");
+// Generate the public type declarations for the core API.
 execFileSync(
   process.execPath,
   ["node_modules/typescript/bin/tsc", "--project", "tsconfig.build.json"],
   { stdio: "inherit", windowsHide: true },
 );
+
+// Build add-ons in dependency order without teaching the core about their identities.
+/**
+ * Workspace add-on manifests waiting for their package dependencies to be built.
+ */
+const pending = new Map(
+  await Promise.all(
+    (await readdir("addons", { withFileTypes: true }))
+      .filter((entry) => entry.isDirectory())
+      .map(async (entry) => {
+        const directory = "addons/" + entry.name;
+        const metadata = JSON.parse(await readFile(directory + "/package.json", "utf8"));
+        return [metadata.name, { directory, metadata }] as const;
+      }),
+  ),
+);
+
+/**
+ * The core package is available before add-on bundles and declarations are produced.
+ */
+const built = new Set(["flower-code-analysis"]);
+
+while (pending.size) {
+  const available = [...pending].filter(([, entry]) =>
+    Object.keys(entry.metadata.dependencies ?? {}).every(
+      (name) => !pending.has(name) || built.has(name),
+    ),
+  );
+  if (!available.length) throw new Error("Cyclic add-on package dependencies");
+  for (const [name, { directory, metadata }] of available) {
+    const sources = (await readdir(directory + "/src")).filter((file) => file.endsWith(".ts"));
+    await mkdir(directory + "/dist", { recursive: true });
+    await build({
+      input: Object.fromEntries(
+        sources.map((file) => [file.slice(0, -3), directory + "/src/" + file]),
+      ),
+      platform: "node",
+      external: (id) =>
+        Object.keys(metadata.dependencies ?? {}).some(
+          (name) => id === name || id.startsWith(name + "/"),
+        ),
+      transform: { target: "node24" },
+      output: { dir: directory + "/dist", format: "esm", sourcemap: true, cleanDir: true },
+    });
+    for (const file of (await readdir(directory + "/src", { withFileTypes: true }))
+      .filter((entry) => entry.isFile())
+      .map((entry) => entry.name))
+      if (!file.endsWith(".ts"))
+        await copyFile(directory + "/src/" + file, directory + "/dist/" + file);
+    execFileSync(
+      process.execPath,
+      ["node_modules/typescript/bin/tsc", "--project", directory + "/tsconfig.json"],
+      { stdio: "inherit", windowsHide: true },
+    );
+    built.add(name);
+    pending.delete(name);
+  }
+}

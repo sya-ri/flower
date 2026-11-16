@@ -1,14 +1,22 @@
 import ts from "typescript";
+import { readFile } from "node:fs/promises";
+import { listWorkspacePaths } from "flower-code-analysis";
 import { dirname, relative, resolve } from "node:path";
-import { edgeId, nodeId, type GraphEdge, type GraphNode, type NodeKind } from "../model.ts";
-import { portable } from "../workspace.ts";
+import {
+  edgeId,
+  nodeId,
+  type GraphEdge,
+  type GraphNode,
+  type NodeKind,
+} from "flower-code-analysis";
+import { portable } from "flower-code-analysis";
 import {
   emptyFragment,
   type AnalysisContext,
   type AnalysisFragment,
   type LanguageAdapter,
   type SourceFile,
-} from "./types.ts";
+} from "flower-code-analysis";
 
 /**
  * Framework rules receive compiler symbols but return only portable evidence.
@@ -255,10 +263,37 @@ function metrics(node: ts.Node, file: ts.SourceFile) {
  */
 export function createTypeScriptAdapter(
   ruleFactories: TypeScriptRuleFactory[] = [],
+  extensions: readonly string[] = [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"],
 ): LanguageAdapter {
   return {
     id: "typescript",
-    extensions: [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
+    /**
+     * Derive source ownership from this ecosystem's package manifests without executing them.
+     */
+    async discover(root) {
+      const paths = await listWorkspacePaths(
+        root,
+        [],
+        ["**/node_modules/**", "**/dist/**", "**/build/**"],
+      );
+      const projects = [];
+      for (const path of paths.filter(
+        (path) => path === "package.json" || path.endsWith("/package.json"),
+      )) {
+        const manifest = JSON.parse(await readFile(resolve(root, path), "utf8"));
+        const directory = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".";
+        projects.push({
+          root: directory,
+          name: typeof manifest.name === "string" ? manifest.name : directory,
+          runtime: "node",
+        });
+      }
+      return {
+        projects,
+        exclude: ["**/node_modules/**", "**/dist/**", "**/*.d.ts", "**/*.d.mts", "**/*.d.cts"],
+      };
+    },
+    extensions,
 
     /**
      * Resolve selected source symbols and apply independent framework extraction rules.
@@ -282,7 +317,6 @@ export function createTypeScriptAdapter(
         module: ts.ModuleKind.NodeNext,
         moduleResolution: ts.ModuleResolutionKind.NodeNext,
         allowJs: true,
-        jsx: ts.JsxEmit.Preserve,
         noEmit: true,
         skipLibCheck: true,
         noLib: true,
@@ -636,14 +670,6 @@ export function createTypeScriptAdapter(
                   line: location(node).line,
                 });
             }
-          } else if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-            const component = target(node.tagName);
-            if (component)
-              addEdge(owner(node), component, node, "call", "inferred", "jsx-component-reference");
-          } else if (ts.isJsxExpression(node) && node.expression) {
-            const callback = target(node.expression);
-            if (callback)
-              addEdge(owner(node), callback, node, "call", "inferred", "jsx-callback-reference");
           }
         });
         fragment.analyzedFiles.push(sourceByPath.get(resolve(file.fileName))!.path);

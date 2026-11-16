@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import type { AddonConfig } from "./workspace.ts";
+import { parseConfig, type AddonConfig } from "./workspace.ts";
 import { parseSnapshot } from "./model.ts";
-import type { AnalysisContext, AnalysisFragment, LanguageAdapter } from "./adapters/types.ts";
+import type { AnalysisContext, AnalysisFragment, LanguageAdapter } from "./analysis-types.ts";
 
 /**
  * A bounded, versioned stdin/stdout protocol also supports non-JavaScript parsers.
@@ -149,6 +149,20 @@ export function executableAddon(config: AddonConfig): LanguageAdapter {
   return {
     id: config.id,
     extensions: config.extensions,
+    /**
+     * Ask a trusted analyzer for ecosystem-specific discovery hints when enabled.
+     */
+    async discover(root) {
+      if (!config.discovery) return {};
+      const response = await runProcess(
+        config.command,
+        { protocolVersion: 1, action: "discover", root },
+        root,
+      );
+      if (typeof response !== "object" || response === null || !("discovery" in response))
+        throw new Error("Invalid discovery response");
+      return parseConfig(response.discovery);
+    },
 
     /**
      * Run the configured executable with the versioned protocol and validate its response.

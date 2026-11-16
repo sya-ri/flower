@@ -174,13 +174,6 @@ settings:
 importers:
 
   .:
-    dependencies:
-      cytoscape:
-        specifier: 3.35.0
-        version: 3.35.0
-      typescript:
-        specifier: 5.9.3
-        version: 5.9.3
     devDependencies:
       '@playwright/test':
         specifier: 1.65.1
@@ -188,6 +181,9 @@ importers:
       '@types/node':
         specifier: 26.6.6
         version: 26.6.6
+      cytoscape:
+        specifier: 3.35.0
+        version: 3.35.0
       eslint-plugin-jsdoc:
         specifier: 65.4.8
         version: 65.4.8(eslint@10.15.0)(typescript@5.9.3)
@@ -200,6 +196,198 @@ importers:
       rolldown:
         specifier: 1.3.2
         version: 1.3.2
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  addons/cloudflare:
+    dependencies:
+      '@flower-code-analysis/fetch':
+        specifier: workspace:*
+        version: link:../fetch
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  addons/drizzle:
+    dependencies:
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  addons/express:
+    dependencies:
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  addons/fastapi:
+    dependencies:
+      '@flower-code-analysis/python':
+        specifier: workspace:*
+        version: link:../python
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
+  addons/fetch:
+    dependencies:
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  addons/hey-api:
+    dependencies:
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  addons/hono:
+    dependencies:
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  addons/http:
+    dependencies:
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
+  addons/jsx:
+    dependencies:
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  addons/python:
+    dependencies:
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
+  addons/python-http:
+    dependencies:
+      '@flower-code-analysis/python':
+        specifier: workspace:*
+        version: link:../python
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
+  addons/python-sql:
+    dependencies:
+      '@flower-code-analysis/python':
+        specifier: workspace:*
+        version: link:../python
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
+  addons/react-query:
+    dependencies:
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  addons/sql:
+    dependencies:
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  addons/sqlalchemy:
+    dependencies:
+      '@flower-code-analysis/python':
+        specifier: workspace:*
+        version: link:../python
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
+  addons/sqlmodel:
+    dependencies:
+      '@flower-code-analysis/python':
+        specifier: workspace:*
+        version: link:../python
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
+  addons/tanstack:
+    dependencies:
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  addons/typescript:
+    dependencies:
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
 
 packages:
 

@@ -1,3 +1,4 @@
+import { pythonRules } from "./python-rules.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
@@ -5,10 +6,10 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { sourceWorkspace } from "./helpers.ts";
 import { analyze } from "../src/analyze.ts";
-import { pythonAdapter } from "../src/adapters/python.ts";
-import { createTypeScriptAdapter } from "../src/adapters/typescript.ts";
-import { webRules } from "../src/adapters/typescript-web.ts";
-import { httpResolver } from "../src/resolvers/http.ts";
+import { pythonAdapter, createPythonAdapter } from "../addons/python/src/index.ts";
+import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
+import { webRules, scriptExtensions } from "./rules.ts";
+import { httpResolver } from "../addons/http/src/index.ts";
 import { trace } from "../src/graph.ts";
 
 test("TypeScript -> FastAPI -> imported Python function -> SQL -> external HTTP is one graph", async (t) => {
@@ -27,7 +28,10 @@ test("TypeScript -> FastAPI -> imported Python function -> SQL -> external HTTP 
     await rm(root, { recursive: true, force: true });
   });
   const snapshot = await analyze(root, {
-    adapters: [createTypeScriptAdapter([webRules]), pythonAdapter],
+    adapters: [
+      createTypeScriptAdapter(webRules, scriptExtensions),
+      createPythonAdapter(pythonRules),
+    ],
     resolvers: [httpResolver],
   });
   const load = snapshot.nodes.find((node) => node.label === "load")!;

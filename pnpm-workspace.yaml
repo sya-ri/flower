@@ -1,2 +1,6 @@
+packages:
+  - .
+  - addons/*
+
 minimumReleaseAgeExclude:
   - eslint-plugin-jsdoc@65.4.8

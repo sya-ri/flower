@@ -6,7 +6,7 @@ import type {
   Service,
   SourceLocation,
   UnresolvedReference,
-} from "../model.ts";
+} from "./model.ts";
 
 /**
  * Source contents are supplied by discovery; adapters never execute the project.
@@ -53,7 +53,7 @@ export interface BoundaryRequest extends SourceLocation {
   protocol: string;
 
   /**
-   * Operation name or HTTP verb matched together with the destination path.
+   * Protocol operation matched together with the destination address.
    */
   method: string;
 
@@ -131,10 +131,41 @@ export interface LanguageAdapter {
    * Return portable evidence for assigned inputs without executing the analyzed project.
    */
   analyze(context: AnalysisContext): Promise<AnalysisFragment>;
+
+  /**
+   * Optional source ownership hints supplied by this analyzer rather than the core.
+   */
+  discover?(root: string): Promise<{
+    /**
+     * Suggested source roots and runtime labels, overridden by explicit configuration.
+     */
+    projects?: {
+      /**
+       * Portable directory relative to the input workspace.
+       */
+      root: string;
+      /**
+       * Optional source-project display label.
+       */
+      name?: string;
+      /**
+       * Analyzer-defined execution environment.
+       */
+      runtime?: string;
+      /**
+       * Optional architectural placement.
+       */
+      layer?: import("./model.ts").Layer;
+    }[];
+    /**
+     * Input exclusions relevant to the analyzer's ecosystem.
+     */
+    exclude?: string[];
+  }>;
 }
 
 /**
- * Project roots carry configuration scope; deployment metadata carries HTTP identity.
+ * Project roots carry source ownership; deployment metadata carries protocol identity.
  */
 export interface AnalysisContext {
   /**

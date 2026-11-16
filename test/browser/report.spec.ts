@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { sourceWorkspace, fixture } from "../helpers.ts";
 import { analyze } from "../../src/analyze.ts";
-import { createTypeScriptAdapter } from "../../src/adapters/typescript.ts";
-import { webRules } from "../../src/adapters/typescript-web.ts";
-import { httpResolver } from "../../src/resolvers/http.ts";
+import { createTypeScriptAdapter } from "../../addons/typescript/src/index.ts";
+import { webRules, scriptExtensions } from "../rules.ts";
+import { httpResolver } from "../../addons/http/src/index.ts";
 import { renderReport } from "../../src/report.ts";
 import type { Snapshot } from "../../src/model.ts";
 
@@ -30,7 +30,7 @@ test.beforeAll(async () => {
     "api/main.ts": `import {Hono} from 'hono';const app=new Hono();\napp.get('/api/items',()=>db.prepare('SELECT * FROM items').all());\napp.get('/api/categories',()=>db.prepare('SELECT * FROM categories').all());\n`,
   });
   snapshot = await analyze(root, {
-    adapters: [createTypeScriptAdapter([webRules])],
+    adapters: [createTypeScriptAdapter(webRules, scriptExtensions)],
     resolvers: [httpResolver],
     details: true,
   });

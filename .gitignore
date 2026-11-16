@@ -13,3 +13,8 @@ prototype/
 .env.*
 !.env.example
 *.log
+
+.site/
+**/dist/
+**/node_modules/
+.cloudflare/

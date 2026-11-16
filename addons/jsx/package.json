@@ -1,0 +1,25 @@
+{
+  "name": "@flower-code-analysis/jsx",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FLOWer JSX and TSX dependency analysis",
+  "bin": {
+    "flower-jsx": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@flower-code-analysis/typescript": "workspace:*",
+    "flower-code-analysis": "workspace:*",
+    "typescript": "5.9.3"
+  }
+}

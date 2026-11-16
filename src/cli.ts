@@ -3,13 +3,9 @@ import { readFile, mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve, extname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { analyze } from "./analyze.ts";
-import { parseConfig } from "./workspace.ts";
+import { parseConfig, loadConfig } from "./workspace.ts";
 import { parseSnapshot } from "./model.ts";
 import { inspect, trace } from "./graph.ts";
-import { createTypeScriptAdapter } from "./adapters/typescript.ts";
-import { webRules } from "./adapters/typescript-web.ts";
-import { pythonAdapter } from "./adapters/python.ts";
-import { httpResolver } from "./resolvers/http.ts";
 import { renderReport } from "./report.ts";
 
 /**
@@ -22,8 +18,7 @@ const help = `FLOWer
   flower trace <snapshot.json> <node-id> [--direction up|down|both]
   flower inspect <snapshot.json> [--node node-id]
 
-Bundled analyzers: TypeScript/JavaScript, Python (Python 3.12+ required for .py).
-Additional languages and platforms use executable add-ons; see docs/addons.md.
+Analyzers and protocol resolvers are optional add-ons; see docs/addons.md.
 --details embeds analyzed source. Default reports and JSON contain locations only.
 `;
 
@@ -67,12 +62,19 @@ async function html(snapshot: ReturnType<typeof parseSnapshot>) {
 async function output(path: string, text: string, extension: string) {
   if (extname(path).toLowerCase() !== extension)
     throw new Error(`Output must have ${extension} extension`);
-  if (
-    extension === ".json" &&
-    /(?:^|[\\/])(?:package(?:-lock)?|tsconfig(?:\.[^/]*)?|flower\.config)\.json$/i.test(path)
-  )
-    throw new Error("Refusing to replace project configuration with analysis output");
   const absolute = resolve(path);
+  if (extension === ".json") {
+    try {
+      const existing = await readFile(absolute, "utf8");
+      try {
+        parseSnapshot(JSON.parse(existing));
+      } catch {
+        throw new Error("Refusing to replace an existing non-snapshot JSON file");
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
   await mkdir(dirname(absolute), { recursive: true });
   const temporary = `${absolute}.${randomUUID()}.tmp`;
   await writeFile(temporary, text, { encoding: "utf8", mode: 0o600 });
@@ -113,10 +115,13 @@ async function main(args: string[]) {
       typeof configPath === "string"
         ? parseConfig(JSON.parse(await readFile(configPath, "utf8")))
         : undefined;
-    const snapshot = await analyze(positionals[0] ?? process.cwd(), {
-      config,
-      adapters: [createTypeScriptAdapter([webRules]), pythonAdapter],
-      resolvers: [httpResolver],
+    const target = positionals[0] ?? process.cwd();
+    const selected = config ?? (await loadConfig(target));
+    if (!selected.addons?.length)
+      throw new Error("No analyzers configured; select optional add-ons in flower.config.json");
+    const snapshot = await analyze(target, {
+      config: selected,
+
       details: flags.has("details"),
       allowAddons: flags.has("allow-addons"),
     });

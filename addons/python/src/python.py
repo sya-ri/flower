@@ -1,0 +1,258 @@
+"""Extract Python syntax and symbol evidence without importing analyzed application code."""
+import ast
+import importlib.util
+import json
+import re
+import sys
+from types import SimpleNamespace
+
+def analyze(context):
+    """Coordinate optional Python rule modules around one language-only AST and symbol index."""
+    result = {key: [] for key in ('nodes', 'edges', 'requests', 'diagnostics', 'unresolved', 'analyzedFiles')}
+    nodes, functions, names, imports, assignments = ({}, {}, {}, {}, {})
+    modules, trees, files = ({}, {}, {item['path']: item for item in context['files']})
+    projects = {item['id']: item for item in context['projects']}
+    bindings, classes, defaults = ({}, {}, set())
+
+    def span(path, node):
+        """Convert Python UTF-8 AST positions to portable one-based UTF-16 source ranges."""
+        line = getattr(node, 'lineno', 1)
+        end_line = getattr(node, 'end_lineno', line)
+        lines = files[path]['text'].splitlines()
+
+        def column(number, offset):
+            """Translate a byte offset on one source line to an exclusive or inclusive UTF-16 column."""
+            text = lines[number - 1] if 0 < number <= len(lines) else ''
+            prefix = text.encode('utf-8')[:offset].decode('utf-8', errors='ignore')
+            return len(prefix.encode('utf-16-le')) // 2 + 1
+        return {'file': path, 'line': line, 'column': column(line, getattr(node, 'col_offset', 0)), 'endLine': end_line, 'endColumn': column(end_line, getattr(node, 'end_col_offset', 0))}
+
+    def add_node(path, node, kind, label, **overrides):
+        """Register a source-owned definition once and return its portable graph identity."""
+        source, location = (files[path], span(path, node))
+        project = projects[source['projectId']]
+        identity = overrides.pop('id', f"{kind}:{path}:{location['line']}:{label}#{getattr(node, 'col_offset', 0) + 1}")
+        if identity not in nodes:
+            item = {'id': identity, 'kind': kind, 'label': label, 'language': 'python', 'projectId': source['projectId'], 'serviceId': source['serviceId'], 'runtime': project.get('runtime', 'python'), 'layer': project.get('layer', 'unknown'), **location, **overrides}
+            if item['runtime'] == 'unknown':
+                item['runtime'] = 'python'
+            nodes[identity] = item
+            result['nodes'].append(item)
+        return nodes[identity]
+
+    def edge(source, target, path, node, kind='call', evidence='python-symbol', confidence='resolved'):
+        """Retain the source occurrence and confidence for a dependency between two nodes."""
+        line = getattr(node, 'lineno', 1)
+        item = {'from': source['id'], 'to': target['id'], 'kind': kind, 'confidence': confidence, 'evidence': evidence, **span(path, node)}
+        item['id'] = f"{item['from']}>{item['to']}:{path}:{line}:{item['column']}:{kind}"
+        result['edges'].append(item)
+
+    def module_name(path):
+        """Derive an import identity relative to the owning source project."""
+        root = projects[files[path]['projectId']]['root']
+        local = path if root == '.' else path[len(root) + 1:]
+        if local.startswith('src/'):
+            local = local[4:]
+        return re.sub('(?:/__init__)?\\.py$', '', local).replace('/', '.')
+
+    def qualified(path, node):
+        """Resolve supported names and attributes through recorded import aliases."""
+        if isinstance(node, ast.Name):
+            return imports[path].get(node.id, f'{modules[path]}.{node.id}')
+        if isinstance(node, ast.Attribute):
+            base = qualified(path, node.value)
+            return f'{base}.{node.attr}' if base else None
+        return None
+
+    def value(path, node, seen=None):
+        """Recover supported static values without evaluating project code or recursive assignments."""
+        if node is None:
+            return None
+        seen = set() if seen is None else seen
+        if id(node) in seen:
+            return None
+        seen = seen | {id(node)}
+        if isinstance(node, ast.Constant) and isinstance(node.value, (str, int, float)):
+            return str(node.value)
+        if isinstance(node, ast.JoinedStr):
+            return ''.join((str(item.value) if isinstance(item, ast.Constant) else value(path, item.value, seen) or '{param}' for item in node.values))
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left, right = (value(path, node.left, seen), value(path, node.right, seen))
+            return None if left is None and right is None else (left or '{param}') + (right or '{param}')
+        if isinstance(node, ast.Name):
+            binding = bindings.get(qualified(path, node))
+            if binding:
+                return value(binding[0], binding[1], seen)
+            return value(path, assignments[path].get(node.id), seen)
+        if isinstance(node, ast.Attribute):
+            binding = bindings.get(qualified(path, node.value))
+            if binding and isinstance(binding[1], ast.Call):
+                constructor_path, constructor = binding
+                definition = classes.get(qualified(constructor_path, constructor.func))
+                if definition:
+                    class_path, declaration = definition
+                    for field in declaration.body:
+                        if isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name) and (field.target.id == node.attr) and (field.value is not None):
+                            identity = (class_path, field.lineno)
+                            if identity not in defaults:
+                                defaults.add(identity)
+                                result['diagnostics'].append({'code': 'CONFIG_DEFAULT', 'message': f'Using declared default for {node.attr}; runtime configuration can override it', 'file': class_path, 'line': field.lineno})
+                            override = next((item.value for item in constructor.keywords if item.arg == node.attr), None)
+                            return value(constructor_path, override, seen) if override is not None else value(class_path, field.value, seen)
+        return None
+
+    def symbol(path, node, owner=None):
+        """Find a known implementation, including methods reached through self or cls."""
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and (node.value.id in ('self', 'cls')) and owner:
+            parent = owner['label'].rsplit('.', 1)[0]
+            return names.get(f'{modules[path]}.{parent}.{node.attr}')
+        return names.get(qualified(path, node))
+
+    def counts(node):
+        """Count syntax metrics while excluding nested implementations from the current function."""
+        branches = transforms = 0
+        pending = list(ast.iter_child_nodes(node))
+        while pending:
+            child = pending.pop()
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                continue
+            if isinstance(child, (ast.If, ast.IfExp, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.Match, ast.comprehension, ast.BoolOp)):
+                branches += 1
+            if isinstance(child, ast.Call) and (isinstance(child.func, ast.Name) and child.func.id in ('map', 'filter', 'sorted') or (isinstance(child.func, ast.Attribute) and child.func.attr in ('sort', 'filter', 'map'))):
+                transforms += 1
+            pending.extend(ast.iter_child_nodes(child))
+        return {'lines': getattr(node, 'end_lineno', node.lineno) - node.lineno + 1, 'branches': branches, 'dataTransforms': transforms}
+
+    def definitions(path, node, prefix=''):
+        """Index lexical definitions without assigning library-specific entry points or storage roles."""
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                label = f'{prefix}{child.name}'
+                item = add_node(path, child, 'function', label, metrics=counts(child))
+                functions[id(child)] = item
+                names[f'{modules[path]}.{label}'] = item
+                definitions(path, child, f'{label}.')
+            elif isinstance(child, ast.ClassDef):
+                definitions(path, child, f'{prefix}{child.name}.')
+            else:
+                definitions(path, child, prefix)
+    for path, source in files.items():
+        try:
+            trees[path] = ast.parse(source['text'], filename=path)
+        except SyntaxError as error:
+            result['diagnostics'].append({'code': 'PYTHON_SYNTAX', 'message': error.msg, 'file': path, 'line': error.lineno or 1})
+            continue
+        modules[path], imports[path], assignments[path] = (module_name(path), {}, {})
+        for node in ast.walk(trees[path]):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imports[path][alias.asname or alias.name.split('.')[0]] = alias.name if alias.asname else alias.name.split('.')[0]
+            elif isinstance(node, ast.ImportFrom):
+                base = node.module or ''
+                if node.level:
+                    package = modules[path] if path.endswith('/__init__.py') else modules[path].rsplit('.', 1)[0] if '.' in modules[path] else ''
+                    parts = package.split('.') if package else []
+                    base = '.'.join(parts[:len(parts) - node.level + 1] + ([base] if base else []))
+                for alias in node.names:
+                    imports[path][alias.asname or alias.name] = f'{base}.{alias.name}'.strip('.')
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        assignments[path][target.id] = node.value
+        for statement in trees[path].body:
+            if isinstance(statement, ast.ClassDef):
+                classes[f'{modules[path]}.{statement.name}'] = (path, statement)
+            elif isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+                if statement.value is not None:
+                    for target in targets:
+                        if isinstance(target, ast.Name):
+                            bindings[f'{modules[path]}.{target.id}'] = (path, statement.value)
+    for path in trees:
+        definitions(path, trees[path])
+    shared = SimpleNamespace(context=context, result=result, nodes=nodes, functions=functions, names=names, imports=imports, assignments=assignments, modules=modules, trees=trees, files=files, projects=projects, bindings=bindings, classes=classes, span=span, add_node=add_node, edge=edge, qualified=qualified, value=value, symbol=symbol)
+    rules = []
+    for index, file in enumerate(context.get('ruleFiles', [])):
+        spec = importlib.util.spec_from_file_location(f'flower_rule_{index}', file)
+        if spec is None or spec.loader is None:
+            raise ValueError('Could not load the configured analyzer rule module')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        rules.append(module.create_rule(shared))
+    for rule in rules:
+        if hasattr(rule, 'prepare'):
+            rule.prepare()
+
+    class Calls(ast.NodeVisitor):
+        """Track lexical owners while optional rule modules interpret library-specific syntax."""
+
+        def __init__(self, path):
+            """Keep ownership and parameter shadowing local to a captured source file."""
+            self.path, self.owner, self.parameters = (path, None, set())
+            for rule in rules:
+                if hasattr(rule, 'begin_file'):
+                    rule.begin_file(path)
+
+        def source(self, node):
+            """Return the lexical implementation or its module-initialization entry point."""
+            return self.owner or add_node(self.path, trees[self.path], 'entrypoint', f'{self.path} (module)', id=f'module:{self.path}', properties={'entrypoint': 'module-initialization'})
+
+        def visit_FunctionDef(self, node):
+            """Traverse a body under its own symbol and restore the surrounding lexical scope."""
+            previous, parameters = (self.owner, self.parameters)
+            self.owner = functions[id(node)]
+            self.parameters = {item.arg for item in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]}
+            for rule in rules:
+                if hasattr(rule, 'enter_function'):
+                    rule.enter_function(self.path, node)
+            for statement in node.body:
+                self.visit(statement)
+            for rule in reversed(rules):
+                if hasattr(rule, 'leave_function'):
+                    rule.leave_function(self.path, node)
+            self.owner, self.parameters = (previous, parameters)
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_Assign(self, node):
+            """Notify rules of assignments before traversing their expressions."""
+            for rule in rules:
+                if hasattr(rule, 'assign'):
+                    rule.assign(self.path, node)
+            self.generic_visit(node)
+
+        def visit_Call(self, node):
+            """Resolve known symbols and preserve unresolved calls not claimed by a rule."""
+            path = self.path
+            target = None if isinstance(node.func, ast.Name) and node.func.id in self.parameters else symbol(path, node.func, self.owner)
+            handled = False
+            if target:
+                edge(self.source(node), target, path, node)
+                handled = True
+            for rule in rules:
+                if hasattr(rule, 'call') and rule.call(path, node, lambda: self.source(node)):
+                    handled = True
+            if self.owner:
+                for argument in node.args:
+                    callback = symbol(path, argument, self.owner)
+                    if callback:
+                        edge(self.owner, callback, path, argument, evidence='python-callback-reference', confidence='inferred')
+                if not handled:
+                    result['unresolved'].append({'from': self.owner['id'], 'expression': ast.unparse(node.func)[:180], 'reason': 'external-library-or-dynamic-call', **span(path, node)})
+            self.generic_visit(node)
+    for path, tree in trees.items():
+        Calls(path).visit(tree)
+        result['analyzedFiles'].append(path)
+    previous_nodes = {item['id'] for item in context.get('previous', {}).get('nodes', [])}
+    previous_edges = {item['id'] for item in context.get('previous', {}).get('edges', [])}
+    result['nodes'] = [item for item in result['nodes'] if item['id'] not in previous_nodes]
+    result['edges'] = list({item['id']: item for item in result['edges'] if item['id'] not in previous_edges}.values())
+    return result
+
+def main():
+    """Read the isolated analyzer protocol and emit exactly one UTF-8 JSON response."""
+    context = json.loads(sys.stdin.buffer.read().decode('utf-8'))
+    if context.get('protocolVersion') != 1:
+        raise ValueError('Expected protocolVersion 1')
+    sys.stdout.buffer.write(json.dumps({'protocolVersion': 1, 'analysis': analyze(context)}, ensure_ascii=False).encode('utf-8'))
+if __name__ == '__main__':
+    main()

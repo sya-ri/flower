@@ -1,18 +1,9 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import {
-  basename,
-  dirname,
-  extname,
-  isAbsolute,
-  matchesGlob,
-  relative,
-  resolve,
-  sep,
-} from "node:path";
+import { basename, extname, isAbsolute, matchesGlob, relative, resolve, sep } from "node:path";
 import type { Diagnostic, Layer, Project, Service } from "./model.ts";
-import type { AnalysisContext, SourceFile } from "./adapters/types.ts";
+import type { AnalysisContext, SourceFile } from "./analysis-types.ts";
 
 /**
  * Add-ons are explicit executable arrays, never shell strings.
@@ -32,12 +23,35 @@ export interface AddonConfig {
    * File extensions, including their leading dots, assigned to the analyzer.
    */
   extensions: string[];
+
+  /**
+   * Request optional ownership and exclusion hints from the add-on before discovery.
+   */
+  discovery?: boolean;
 }
 
 /**
  * Roots and identities are declarative; no analyzed project configuration is executed.
  */
+export interface ResolverConfig {
+  /**
+   * Protocol claimed by this resolver executable.
+   */
+  protocol: string;
+  /**
+   * Trusted executable and literal arguments for batch destination resolution.
+   */
+  command: string[];
+}
+
+/**
+ * Declarative source ownership, add-ons, and input selection independent of language.
+ */
 export interface FlowerConfig {
+  /**
+   * Protocol resolvers executed after every analyzer has contributed its evidence.
+   */
+  resolvers?: ResolverConfig[];
   /**
    * Human-readable name used to identify this source or deployment scope.
    */
@@ -49,7 +63,7 @@ export interface FlowerConfig {
   exclude?: string[];
 
   /**
-   * Include test and Storybook sources normally excluded during discovery.
+   * Include test inputs normally excluded during discovery.
    */
   includeTests?: boolean;
 
@@ -227,6 +241,18 @@ export function parseConfig(input: unknown): FlowerConfig {
     throw new Error("Invalid add-on configuration");
   if (input.disabledAnalyzers !== undefined && !strings(input.disabledAnalyzers))
     throw new Error("Invalid disabledAnalyzers");
+  if (
+    input.resolvers !== undefined &&
+    (!Array.isArray(input.resolvers) ||
+      !input.resolvers.every(
+        (item) =>
+          object(item) &&
+          typeof item.protocol === "string" &&
+          strings(item.command) &&
+          item.command.length > 0,
+      ))
+  )
+    throw new Error("Invalid resolver configuration");
   const config = input as FlowerConfig;
   for (const item of [...(config.projects ?? []), ...(config.services ?? [])])
     item.root = configRoot(item.root);
@@ -244,7 +270,11 @@ export function parseConfig(input: unknown): FlowerConfig {
 /**
  * Prefer Git's own ignore handling; directory fallback never follows symlinks.
  */
-async function listFiles(root: string, diagnostics: Diagnostic[]): Promise<string[]> {
+export async function listWorkspacePaths(
+  root: string,
+  diagnostics: Diagnostic[] = [],
+  exclude: string[] = [],
+): Promise<string[]> {
   try {
     const { stdout } = await promisify(execFile)(
       "git",
@@ -255,27 +285,21 @@ async function listFiles(root: string, diagnostics: Diagnostic[]): Promise<strin
   } catch {
     diagnostics.push({
       code: "NO_GIT_INDEX",
-      message: "Not a Git worktree; using directory discovery with built-in excludes.",
+      message: "Not a Git worktree; using directory discovery.",
     });
     const paths: string[] = [];
     const pending = [""];
     while (pending.length) {
       const path = pending.pop()!;
       for (const entry of await readdir(resolve(root, path), { withFileTypes: true })) {
+        if (entry.name.startsWith(".")) continue;
+        const child = path ? `${path}/${entry.name}` : entry.name;
         if (
-          entry.name.startsWith(".") ||
-          [
-            "node_modules",
-            "dist",
-            "build",
-            "vendor",
-            "target",
-            "__pycache__",
-            "prototype",
-          ].includes(entry.name)
+          exclude.some(
+            (pattern) => matchesGlob(child, pattern) || matchesGlob(child + "/entry", pattern),
+          )
         )
           continue;
-        const child = path ? `${path}/${entry.name}` : entry.name;
         if (entry.isDirectory()) pending.push(child);
         else if (entry.isFile()) paths.push(child);
       }
@@ -285,35 +309,33 @@ async function listFiles(root: string, diagnostics: Diagnostic[]): Promise<strin
 }
 
 /**
- * Discover project and deployment scopes before handing source to any parser.
+ * Read only the tool's declarative configuration; never execute target configuration.
  */
-export async function discover(rootPath: string, configInput?: FlowerConfig): Promise<Workspace> {
+export async function loadConfig(root: string): Promise<FlowerConfig> {
+  try {
+    return parseConfig(JSON.parse(await readFile(resolve(root, "flower.config.json"), "utf8")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+}
+
+/**
+ * Capture explicitly selected source inputs and assign configured ownership scopes.
+ */
+export async function discover(
+  rootPath: string,
+  configInput?: FlowerConfig,
+  extensions?: readonly string[],
+): Promise<Workspace> {
   const root = await realpath(resolve(rootPath));
   const diagnostics: Diagnostic[] = [];
-  let config = configInput;
-  if (!config) {
-    try {
-      config = parseConfig(JSON.parse(await readFile(resolve(root, "flower.config.json"), "utf8")));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") config = {};
-      else throw error;
-    }
-  } else config = parseConfig(config);
-  const patterns = [
-    "**/node_modules/**",
-    "**/dist/**",
-    "**/build/**",
-    "**/vendor/**",
-    "**/target/**",
-    "**/prototype/**",
-    ...(config.exclude ?? []),
-  ];
+  const config = parseConfig(configInput ?? (await loadConfig(root)));
+  const patterns = [...(config.exclude ?? [])];
   if (!config.includeTests)
     patterns.push(
       "**/*.test.*",
       "**/*.spec.*",
-      "**/*.stories.*",
-      "**/*.story.*",
       "**/test/**",
       "**/tests/**",
       "**/*-tests/**",
@@ -321,61 +343,22 @@ export async function discover(rootPath: string, configInput?: FlowerConfig): Pr
       "**/e2e/**",
       "**/fixtures/**",
     );
-  const paths = (await listFiles(root, diagnostics))
+  const paths = (await listWorkspacePaths(root, diagnostics, patterns))
     .map(portable)
     .filter(
       (path) =>
         !path.split("/").some((part) => part.startsWith(".")) &&
         !patterns.some((pattern) => matchesGlob(path, pattern)),
     );
-  const manifests = paths.filter((path) =>
-    [
-      "package.json",
-      "pyproject.toml",
-      "build.gradle",
-      "build.gradle.kts",
-      "pom.xml",
-      "Cargo.toml",
-      "go.mod",
-      "Package.swift",
-      "project.pbxproj",
-    ].includes(basename(path)),
-  );
-  const roots = new Set([
-    ".",
-    ...manifests.map((path) => portable(dirname(path))),
-    ...(config.projects?.map((item) => item.root) ?? []),
-  ]);
-  const projects: Project[] = [];
-  for (const projectRoot of [...roots].sort()) {
-    const explicit = config.projects?.find((item) => item.root === projectRoot);
-    let name = explicit?.name ?? basename(projectRoot === "." ? root : projectRoot);
-    let runtime = explicit?.runtime ?? "unknown";
-    let layer: Layer = explicit?.layer ?? "unknown";
-    if (paths.includes(projectRoot === "." ? "package.json" : `${projectRoot}/package.json`)) {
-      try {
-        const manifest = JSON.parse(
-          await readFile(resolve(root, projectRoot, "package.json"), "utf8"),
-        );
-        name = explicit?.name ?? (typeof manifest.name === "string" ? manifest.name : name);
-        if (!explicit?.runtime) {
-          const dependencies = { ...manifest.dependencies, ...manifest.devDependencies };
-          runtime = ["react", "vue", "svelte", "@angular/core"].some((key) => dependencies[key])
-            ? "browser-ssr"
-            : "node";
-          layer = explicit?.layer ?? (runtime === "browser-ssr" ? "client" : "service");
-        }
-      } catch {
-        diagnostics.push({
-          code: "MANIFEST_PARSE",
-          message: "Could not read package metadata",
-          file: projectRoot === "." ? "package.json" : `${projectRoot}/package.json`,
-        });
-      }
-    }
-    projects.push({ id: `project:${projectRoot}`, name, root: projectRoot, runtime, layer });
-  }
-
+  const scopes = new Map((config.projects ?? []).map((project) => [project.root, project]));
+  if (!scopes.has(".")) scopes.set(".", { root: "." });
+  const projects: Project[] = [...scopes.values()].map((scope) => ({
+    id: "project:" + scope.root,
+    name: scope.name ?? basename(scope.root === "." ? root : scope.root),
+    root: scope.root,
+    runtime: scope.runtime ?? "unknown",
+    layer: scope.layer ?? "unknown",
+  }));
   /**
    * Rank the workspace root below every nested ownership scope.
    */
@@ -407,40 +390,8 @@ export async function discover(rootPath: string, configInput?: FlowerConfig): Pr
         bindings: [],
       });
   const files: SourceFile[] = [];
-  const sourceExtensions = new Set([
-    ".ts",
-    ".tsx",
-    ".mts",
-    ".cts",
-    ".js",
-    ".jsx",
-    ".mjs",
-    ".cjs",
-    ".py",
-    ".java",
-    ".kt",
-    ".swift",
-    ".m",
-    ".mm",
-    ".cs",
-    ".go",
-    ".rs",
-    ".c",
-    ".cpp",
-    ".h",
-    ".rb",
-    ".php",
-    ".vue",
-    ".svelte",
-    ...(config.addons?.flatMap((addon) => addon.extensions) ?? []),
-  ]);
   for (const path of paths) {
-    if (
-      !sourceExtensions.has(extname(path).toLowerCase()) ||
-      /\.d\.[cm]?ts$/.test(path) ||
-      /(?:routeTree\.gen|\.generated)\.[cm]?[jt]sx?$/.test(path)
-    )
-      continue;
+    if (extensions?.length && !extensions.includes(extname(path).toLowerCase())) continue;
     const absolute = resolve(root, path);
     try {
       const actual = await realpath(absolute);
@@ -461,6 +412,8 @@ export async function discover(rootPath: string, configInput?: FlowerConfig): Pr
         });
         continue;
       }
+      const contents = await readFile(absolute, "utf8");
+      if (contents.includes("\0")) continue;
       const project = owner(path);
       const service = services
         .filter((item) => within(path, item.root))
@@ -468,7 +421,7 @@ export async function discover(rootPath: string, configInput?: FlowerConfig): Pr
       files.push({
         path,
         absolute,
-        text: await readFile(absolute, "utf8"),
+        text: contents,
         projectId: project.id,
         serviceId: service.id,
       });

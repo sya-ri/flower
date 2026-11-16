@@ -1,9 +1,10 @@
 import { extname } from "node:path";
-import { discover, type FlowerConfig } from "./workspace.ts";
+import { discover, loadConfig, type FlowerConfig } from "./workspace.ts";
 import { executableAddon } from "./addon.ts";
+import { configuredResolvers } from "./addon-runtime.ts";
 import { linkRequests, type RequestResolver } from "./link.ts";
 import { parseSnapshot, type Snapshot } from "./model.ts";
-import type { BoundaryRequest, LanguageAdapter } from "./adapters/types.ts";
+import type { BoundaryRequest, LanguageAdapter } from "./analysis-types.ts";
 
 /**
  * Applications may supply in-process adapters or trust explicit executable add-ons.
@@ -39,15 +40,29 @@ export interface AnalyzeOptions {
  * Coordinate discovery, language adapters and protocol resolvers without web assumptions.
  */
 export async function analyze(root: string, options: AnalyzeOptions = {}): Promise<Snapshot> {
-  const workspace = await discover(root, options.config);
-  if (workspace.config.addons?.length && !options.allowAddons)
+  const config = options.config ?? (await loadConfig(root));
+  if ((config.addons?.length || config.resolvers?.length) && !options.allowAddons)
     throw new Error("Executable add-ons require --allow-addons (review flower.config.json first)");
   const adapters = [
     ...(options.adapters ?? []),
-    ...(workspace.config.addons ?? []).map(executableAddon),
-  ].filter((adapter) => !workspace.config.disabledAnalyzers?.includes(adapter.id));
+    ...(config.addons ?? []).map(executableAddon),
+  ].filter((adapter) => !config.disabledAnalyzers?.includes(adapter.id));
   if (new Set(adapters.map((adapter) => adapter.id)).size !== adapters.length)
     throw new Error("Duplicate analyzer ID");
+  const hints = await Promise.all(adapters.map((adapter) => adapter.discover?.(root)));
+  const scopes = new Map(
+    hints.flatMap((hint) => hint?.projects ?? []).map((project) => [project.root, project]),
+  );
+  for (const project of config.projects ?? []) scopes.set(project.root, project);
+  const workspace = await discover(
+    root,
+    {
+      ...config,
+      projects: [...scopes.values()],
+      exclude: [...hints.flatMap((hint) => hint?.exclude ?? []), ...(config.exclude ?? [])],
+    },
+    adapters.flatMap((adapter) => [...adapter.extensions]),
+  );
   const snapshot: Snapshot = {
     schemaVersion: 1,
     project: workspace.name,
@@ -97,7 +112,10 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     }
   }
   snapshot.coverage.analyzed = analyzed.size;
-  linkRequests(snapshot, requests, options.resolvers);
+  linkRequests(snapshot, requests, [
+    ...(options.resolvers ?? []),
+    ...(await configuredResolvers(config.resolvers ?? [], root, snapshot, requests)),
+  ]);
   snapshot.nodes.sort((a, b) => a.id.localeCompare(b.id));
   const edges = new Map<string, Snapshot["edges"][number]>();
   for (const edge of snapshot.edges) {
@@ -120,6 +138,25 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
       throw new Error(`Conflicting edge identity: ${edge.id}`);
     edges.set(edge.id, edge);
   }
+  const occurrences = new Set(
+    [...snapshot.edges, ...requests].map((item) =>
+      [item.from, item.file, item.line, item.column ?? 0].join(":"),
+    ),
+  );
+  const unresolved = new Map(
+    snapshot.unresolved
+      .filter(
+        (item) => !occurrences.has([item.from, item.file, item.line, item.column ?? 0].join(":")),
+      )
+      .map((item) => [
+        [item.from, item.file, item.line, item.column ?? 0, item.expression, item.reason].join(":"),
+        item,
+      ]),
+  );
+  snapshot.unresolved = [...unresolved.values()];
+  snapshot.diagnostics = [
+    ...new Map(snapshot.diagnostics.map((item) => [JSON.stringify(item), item])).values(),
+  ];
   snapshot.edges = [...edges.values()].sort((a, b) => a.id.localeCompare(b.id));
   if (options.details)
     snapshot.sources = Object.fromEntries(

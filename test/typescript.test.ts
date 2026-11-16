@@ -4,9 +4,9 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { analyze } from "../src/analyze.ts";
-import { createTypeScriptAdapter } from "../src/adapters/typescript.ts";
-import { webRules } from "../src/adapters/typescript-web.ts";
-import { httpResolver } from "../src/resolvers/http.ts";
+import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
+import { webRules, scriptExtensions } from "./rules.ts";
+import { httpResolver } from "../addons/http/src/index.ts";
 import { inspect, trace } from "../src/graph.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
@@ -29,7 +29,7 @@ function Screen(){ return <div/>; }`,
     await rm(root, { recursive: true, force: true });
   });
   const snapshot = await analyze(root, {
-    adapters: [createTypeScriptAdapter([webRules])],
+    adapters: [createTypeScriptAdapter(webRules, scriptExtensions)],
     resolvers: [httpResolver],
   });
   const screen = snapshot.nodes.find((node) => node.kind === "screen")!;
@@ -68,7 +68,7 @@ test("Hono RPC, worker bindings and raw SQL retain distinct extraction evidence"
     await rm(root, { recursive: true, force: true });
   });
   const snapshot = await analyze(root, {
-    adapters: [createTypeScriptAdapter([webRules])],
+    adapters: [createTypeScriptAdapter(webRules, scriptExtensions)],
     resolvers: [httpResolver],
     config: {
       services: [
@@ -123,7 +123,7 @@ test("a local fetch parameter is not mistaken for network I/O", async (t) => {
     await rm(root, { recursive: true, force: true });
   });
   const snapshot = await analyze(root, {
-    adapters: [createTypeScriptAdapter([webRules])],
+    adapters: [createTypeScriptAdapter(webRules, scriptExtensions)],
     resolvers: [httpResolver],
   });
   assert.ok(snapshot.edges.every((edge) => edge.kind !== "http"));
@@ -158,7 +158,7 @@ test("default-exported router factories and server routes retain API identities"
     await rm(root, { recursive: true, force: true });
   });
   const snapshot = await analyze(root, {
-    adapters: [createTypeScriptAdapter([webRules])],
+    adapters: [createTypeScriptAdapter(webRules, scriptExtensions)],
     resolvers: [httpResolver],
   });
   assert.ok(snapshot.nodes.some((node) => node.label === "GET /api/items" && node.kind === "api"));

@@ -10,7 +10,19 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "lib": ["ESNext", "DOM", "DOM.Iterable"],
-    "types": ["node"]
+    "types": ["node"],
+    "paths": {
+      "flower-code-analysis": ["./src/index.ts"],
+      "@flower-code-analysis/typescript/rules": ["./addons/typescript/src/rules.ts"],
+      "@flower-code-analysis/fetch/request": ["./addons/fetch/src/request.ts"],
+      "@flower-code-analysis/*": ["./addons/*/src/index.ts"]
+    }
   },
-  "include": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts", "playwright.config.ts"]
+  "include": [
+    "src/**/*.ts",
+    "scripts/**/*.ts",
+    "test/**/*.ts",
+    "playwright.config.ts",
+    "addons/**/*.ts"
+  ]
 }

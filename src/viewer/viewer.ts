@@ -675,21 +675,10 @@ function buildCallsites(callers: GraphEdge[]) {
 }
 
 /**
- * Apply lightweight syntax highlighting without converting input text into HTML.
+ * Display captured source literally without requiring a language grammar in the viewer.
  */
 function colorCode(parent: HTMLElement, line: string) {
-  const pattern =
-    /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`|\b(?:import|from|export|const|let|async|await|function|return|if|throw|new|type|string)\b)/g;
-  let offset = 0;
-  for (const match of line.matchAll(pattern)) {
-    parent.append(document.createTextNode(line.slice(offset, match.index)));
-    const token = document.createElement("span");
-    token.className = /^["'`]/.test(match[0]) ? "token-string" : "token-keyword";
-    token.textContent = match[0];
-    parent.append(token);
-    offset = match.index + match[0].length;
-  }
-  parent.append(document.createTextNode(line.slice(offset) || " "));
+  parent.textContent = line || " ";
 }
 
 /**

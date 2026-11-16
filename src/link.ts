@@ -1,5 +1,5 @@
 import { edgeId, type GraphNode, type Snapshot } from "./model.ts";
-import type { BoundaryRequest } from "./adapters/types.ts";
+import type { BoundaryRequest } from "./analysis-types.ts";
 
 /**
  * Resolvers translate a protocol address into evidence-backed graph targets.
@@ -33,7 +33,7 @@ export interface RequestResolver {
  * Strip secrets from resource labels even when source code contains literal credentials.
  */
 function publicAddress(address: string): string {
-  if (/^https?:\/\//.test(address)) {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(address)) {
     try {
       const url = new URL(address);
       return `${url.origin}${url.pathname}`;

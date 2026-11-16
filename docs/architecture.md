@@ -1,41 +1,38 @@
 # Architecture
 
-FLOWer separates source discovery, language analyzers, framework extraction rules, protocol resolution, graph traversal, and HTML output. The core does not require a browser application or HTTP.
+FLOWer separates source input, analyzer execution, graph traversal, and report rendering. The core contains no programming-language or framework rules. Optional packages own parsers, ecosystem discovery, framework registrations, storage extraction, and protocol matching.
 
 ```text
-Source files
+Source inputs + configured ownership
     |
-Language analyzers + framework extraction rules
-    | JSON
-Common graph <---- protocol resolvers
+Optional language and framework add-ons
+    | portable JSON evidence
+Common graph <---- optional protocol resolvers
     |-- JSON, trace, inspect --> AI agents and developers
     `-- Standalone HTML ------> Human readers
 ```
 
-An analyzer can be written in any language. Choose its implementation language to suit the parser or existing tool output it uses. The built-in TypeScript analyzer uses the Compiler API; the Python analyzer uses `ast`. Executable analyzers connect through the same JSON protocol.
+Source projects and deployed services are independent scopes. Node identities refer to source definitions; edges retain the individual call-site span, extraction rule, and confidence. Entry points include screens, events, commands, jobs, and initialization code. Storage resources can include databases, files, and other persistent resources.
 
-Entry points can represent screens, events, commands, jobs, or initialization code. Data stores are not limited to databases: analyzers can represent files and other storage resources as `store` nodes. API destinations carry a protocol, allowing additional matching rules for RPC, IPC, and messaging beyond HTTP.
+The coordinator discovers generic input paths using Git's ignore handling or directory traversal. Analyzers select extensions and may provide ecosystem-specific ownership and exclusion hints. Explicit configuration overrides hints. Input capture rejects files outside the root and files larger than 1 MiB. `coverage` measures processed input files, not complete execution-path coverage.
+
+Language add-ons run first. Overlays can reference earlier node identities without duplicating definitions. Protocol resolvers run after all languages and overlays, allowing callers and destinations from different languages to share one graph. Unsupported protocols and ambiguous destinations retain unresolved evidence.
+
+The viewer groups by source project or deployed service and traverses the same graph as the CLI. Collapsed display edges retain their original source-edge IDs. Definitions and call sites are independent. Source is displayed literally; the core has no syntax grammars. Reports omit source bodies unless explicitly requested and embed their assets for offline use.
+
+## Interpreting evidence
+
+Resolved symbol references identify known source definitions. Framework callbacks, generated clients, configured defaults, and protocol matching can support inferred relationships. Retain that distinction when investigating or making proposals. Settings defaults can be overridden at runtime; runtime behavior is not established by a static candidate edge.
+
+`inspect` reports syntax metrics, incoming and outgoing dependencies, client data transformations, and service coupling. A transformation count does not establish that work belongs on a server. Architectural changes also require requirements, ownership, authorization rules, and performance constraints.
+
+When a pattern is missing, inspect the source and add an appropriate rule or another analyzer when sufficient static evidence exists. Dynamic dispatch and runtime registration can require additional configuration or other evidence. Do not invent connections to make a graph appear complete.
 
 ## Design references
 
-- [Joern's CPG](https://docs.joern.io/code-property-graph/) represents analysis from multiple languages in a common graph and adds analysis layers. FLOWer similarly separates language analysis, framework semantics, and connection resolution. It does not implement the entire CPG specification or include every AST and control-flow element in HTML reports.
-- [SCIP](https://sourcegraph.com/docs/code-navigation/writing-an-indexer) connects symbols to source occurrences. FLOWer keeps definitions separate from call sites and uses columns to distinguish multiple calls on a line. Importers should not treat every reference as an actual call.
-- [Semgrep's dataflow design](https://docs.semgrep.dev/writing-rules/data-flow/data-flow-overview) documents analysis trade-offs and missed results caused by unsupported constructs. FLOWer retains unsupported, ambiguous, and dynamic calls as unresolved and attaches evidence to inferred connections. Its results do not establish coverage of every execution path.
-- [CodeGraph's CLI](https://colbymchenry.github.io/codegraph/reference/cli/) provides JSON output for symbols, callers, and callees. Existing indexes can be reused through an add-on that converts their output to the FLOWer format. Dedicated CodeGraph, SCIP, and Joern importers are not currently bundled.
+- [Joern's CPG](https://docs.joern.io/code-property-graph/) informs the separation of common graph representation and analysis layers. FLOWer does not implement the full CPG specification.
+- [SCIP](https://sourcegraph.com/docs/code-navigation/writing-an-indexer) informs source-occurrence and definition identity. References must not all be treated as calls.
+- [Semgrep's dataflow design](https://docs.semgrep.dev/writing-rules/data-flow/data-flow-overview) informs retaining extraction limits and uncertainty.
+- [CodeGraph](https://colbymchenry.github.io/codegraph/reference/cli/) can supply existing analysis through an add-on. Dedicated CodeGraph, SCIP, and Joern importers are not bundled.
 
-When importing existing analysis, preserve the originating tool, extraction rule, confidence, and source location. Combining results must not conceal stale indexes or differences between analyzed checkouts.
-
-## Current analysis coverage
-
-| Analyzer or rule         | Supported patterns                                                                                                                                                                                  |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| TypeScript / JavaScript  | Functions, methods, references through imports within the analyzed source, callback and JSX references, and syntax metrics                                                                          |
-| Web rules for TypeScript | TanStack screens, loaders, and server handlers; static Hono / Express routes, mounts, factories returning a single router, and middleware; fetch; Hono RPC; service bindings; Drizzle; SQL literals |
-| Python                   | Functions, methods, references through imports; static FastAPI routes, include_router, and Depends; httpx / requests; SQLAlchemy model references; SQL literals                                     |
-| HTTP resolver            | Matching by configured service addresses, methods, paths, and path parameters                                                                                                                       |
-
-GraphQL operations and resolvers, gRPC stubs and implementations, generated clients, reflection, dependency injection containers, and routes assembled at runtime need dedicated rules or analyzers. When static evidence cannot identify a unique destination, FLOWer does not connect an edge to a candidate implementation.
-
-TypeScript uses each file's tsconfig for import resolution and loads only the selected source files into one compiler program. Dependency implementations and the full standard library are not added to the analyzed graph. This does not replace the project's type checks. Python uses its standard AST for static analysis; it does not provide name resolution equivalent to a type inference engine or language server.
-
-`inspect` reports syntax metrics, incoming and outgoing dependency counts, client-side data transformations, and service dependencies. The presence of a data transformation alone does not establish that it belongs on a server. Refactoring proposals also require specifications, authorization rules, and performance requirements.
+Preserve the originating tool, extraction rule, source location, and confidence when importing other indexes. Check that indexes and source refer to the same checkout.

@@ -6,9 +6,9 @@ import { join, resolve } from "node:path";
 import { analyze } from "../src/analyze.ts";
 import { runProcess } from "../src/addon.ts";
 import { linkRequests } from "../src/link.ts";
-import { httpResolver } from "../src/resolvers/http.ts";
+import { httpResolver } from "../addons/http/src/index.ts";
 import { fixture } from "./helpers.ts";
-import { createTypeScriptAdapter } from "../src/adapters/typescript.ts";
+import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 
 test("a non-web executable add-on returns native entrypoints through JSON", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "flower-addon-"));
@@ -21,6 +21,7 @@ test("a non-web executable add-on returns native entrypoints through JSON", asyn
   await writeFile(join(root, "app", "Main.kt"), "fun onStart() {}\n");
   const script = `let data='';for await(const chunk of process.stdin)data+=chunk;const input=JSON.parse(data),file=input.files[0];console.log(JSON.stringify({protocolVersion:1,analysis:{nodes:[{id:'start',kind:'entrypoint',label:'onStart',runtime:'android',layer:'client',language:'kotlin',file:file.path,line:1,projectId:file.projectId,serviceId:file.serviceId}],edges:[],requests:[],unresolved:[],diagnostics:[],analyzedFiles:[file.path]}}));`;
   const config = {
+    projects: [{ root: "app", runtime: "android", layer: "client" as const }],
     addons: [{ id: "native-test", command: [process.execPath, "-e", script], extensions: [".kt"] }],
   };
   await assert.rejects(analyze(root, { config }), /--allow-addons/);

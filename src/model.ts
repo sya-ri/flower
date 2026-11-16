@@ -200,7 +200,7 @@ export interface SymbolMetrics {
 }
 
 /**
- * Endpoints preserve HTTP identity across language and framework boundaries.
+ * Endpoints preserve protocol identity across independently analyzed boundaries.
  */
 export interface Endpoint {
   /**
@@ -209,7 +209,7 @@ export interface Endpoint {
   protocol: string;
 
   /**
-   * Operation name or HTTP verb matched together with the destination path.
+   * Protocol operation matched together with the destination address.
    */
   method: string;
 
