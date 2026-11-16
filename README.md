@@ -1,12 +1,12 @@
 # FLOWer
 
-FLOW と flower を重ねた、コードの流れを調べるための解析ツールです。画面・イベント・コマンドなどの入口から、処理、API、保存先、外部システムへの依存を、ソース位置付きのグラフとして扱います。
+FLOWer combines "flow" and "flower." It analyzes code dependencies from entry points such as screens, events, and commands through functions, APIs, data stores, and external systems, preserving source locations in a shared graph.
 
-共通モデルは言語や実行環境に依存しません。解析器が返す JSON を AI の調査に使い、人が確認する図は単一 HTML に出力します。リファクタリングの判断やドキュメントの読解は、結果を利用する AI・開発者が行います。
+The graph model is independent of programming language and runtime. AI agents can use JSON output for investigation, while developers can explore the graph in a standalone HTML report. Refactoring decisions and interpretation of project documentation remain the responsibility of the developer or AI agent using the results.
 
-## 使い方
+## Getting started
 
-開発環境はプロジェクトの `mise.toml` で固定します。
+The project's `mise.toml` pins the development environment.
 
 ```sh
 mise trust
@@ -24,15 +24,15 @@ mise exec -- node dist/cli.js inspect output/project.json
 mise exec -- node dist/cli.js trace output/project.json 'node-id' --direction down
 ```
 
-`analyze` は HTML と、同名の JSON を生成します。`--json` で JSON の保存先を指定できます。保存済みの JSON から HTML を作り直す場合は `render snapshot.json --out report.html` を使います。
+`analyze` generates an HTML report and a JSON file with the same base name. Use `--json` to choose a different JSON output path. To render an existing snapshot, use `render snapshot.json --out report.html`.
 
-通常版にはソース本文を同梱しません。`--details` を付けた場合だけ解析済みファイルの本文を HTML・JSON に含めます。HTML は外部への通信なしで開けます。ホバーで経路を強調し、クリックで固定、Escape で解除します。下部の詳細では定義と呼び出し箇所を確認できます。
+Reports omit source bodies by default. Only `--details` embeds the contents of analyzed files in HTML and JSON. HTML reports work without external network access. Hover to highlight a path, click to pin a selection, and press Escape to clear it. The details pane shows definitions and call sites.
 
-標準解析器は TypeScript / JavaScript と Python です。Python を解析する場合は Python 3.12 以降が必要です。iOS・Android・Minecraft などに固有の解析は、それに対応する [アドオン](docs/addons.md) を追加します。標準で全プラットフォームを解析できるわけではありません。
+The built-in analyzers support TypeScript / JavaScript and Python. Analyzing Python requires Python 3.12 or later. Platform-specific analysis for iOS, Android, Minecraft mods and plugins, and other environments requires a matching [add-on](docs/addons.md). The built-in analyzers do not cover every platform.
 
-## プロジェクトとサービス
+## Projects and services
 
-`package.json`・`pyproject.toml`・Gradle などのマーカーからコードのプロジェクトを検出します。配置や公開アドレスが異なるサービスは、対象ルートの `flower.config.json` に指定します。
+FLOWer discovers source projects from markers such as `package.json`, `pyproject.toml`, and Gradle build files. Configure services with distinct deployment boundaries or public addresses in `flower.config.json` at the analyzed root.
 
 ```json
 {
@@ -45,11 +45,13 @@ mise exec -- node dist/cli.js trace output/project.json 'node-id' --direction do
 }
 ```
 
-Git の管理対象と、ignore されていないファイルを読み取ります。Git のないディレクトリでは標準の除外規則で走査します。依存パッケージ・ビルド成果物・テスト・Storybook のソースは既定で除外します。テストも含める場合は `includeTests: true` を指定します。1 MiB を超えるソース、未対応の拡張子、構文エラー、未解決の呼び出しは JSON の診断・解析範囲で確認できます。
+Discovery includes Git-tracked files and files that Git does not ignore. Outside a Git worktree, FLOWer scans directories using its built-in exclusions. Dependencies, build output, tests, and Storybook sources are excluded by default. Set `includeTests: true` to include test sources. JSON diagnostics and coverage describe skipped files larger than 1 MiB, unsupported extensions, syntax errors, and unresolved calls.
 
-検出した関係は静的な依存候補です。動的な呼び出しや曖昧な接続先は未解決として残します。対応範囲・制約・既存解析ツールから取り入れた設計は [解析の構成](docs/architecture.md) を参照してください。
+Detected relationships are static dependency candidates. Dynamic calls and ambiguous destinations remain unresolved. See [Architecture](docs/architecture.md) for supported patterns, limitations, and design references.
 
-## 開発と配布
+## Development and distribution
+
+Write project documentation and code documentation comments in English.
 
 ```sh
 mise exec -- npm run check
@@ -59,4 +61,4 @@ mise exec -- npm run test:browser
 mise exec -- npm pack
 ```
 
-ブラウザーテストは Google Chrome を使います。npm パッケージには CLI、表示アセット、アドオンと型定義を含み、解析対象プロジェクトや生成レポートは含めません。ローカル検証用の private パッケージであり、npm レジストリには未公開です。
+Browser tests use Google Chrome. The npm package includes the CLI, viewer assets, add-ons, and type declarations. It excludes analyzed projects and generated reports. The package is private for local validation and has not been published to the npm registry.

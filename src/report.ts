@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { parseSnapshot, type Snapshot } from "./model.ts";
 
 /**
- * 解析結果を実行可能な HTML として解釈させず、単一ファイルに埋め込む。
- * 閲覧中の通信は CSP で禁止し、外部ライブラリもバンドル済みのものを使う。
+ * Embed analysis in one file without interpreting its data as executable HTML.
+ * CSP blocks network access, and viewer dependencies are bundled locally.
  */
 export function renderReport(snapshot: Snapshot, assets: { script: string; style: string }): string {
   parseSnapshot(snapshot);

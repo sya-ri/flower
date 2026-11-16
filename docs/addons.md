@@ -1,10 +1,10 @@
-# 解析器と接続ルールの追加
+# Adding analyzers and connection rules
 
-共通部分はコードの入口・処理・API・保存先・外部接続のグラフを扱います。Web、iOS、Android、JVM などの知識は解析器に置きます。HTTP のルート照合も共通グラフから分離した resolver です。
+The core handles a graph of entry points, functions, APIs, data stores, and external connections. Knowledge of Web, iOS, Android, JVM, and other environments belongs in analyzers. HTTP route matching is also a resolver separate from the common graph.
 
-## 別プロセスのアドオン
+## Executable add-ons
 
-`flower.config.json` に実行ファイルと拡張子を指定します。コマンド配列はシェルを経由しません。リポジトリに書かれたコマンドを実行するため、内容を確認して `--allow-addons` を指定した場合だけ起動します。
+Specify an executable and its file extensions in `flower.config.json`. Command arrays run without a shell. Because these commands come from repository configuration, FLOWer runs them only when you explicitly pass `--allow-addons` after reviewing the configuration.
 
 ```json
 {
@@ -13,15 +13,15 @@
 }
 ```
 
-標準入力には 1 個の JSON オブジェクトを渡します。
+The process receives one JSON object on standard input:
 
 ```ts
 { protocolVersion: 1, root, projects, services, files, previous }
 // files: { path, absolute, text, projectId, serviceId }[]
-// previous: { nodes, edges } — 先に動いた解析器の結果
+// previous: { nodes, edges } from analyzers that have already run
 ```
 
-標準出力は 1 個の JSON 応答に限定し、ログは標準エラーへ書きます。
+Write exactly one JSON response to standard output. Send logs to standard error.
 
 ```ts
 {
@@ -33,20 +33,20 @@
 }
 ```
 
-応答は [AnalysisFragment](../src/adapters/types.ts) と [共通モデル](../src/model.ts) に従います。ノード ID は応答内で一意にし、ソース位置はルートからの相対パスと 1 始まりの行番号で返します。列番号を返す場合も 1 始まりの UTF-16 単位とし、末尾は範囲の直後を指します。同じ行にある複数の呼び出しも区別してください。標準入出力の文字コードは UTF-8 です。
+Responses follow [AnalysisFragment](../src/adapters/types.ts) and the [common model](../src/model.ts). Node IDs must be unique across the combined graph. Source locations use paths relative to the analyzed root and one-based line numbers. Optional columns are one-based UTF-16 code units, with exclusive end positions. Distinguish multiple calls on the same line. Standard input and output use UTF-8.
 
-`kind` は `screen`・`entrypoint`・`api`・`function`・`store`・`external`、`runtime` は自由な文字列です。イベント・コマンド・ライフサイクルなどの入口は `entrypoint`、関係の種類は `edges[].kind` と `evidence` で表します。
+`kind` is one of `screen`, `entrypoint`, `api`, `function`, `store`, or `external`. `runtime` is a free-form string. Use `entrypoint` for events, commands, and lifecycle hooks. Describe relationship types with `edges[].kind` and record the extraction rule in `evidence`.
 
-既存の解析結果へ意味を付けるアドオンは、`previous` 内のノード ID を辺の接続先・接続元に使えます。既存ノードは再出力せず、新しいノードと辺だけを返します。標準解析器を置き換える場合は `disabledAnalyzers: ["typescript"]` や `["python"]` を設定し、代替アドオンには別の ID を付けます。
+Add-ons that enrich existing analysis can use node IDs from `previous` as edge sources or targets. Return only new nodes and edges; do not repeat existing nodes. To replace a built-in analyzer, set `disabledAnalyzers: ["typescript"]` or `["python"]` and give the replacement add-on a different ID.
 
-ノード・辺の ID にはアドオン ID などの名前空間を付け、他の解析器と衝突しないようにします。同じ ID で異なる根拠を返すと、黙って上書きせずエラーにします。
+Namespace node and edge IDs with the add-on ID or another unique prefix to avoid collisions. Reusing an ID for different evidence raises an error instead of silently overwriting the result.
 
-他言語・他サービスへの接続は `requests` に残せます。`protocol`・`method`・`address`・`from`・`serviceId`・`file`・`line`・`evidence` を指定し、接続先が既知なら `targetServiceId` も付けます。全解析器の終了後に照合します。未対応のプロトコルや曖昧な宛先は外部ノードと未解決理由として保持します。
+Record connections to other languages or services in `requests`. Supply `protocol`, `method`, `address`, `from`, `serviceId`, `file`, `line`, and `evidence`. Add `targetServiceId` when the destination service is known. Requests are linked after all analyzers finish. Unsupported protocols and ambiguous destinations remain external nodes with an unresolved reason.
 
-起動時間は 120 秒、応答は 64 MiB を上限とします。対象コードを実行する必要はありません。アドオン自身は信頼されたプログラムとして動くため、解析対象から読み込んだコードやビルド設定を実行しない設計を推奨します。
+Each analyzer process has a 120-second timeout and a 64 MiB response limit. Analyzers do not need to execute the target code. Add-ons run as trusted programs; design them to avoid executing code or build configuration read from the analyzed project.
 
-## TypeScript からの組み込み
+## In-process TypeScript integration
 
-`LanguageAdapter` を実装して `analyze(root, { adapters: [...] })` に渡せます。`RequestResolver` を `resolvers` に渡すと、独自 RPC・IPC・メッセージングなどの宛先を共通グラフへ接続できます。特定プロトコルの接続先を一意に決められない場合は候補を確定した辺にせず、`reason` を返してください。
+Implement `LanguageAdapter` and pass it to `analyze(root, { adapters: [...] })`. Pass a `RequestResolver` in `resolvers` to connect addresses from custom RPC, IPC, or messaging protocols to the common graph. If a destination cannot be determined uniquely, return a `reason` rather than choosing a candidate as a confirmed edge.
 
-生成クライアント・GraphQL・gRPC などは、呼び出し側の構文だけでは実装先を決定できない場合があります。対応する解析器は、生成元の定義やスキーマと実装の対応を証拠として扱い、確定できた参照と推定による対応を区別します。
+Generated clients, GraphQL, and gRPC may require more than the caller's syntax to identify an implementation. Their analyzers should use evidence linking generated definitions or schemas to implementations, and distinguish resolved references from inferred relationships.

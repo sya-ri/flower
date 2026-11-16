@@ -6,12 +6,12 @@ import type { GraphEdge, GraphNode, NodeKind, Snapshot, SourceLocation } from ".
 import "./style.css";
 
 /**
- * HTML 内のデータだけで表示する。ソースや接続先をネットワークから取得しない。
+ * Render only embedded data; never fetch source code or connection targets.
  */
 const snapshot: Snapshot = JSON.parse(document.getElementById("flower-data")!.textContent!);
 
 /**
- * UI に表示する短い種類名。色だけに意味を依存させない。
+ * Short kind labels communicate meaning without relying on color alone.
  */
 const kindLabels: Record<NodeKind, string> = { screen: "画面", entrypoint: "入口", api: "API", function: "メソッド", store: "保存先", external: "外部" };
 
@@ -28,15 +28,15 @@ function unresolvedTarget(node: GraphNode): boolean { return node.kind === "exte
 function displayLabel(node: GraphNode): string { return unresolvedTarget(node) ? `未解決: ${node.label}` : node.label; }
 
 /**
- * 要素の存在はテンプレートが保証する。
+ * The report template guarantees that each requested element exists.
  */
 function element<T extends HTMLElement = HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
 }
 
 /**
- * 一覧は図を覆うポップアップではなく、幅を確保する折りたたみサイドバー。
- * 選択中の経路は保持し、未選択なら広がった描画領域へ全体を収め直す。
+ * Reserve space for the expanded sidebar and preserve any pinned path.
+ * Refit the whole graph after resizing when no selection is pinned.
  */
 function setSidebar(open: boolean, updateGraph = true) {
   const hadFocus = element("sidebar").contains(document.activeElement);
@@ -58,7 +58,7 @@ function setSidebar(open: boolean, updateGraph = true) {
 }
 
 /**
- * 表示設定は必要なときだけ開く非モーダルのパネル。
+ * Show display settings in a non-modal panel only when requested.
  */
 function setSettings(open: boolean, restoreFocus = false) {
   element("view-settings").hidden = !open;
@@ -68,7 +68,7 @@ function setSettings(open: boolean, restoreFocus = false) {
 }
 
 /**
- * 選択の固定と、一時的なホバーを分けて管理する。
+ * Track pinned selections separately from temporary hover highlights.
  */
 let pinned: string | null = null;
 
@@ -77,7 +77,7 @@ let current: string | null = null;
 let showFunctions = !snapshot.nodes.some(node => ["screen", "entrypoint", "api"].includes(node.kind));
 
 /**
- * ソースの置き場所と稼働単位を混同しない。サンプルはサービス単位から表示する。
+ * Keep source ownership separate from deployment units; start in service view.
  */
 let grouping: "project" | "service" = "service";
 
@@ -88,7 +88,7 @@ let searchMatches: GraphNode[] = [];
 let graph: Core;
 
 /**
- * ノードの位置と文字を主体にし、依存関係をたどるときだけ色を使う。
+ * Use position and labels for structure, with color highlighting traced dependencies.
  */
 const styles: StylesheetStyle[] = [
   { selector: "node", style: { label: "data(label)", "text-valign": "center", "text-halign": "center", color: "#273345", "font-family": "Segoe UI, Yu Gothic UI, sans-serif", "font-size": 16, "font-weight": 500, width: 180, height: 52, shape: "round-rectangle", "background-color": "#ffffff", "border-width": 1.3, "border-color": "#bbc7d7", "text-wrap": "ellipsis", "text-max-width": "164px", "overlay-opacity": 0 } },
@@ -113,14 +113,14 @@ const styles: StylesheetStyle[] = [
 ];
 
 /**
- * ノードを選択するとき以外には位置を変えない、比較しやすい列配置。
+ * Group source nodes by deployment unit or project root.
  */
 function groups() {
   return viewGroups(snapshot, grouping);
 }
 
 /**
- * サービス全体の呼び出し元は内部の辺を除外し、コード位置を保持する。
+ * Group callers exclude internal edges while retaining call-site locations.
  */
 function callersFor(id: string) {
   const group = groups().find(item => item.id === id);
@@ -130,7 +130,7 @@ function callersFor(id: string) {
 }
 
 /**
- * 処理を集約した線と展開した線は、同じ元の辺を参照する。
+ * Collapsed and expanded edges refer to the same underlying source relationships.
  */
 function rebuild(fit = true) {
   const visible = project(snapshot, showFunctions);
@@ -156,7 +156,7 @@ function rebuild(fit = true) {
 }
 
 /**
- * 上流・下流の和だけを強調し、上流の画面から派生する別の経路を混ぜない。
+ * Combine upstream and downstream traces without following a caller's sibling paths.
  */
 function highlight(id: string | null) {
   current = id;
@@ -193,7 +193,7 @@ function highlight(id: string | null) {
 }
 
 /**
- * マウスとキーボードに同じノード選択を提供する一覧。
+ * Provide the same node selection through mouse and keyboard navigation.
  */
 function buildList(nodes: GraphNode[]) {
   const list = element("graph-list");
@@ -228,7 +228,7 @@ function buildList(nodes: GraphNode[]) {
 }
 
 /**
- * ラベルやコードを HTML として解釈せず、DOM の文字列として配置する。
+ * Insert labels and source as DOM text rather than interpreting them as HTML.
  */
 function select(id: string) {
   element("group-members").hidden = true;
@@ -276,7 +276,7 @@ function select(id: string) {
 }
 
 /**
- * 稼働単位を選んだときは、内部の API と外部への依存をまとめて表示する。
+ * Summarize a deployment unit's members and dependencies outside the unit.
  */
 function selectGroup(id: string) {
   const group = groups().find(item => item.id === id)!;
@@ -307,7 +307,7 @@ function selectGroup(id: string) {
 }
 
 /**
- * API 名と元のサービスを併記し、プロジェクト名だけから稼働単位を推測させない。
+ * Provide kind or service context for links in group details.
  */
 function fillGroupItems(container: HTMLElement, nodes: GraphNode[]) {
   container.replaceChildren();
@@ -326,7 +326,7 @@ function fillGroupItems(container: HTMLElement, nodes: GraphNode[]) {
 }
 
 /**
- * 単一シンボルとサービス全体で、同じ呼び出し位置の表示を使う。
+ * Share the call-site list between individual symbols and whole groups.
  */
 function buildCallsites(callers: GraphEdge[]) {
   element("callsites-tab").hidden = callers.length === 0;
@@ -347,7 +347,7 @@ function buildCallsites(callers: GraphEdge[]) {
 }
 
 /**
- * 小さなコード表示用の強調。入力文字列を HTML に変換しない。
+ * Apply lightweight syntax highlighting without converting input text into HTML.
  */
 function colorCode(parent: HTMLElement, line: string) {
   const pattern = /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`|\b(?:import|from|export|const|let|async|await|function|return|if|throw|new|type|string)\b)/g;
@@ -364,7 +364,7 @@ function colorCode(parent: HTMLElement, line: string) {
 }
 
 /**
- * コードがない通常版には、コードを開く操作を表示しない。
+ * Switch detail tabs and restore the selected definition or call-site location.
  */
 function switchTab(tab: "connections" | "definition" | "callsites") {
   element("connections-panel").hidden = tab !== "connections";
@@ -393,7 +393,7 @@ function switchTab(tab: "connections" | "definition" | "callsites") {
 }
 
 /**
- * 定義と呼び出し位置は別のファイルになり得る。選んだ呼び出しの位置をそのまま表示する。
+ * Display the selected call site's location, which may differ from the definition file.
  */
 function selectCallsite(edge: GraphEdge) {
   element("detail-location").textContent = locationLabel(edge);
@@ -405,7 +405,7 @@ function selectCallsite(edge: GraphEdge) {
 }
 
 /**
- * 本文がない通常版でも位置は示し、コードを取得するための通信は行わない。
+ * Retain source locations when code is omitted; never fetch missing source bodies.
  */
 function showSource(file: string, selectedLine: number) {
   const source = snapshot.sources?.[file];
@@ -422,7 +422,7 @@ function showSource(file: string, selectedLine: number) {
 }
 
 /**
- * 背景クリック、閉じる、Escape は同じ解除処理を使う。
+ * Share selection cleanup across background clicks, closing details, and Escape.
  */
 function clearSelection() {
   pinned = null;
@@ -433,8 +433,8 @@ function clearSelection() {
 }
 
 /**
- * 下部パネルで隠れる選択経路だけをパンして見える位置へ戻す。
- * ホバー中は呼ばず、ノード同士の配置とズーム倍率を維持する。
+ * Keep selected paths above the details pane, zooming in from small overviews.
+ * Hover does not trigger this adjustment or change node positions.
  */
 function keepSelectionVisible() {
   if (pinned && graph.zoom() < .45) {
@@ -461,14 +461,14 @@ function keepSelectionVisible() {
 }
 
 /**
- * ヘッダーは図のパン・ズームに追従させ、種類の列を見失わせない。
+ * Update the displayed zoom percentage after viewport changes.
  */
 function updateViewport() {
   element("zoom-level").textContent = `${Math.round(graph.zoom() * 100)}%`;
 }
 
 /**
- * 全体表示は利用者の操作時と表示対象が変わったときだけ実行する。
+ * Fit the graph only after an explicit action or a change in visible content.
  */
 function fitGraph() {
   graph.fit(undefined, 45);
@@ -476,7 +476,7 @@ function fitGraph() {
 }
 
 /**
- * 検索は図を消さず、対象の選択と詳細表示へ直接移動する。
+ * Search without hiding the graph and navigate directly to a result's details.
  */
 function updateSearch() {
   const query = element<HTMLInputElement>("search").value.trim().toLowerCase();
@@ -508,7 +508,7 @@ function updateSearch() {
 }
 
 /**
- * 検索でメソッドを選択した場合は、メソッドも表示して移動する。
+ * Reveal methods before navigating to a function selected through search.
  */
 function chooseSearch(id: string) {
   const node = snapshot.nodes.find(item => item.id === id)!;
