@@ -55,6 +55,8 @@ Resolved symbol references identify known source definitions. Framework callback
 
 Unresolved references include unsupported platform operations and external library calls as well as unknown application destinations. Inspect their reasons before treating the count as missing network or database paths. An overlay can replace generic fallback records, but explicit framework failures survive partial evidence.
 
+`inspect.unresolvedByReason` ranks these reasons by occurrence count and includes the number of affected files and up to three source examples. `flower inspect snapshot.json --unresolved` returns this compact view without the full symbol inventory. Use an example's node ID with `inspect --node` or `trace` to investigate the surrounding paths; the snapshot retains every unresolved occurrence.
+
 `inspect` reports syntax metrics, incoming and outgoing dependencies, client data transformations, and service coupling. A transformation count does not establish that work belongs on a server. Architectural changes also require requirements, ownership, authorization rules, and performance constraints.
 
 When a pattern is missing, inspect the source and add an appropriate rule or another analyzer when sufficient static evidence exists. Dynamic dispatch and runtime registration can require additional configuration or other evidence. Do not invent connections to make a graph appear complete.

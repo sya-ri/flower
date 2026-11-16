@@ -35,7 +35,7 @@ The core has no built-in language or framework analyzers. Select optional add-on
 | TanStack Query option factories and callbacks      | `react-query`   |
 | Generated Hey API HTTP operations                  | `hey-api`       |
 | Platform fetch calls                               | `fetch`         |
-| Cloudflare service bindings                        | `cloudflare`    |
+| Cloudflare service bindings and RPC                | `cloudflare`    |
 | Drizzle schemas and table references               | `drizzle`       |
 | Literal SQL references                             | `sql`           |
 | HTTP destination matching after analysis           | `http` resolver |
@@ -51,6 +51,7 @@ Keep generated artifacts outside the source checkout. Configure source projects 
 ```sh
 flower analyze /path/to/project --config /path/to/analysis-config.json --allow-addons --out /path/to/results/report.html --json /path/to/results/snapshot.json
 flower inspect /path/to/results/snapshot.json
+flower inspect /path/to/results/snapshot.json --unresolved
 flower trace /path/to/results/snapshot.json node-id --direction down
 flower trace /path/to/results/snapshot.json node-id --direction up
 flower inspect /path/to/results/snapshot.json --node node-id
@@ -59,6 +60,8 @@ flower inspect /path/to/results/snapshot.json --node node-id
 From a source checkout, replace `flower` with `node /path/to/flower/dist/cli.js`. Add-on command arrays can similarly use `node /path/to/flower/addons/<name>/dist/cli.js`.
 
 Read the relevant JSON subgraph rather than loading every node into the conversation. Start with `inspect` for data transformations and service coupling, then trace the entry point or API under investigation. `dataProcessing` includes each symbol's configured layer. Definitions and call sites have independent source locations. Verify important relationships against both locations.
+
+Use `inspect --unresolved` to rank missing evidence by reason and affected files before choosing a source example to investigate. Uncaptured library handlers and dynamic application calls are different gaps. Cloudflare RPC uses caller-owned static binding metadata; verify environment selection and do not infer a target from a binding's spelling alone.
 
 Define architectural lane names and depths separately from languages and runtimes. Assign projects to lanes, and use ordered `layerRules` for resource or project-specific placement. See [architectural lanes](https://github.com/sya-ri/flower/blob/main/docs/architecture.md#architectural-lanes). Report summaries and isolation settings do not remove evidence from JSON.
 

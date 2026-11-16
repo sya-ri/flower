@@ -21,6 +21,7 @@ Choose the add-ons for the target and create a [configuration](docs/addons.md). 
 ```sh
 mise exec -- node dist/cli.js analyze /path/to/project --config /path/to/analysis-config.json --allow-addons --out /path/to/results/project.html
 mise exec -- node dist/cli.js inspect /path/to/results/project.json
+mise exec -- node dist/cli.js inspect /path/to/results/project.json --unresolved
 mise exec -- node dist/cli.js trace /path/to/results/project.json node-id --direction down
 ```
 
