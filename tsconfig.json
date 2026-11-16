@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "target": "ESNext", "module": "NodeNext", "moduleResolution": "NodeNext",
+    "allowImportingTsExtensions": true, "noEmit": true, "strict": true,
+    "erasableSyntaxOnly": true, "esModuleInterop": true, "skipLibCheck": true,
+    "lib": ["ESNext", "DOM", "DOM.Iterable"], "types": ["node"]
+  },
+  "include": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts", "playwright.config.ts"]
+}

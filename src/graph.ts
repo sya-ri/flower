@@ -1,0 +1,112 @@
+import type { DisplayEdge, GraphEdge, Snapshot } from "./model.ts";
+
+/** Build adjacency once per traversal, including cycles and shared dependencies. */
+export function adjacency(snapshot: Pick<Snapshot, "edges">, side: "up" | "down") {
+  const result = new Map<string, GraphEdge[]>();
+  for (const edge of snapshot.edges) {
+    const key = side === "up" ? edge.to : edge.from;
+    const items = result.get(key) ?? [];
+    items.push(edge);
+    result.set(key, items);
+  }
+  return result;
+}
+
+/** Traverse directions independently so an API never acquires sibling APIs. */
+export function trace(snapshot: Snapshot, id: string, direction: "up" | "down" | "both") {
+  if (!snapshot.nodes.some(node => node.id === id)) throw new Error(`Unknown node: ${id}`);
+  const nodes = new Set([id]);
+  const edges = new Set<string>();
+  for (const side of direction === "both" ? ["up", "down"] as const : [direction]) {
+    const links = adjacency(snapshot, side);
+    const visited = new Set<string>();
+    const pending = [id];
+    while (pending.length) {
+      const current = pending.pop()!;
+      if (visited.has(current)) continue;
+      visited.add(current);
+      for (const edge of links.get(current) ?? []) {
+        const next = side === "up" ? edge.from : edge.to;
+        nodes.add(next);
+        edges.add(edge.id);
+        pending.push(next);
+      }
+    }
+  }
+  return { nodes, edges };
+}
+
+/** Collapse method chains without enumerating exponentially many paths. */
+export function project(snapshot: Snapshot, showFunctions: boolean) {
+  const nodes = snapshot.nodes.filter(node => showFunctions || node.kind !== "function");
+  if (showFunctions) return { nodes, edges: snapshot.edges.map(edge => ({ id: edge.id, from: edge.from, to: edge.to, edgeIds: [edge.id], inferred: edge.confidence === "inferred" })) };
+  const visible = new Set(nodes.map(node => node.id));
+  const outgoing = adjacency(snapshot, "down");
+  const incoming = adjacency(snapshot, "up");
+  const edges: DisplayEdge[] = [];
+  for (const node of nodes) {
+    const reachable = new Set([node.id]);
+    const targets = new Set<string>();
+    const pending = [node.id];
+    while (pending.length) {
+      const current = pending.pop()!;
+      for (const edge of outgoing.get(current) ?? []) {
+        if (visible.has(edge.to)) targets.add(edge.to);
+        else if (!reachable.has(edge.to)) { reachable.add(edge.to); pending.push(edge.to); }
+      }
+    }
+    for (const target of targets) {
+      const path = new Map<string, GraphEdge>();
+      const visited = new Set<string>();
+      const reverse = [target];
+      while (reverse.length) {
+        const current = reverse.pop()!;
+        if (visited.has(current)) continue;
+        visited.add(current);
+        for (const edge of incoming.get(current) ?? []) {
+          if (!reachable.has(edge.from)) continue;
+          path.set(edge.id, edge);
+          if (edge.from !== node.id) reverse.push(edge.from);
+        }
+      }
+      const route = [...path.values()];
+      edges.push({ id: `view:${node.id}>${target}`, from: node.id, to: target, edgeIds: route.map(edge => edge.id), inferred: route.some(edge => edge.confidence === "inferred") });
+    }
+  }
+  return { nodes, edges };
+}
+
+/** Detail panels list direct neighbors; hover traces include transitive ones. */
+export function neighbors(snapshot: Snapshot, id: string, side: "up" | "down") {
+  const ids = new Set((adjacency(snapshot, side).get(id) ?? []).map(edge => side === "up" ? edge.from : edge.to));
+  return snapshot.nodes.filter(node => ids.has(node.id));
+}
+
+/** Return source evidence useful for refactoring without prescribing architecture. */
+export function inspect(snapshot: Snapshot) {
+  const incoming = adjacency(snapshot, "up");
+  const outgoing = adjacency(snapshot, "down");
+  const byId = new Map(snapshot.nodes.map(node => [node.id, node]));
+  const coupling = new Map<string, { from: string; to: string; calls: number; evidence: string[] }>();
+  for (const edge of snapshot.edges) {
+    const from = byId.get(edge.from)!.serviceId;
+    const to = byId.get(edge.to)!.serviceId;
+    if (from === to) continue;
+    const key = `${from}>${to}`;
+    const entry = coupling.get(key) ?? { from, to, calls: 0, evidence: [] };
+    entry.calls++;
+    entry.evidence.push(edge.id);
+    coupling.set(key, entry);
+  }
+  return {
+    coverage: snapshot.coverage,
+    diagnostics: snapshot.diagnostics,
+    unresolved: snapshot.unresolved.length,
+    symbols: snapshot.nodes.filter(node => node.metrics).map(node => ({ id: node.id, file: node.file, line: node.line, runtime: node.runtime, ...node.metrics, fanIn: new Set((incoming.get(node.id) ?? []).map(edge => edge.from)).size, fanOut: new Set((outgoing.get(node.id) ?? []).map(edge => edge.to)).size })),
+    clientDataProcessing: snapshot.nodes.filter(node => node.layer === "client" && (node.metrics?.dataTransforms ?? 0) > 0).map(node => {
+      const path = trace(snapshot, node.id, "down");
+      return { id: node.id, file: node.file, line: node.line, dataTransforms: node.metrics!.dataTransforms, apis: [...path.nodes].filter(id => byId.get(id)?.kind === "api"), edges: [...path.edges] };
+    }),
+    serviceDependencies: [...coupling.values()].sort((a, b) => b.calls - a.calls),
+  };
+}
