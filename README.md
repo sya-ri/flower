@@ -65,4 +65,6 @@ mise exec -- npm run test:browser
 mise exec -- npm pack
 ```
 
+Keep examples and tests synthetic, with relative sample paths and reserved `.example` addresses. Store analysis reports from real projects outside this repository.
+
 Browser tests use Google Chrome. The npm package includes the CLI, viewer assets, add-ons, and type declarations. It excludes analyzed projects and generated reports. The package is private for local validation and has not been published to the npm registry.

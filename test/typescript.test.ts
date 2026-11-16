@@ -59,7 +59,7 @@ function Screen(){ return <div/>; }`,
 
 test("Hono RPC, worker bindings and raw SQL retain distinct extraction evidence", async (t) => {
   const root = await sourceWorkspace({
-    "client.ts": `import {hc} from 'hono/client';const api=hc('https://inventory.example');export async function load(){await api.items[':id'].$get();await env.STATUS.fetch('https://private/status/42');}`,
+    "client.ts": `import {hc} from 'hono/client';const api=hc('https://inventory.example');export async function load(){await api.items[':id'].$get();await env.STATUS.fetch('https://internal.example/status/42');}`,
     "inventory/main.ts": `import {Hono} from 'hono';const app=new Hono();app.get('/items/:id',()=>db.prepare('SELECT * FROM inventory').all());`,
     "status/main.ts": `import {Hono} from 'hono';const app=new Hono();app.get('/status/:id',()=>fetch('https://provider.example/status'));`,
   });

@@ -2,7 +2,7 @@
   "name": "flower-code-analysis",
   "version": "0.1.0",
   "private": true,
-  "description": "FLOWer: source evidence from screens through APIs to data and external systems",
+  "description": "FLOWer: source-backed dependency graphs across languages and runtimes",
   "bin": {
     "flower": "dist/cli.js"
   },
