@@ -438,7 +438,7 @@ export function createTypeScriptAdapter(
       };
 
       /**
-       * Resolve import aliases and default exports without looping through cyclic aliases.
+       * Resolve imports, destructured namespace members, and default exports without alias cycles.
        */
       const declaration = (
         node: ts.Node,
@@ -450,7 +450,25 @@ export function createTypeScriptAdapter(
         let symbol = checker.getSymbolAtLocation(node);
         if (symbol && symbol.flags & ts.SymbolFlags.Alias)
           symbol = checker.getAliasedSymbol(symbol);
-        const result = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+        let result = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+        if (
+          result &&
+          ts.isBindingElement(result) &&
+          !result.dotDotDotToken &&
+          ts.isObjectBindingPattern(result.parent) &&
+          ts.isVariableDeclaration(result.parent.parent) &&
+          result.parent.parent.initializer
+        ) {
+          const name = result.propertyName ?? result.name;
+          if (ts.isIdentifier(name) || ts.isStringLiteral(name)) {
+            let member = checker
+              .getTypeAtLocation(result.parent.parent.initializer)
+              .getProperty(name.text);
+            if (member && member.flags & ts.SymbolFlags.Alias)
+              member = checker.getAliasedSymbol(member);
+            result = member?.valueDeclaration ?? member?.declarations?.[0] ?? result;
+          }
+        }
         return result && ts.isExportAssignment(result)
           ? declaration(result.expression, new Set([...seen, node]))
           : result;

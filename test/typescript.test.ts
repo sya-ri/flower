@@ -180,3 +180,31 @@ test("ECMAScript calls resolve separately from dynamic application behavior", as
   assert.ok(snapshot.edges.some((edge) => edge.evidence === "callback-reference"));
   assert.ok(snapshot.unresolved.some((item) => item.expression === "eval"));
 });
+
+test("literal dynamic imports preserve destructured export identities without executing modules", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({ name: "example", type: "module" }),
+    "main.ts": `export async function load(){const {read:lookup,default:save}=await import('./data.ts');lookup();return save()}export async function opaque(path){const {read}=await import(path);return read()}`,
+    "data.ts": `throw new Error('TARGET_CODE_EXECUTED');export {read as read} from './repository.ts';export default function save(){return 1}`,
+    "repository.ts": `export function read(){return db.prepare('SELECT * FROM records').all()}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter(webRules, scriptExtensions)],
+  });
+  const load = snapshot.nodes.find((node) => node.label === "load")!;
+  const path = trace(snapshot, load.id, "down");
+  assert.ok(snapshot.nodes.some((node) => node.label === "records" && path.nodes.has(node.id)));
+  assert.ok(snapshot.nodes.some((node) => node.label === "save" && path.nodes.has(node.id)));
+  const opaque = snapshot.nodes.find((node) => node.label === "opaque")!;
+  assert.ok(
+    snapshot.unresolved.some((item) => item.from === opaque.id && item.expression === "read"),
+  );
+  assert.ok(
+    !snapshot.edges.some(
+      (edge) =>
+        edge.from === opaque.id &&
+        snapshot.nodes.find((node) => node.id === edge.to)?.label === "read",
+    ),
+  );
+});

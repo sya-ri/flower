@@ -90,7 +90,7 @@ Kinds are `screen`, `entrypoint`, `api`, `function`, `store`, `external`, and `b
 
 Generic language-level unresolved calls may set `fallback: true`. A later overlay can replace these records by claiming the same source occurrence. Leave this flag unset for explicit framework or protocol failures, which remain visible even when partial evidence exists at that location.
 
-The TypeScript add-on resolves workspace package exports back to captured source when an explicit compiler emit directory and source root establish the mapping. Declaration output and target build scripts do not execute. Resolved ECMAScript built-ins are counted in `STANDARD_LIBRARY_CALLS` diagnostics rather than listed as missing application callees; callback dependencies remain in the graph. Unmodeled platform and library operations remain unresolved.
+The TypeScript add-on resolves workspace package exports back to captured source when an explicit compiler emit directory and source root establish the mapping. Destructured members of statically typed module namespaces retain their declaration identities, including literal dynamic imports and re-exports. Declaration output, imported target modules, and target build scripts do not execute. Resolved ECMAScript built-ins are counted in `STANDARD_LIBRARY_CALLS` diagnostics rather than listed as missing application callees; callback dependencies remain in the graph. Unmodeled platform and library operations remain unresolved.
 
 When `discovery: true` is configured, the executable first receives `{ protocolVersion: 1, action: 'discover', root }`. Return `{ protocolVersion: 1, discovery: { projects, exclude } }`. Discovery is owned by the add-on; it must not execute the target's configuration.
 
