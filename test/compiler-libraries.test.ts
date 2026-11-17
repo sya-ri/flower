@@ -4,6 +4,10 @@ import { rm } from "node:fs/promises";
 import { analyze } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { fetchRules } from "../addons/fetch/src/index.ts";
+import { honoRules } from "../addons/hono/src/index.ts";
+import { drizzleRules } from "../addons/drizzle/src/index.ts";
+import { httpResolver } from "../addons/http/src/index.ts";
+import { trace } from "../src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
 test("compiler libraries respect each tsconfig without hiding shadowed calls or HTTP boundaries", async (t) => {
@@ -69,4 +73,27 @@ test("compiler libraries respect each tsconfig without hiding shadowed calls or 
         item.expression === "http:GET /health" && item.reason === "unsupported-protocol:http",
     ),
   );
+});
+
+test("cross-scope declarations preserve framework identities and route factory initialization", async (t) => {
+  const root = await sourceWorkspace({
+    "client/tsconfig.json": JSON.stringify({ compilerOptions: { lib: ["ES2023", "DOM"] } }),
+    "client/main.ts": `export async function load(){return fetch('/api/records')}`,
+    "service/tsconfig.json": JSON.stringify({ compilerOptions: { lib: ["ES2023"] } }),
+    "service/main.ts": `import {Hono} from 'hono';import {createRoutes} from '../shared/routes.ts';new Hono().route('/api',createRoutes())`,
+    "shared/routes.ts": `import {Hono} from 'hono';import {sqliteTable,text} from 'drizzle-orm/sqlite-core';const records=sqliteTable('records',{id:text('id')});function initialize(){return db.select().from(records)}function makeHandler(){initialize();return ()=>db.select().from(records)}export function createRoutes(){return new Hono().get('/records',makeHandler())}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([honoRules, drizzleRules, fetchRules])],
+    resolvers: [httpResolver],
+  });
+  const load = snapshot.nodes.find((node) => node.label === "load")!;
+  const path = trace(snapshot, load.id, "down");
+  for (const label of ["GET /api/records", "makeHandler", "initialize", "records"])
+    assert.ok(
+      snapshot.nodes.some((node) => node.label === label && path.nodes.has(node.id)),
+      label,
+    );
+  assert.ok(!snapshot.unresolved.some((item) => item.expression === "db.select().from"));
 });

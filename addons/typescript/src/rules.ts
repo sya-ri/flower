@@ -77,6 +77,11 @@ export function connectHandlers(
     const target = c.target(handler);
     const declaration = c.declaration(handler);
     if (target) {
+      if (ts.isCallExpression(handler)) {
+        const factory = c.target(handler.expression);
+        if (factory)
+          c.addEdge(entry, factory, handler, "registration", "inferred", `${evidence}-factory`);
+      }
       if (entry.kind === "api") {
         target.layer = "service";
         target.runtime = "server";

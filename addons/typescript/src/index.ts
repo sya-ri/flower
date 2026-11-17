@@ -420,12 +420,30 @@ export function createTypeScriptAdapter(
             });
       }
       const functions = new Map<string, GraphNode>();
+      const implementations = new Map<string, ts.FunctionLikeDeclaration>();
       const nodes = new Map<string, GraphNode>();
 
       /**
        * Match declarations across compiler nodes by file identity and syntax offset.
        */
       const key = (node: ts.Node) => `${resolve(node.getSourceFile().fileName)}@${node.getStart()}`;
+
+      const canonicalDeclarations = new Map<ts.SourceFile, Map<string, ts.Node>>();
+      /**
+       * Keep declaration identity stable when importing a source owned by another compiler scope.
+       */
+      const canonical = (node: ts.Declaration): ts.Declaration => {
+        const original = node.getSourceFile();
+        const file = parsed.get(resolve(original.fileName));
+        if (!file || file === original) return node;
+        let index = canonicalDeclarations.get(file);
+        if (!index) {
+          index = new Map();
+          walk(file, (child) => index!.set(`${child.kind}@${child.getStart()}`, child));
+          canonicalDeclarations.set(file, index);
+        }
+        return (index.get(`${node.kind}@${node.getStart()}`) as ts.Declaration | undefined) ?? node;
+      };
 
       /**
        * Recover the captured source input that owns a compiler node.
@@ -489,7 +507,7 @@ export function createTypeScriptAdapter(
         }
         return result && ts.isExportAssignment(result)
           ? declaration(result.expression, new Set([...seen, node]))
-          : result;
+          : result && canonical(result);
       };
 
       /**
@@ -601,25 +619,65 @@ export function createTypeScriptAdapter(
                   ? `${expressionLabel(parent.expression)} callback`.slice(0, 140)
                   : "callback";
           const symbol = addNode("function", name, node, { metrics: metrics(node, file) });
+          implementations.set(symbol.id, node);
           functions.set(key(node), symbol);
           if (ts.isVariableDeclaration(parent) || ts.isPropertyAssignment(parent))
             functions.set(key(parent), symbol);
         });
 
       /**
-       * Find a registered function through a direct expression or resolved declaration.
+       * Follow immutable aliases and unambiguous synchronous factory returns to captured bodies.
        */
-      const target = (node: ts.Node): GraphNode | undefined => {
+      const target = (node: ts.Node, seen = new Set<ts.Node>()): GraphNode | undefined => {
+        if (seen.has(node)) return;
+        const visited = new Set([...seen, node]);
         if (
           ts.isParenthesizedExpression(node) ||
           ts.isAsExpression(node) ||
           ts.isNonNullExpression(node)
         )
-          return target(node.expression);
+          return target(node.expression, visited);
         const direct = functions.get(key(node));
         if (direct) return direct;
         const decl = declaration(node);
-        return decl ? functions.get(key(decl)) : undefined;
+        const declared = decl ? functions.get(key(decl)) : undefined;
+        if (declared) return declared;
+        if (
+          decl &&
+          ts.isVariableDeclaration(decl) &&
+          decl.initializer &&
+          ts.isVariableDeclarationList(decl.parent) &&
+          decl.parent.flags & ts.NodeFlags.Const
+        )
+          return target(decl.initializer, visited);
+        if (ts.isCallExpression(node)) {
+          const factory = target(node.expression, visited);
+          const implementation = factory && implementations.get(factory.id);
+          if (
+            !implementation?.body ||
+            implementation.asteriskToken ||
+            implementation.modifiers?.some(
+              (modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword,
+            )
+          )
+            return;
+          if (!ts.isBlock(implementation.body)) return target(implementation.body, visited);
+          const last = implementation.body.statements.at(-1);
+          if (!last || !ts.isReturnStatement(last)) return;
+          const returned: (GraphNode | undefined)[] = [];
+          /**
+           * Include control-flow returns but leave nested implementation bodies to their own calls.
+           */
+          const collect = (child: ts.Node) => {
+            if (implemented(child)) return;
+            if (ts.isReturnStatement(child))
+              returned.push(child.expression ? target(child.expression, visited) : undefined);
+            else ts.forEachChild(child, collect);
+          };
+          collect(implementation.body);
+          if (returned.length && returned.every((item) => item && item.id === returned[0]?.id))
+            return returned[0];
+        }
       };
 
       /**
@@ -698,6 +756,41 @@ export function createTypeScriptAdapter(
         walk(file, (node) => {
           if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
             let handled = false;
+            if (
+              ts.isCallExpression(node) &&
+              node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+              node.arguments.length === 1 &&
+              ts.isStringLiteralLike(node.arguments[0])
+            ) {
+              const options = optionsByFile.get(resolve(file.fileName)) ?? defaults;
+              const module = node.arguments[0].text;
+              const resolved = localModule(
+                module,
+                options,
+                ts.resolveModuleName(module, file.fileName, options, ts.sys).resolvedModule,
+              );
+              const importedFile = resolved && parsed.get(resolve(resolved.resolvedFileName));
+              if (importedFile && !importedFile.isDeclarationFile) {
+                const moduleNode = addNode(
+                  "entrypoint",
+                  `${source(importedFile).path} (module)`,
+                  importedFile,
+                  {
+                    id: `module:${source(importedFile).path}`,
+                    properties: { entrypoint: "module-initialization", display: "detail" },
+                  },
+                );
+                addEdge(
+                  owner(node),
+                  moduleNode,
+                  node,
+                  "reference",
+                  "resolved",
+                  "typescript-dynamic-import",
+                );
+                handled = true;
+              }
+            }
             if (ts.isCallExpression(node))
               for (const rule of rules) if (rule.call?.(node)) handled = true;
             const called = target(node.expression);
