@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
-import { dirname } from "node:path";
-import { readFileSync } from "node:fs";
+import { dirname, resolve, relative, isAbsolute } from "node:path";
+import { readFileSync, existsSync, realpathSync, statSync } from "node:fs";
 import type { TypeScriptDeclarations } from "@flower-code-analysis/typescript";
 
 /**
@@ -30,3 +30,42 @@ export const cloudflareDeclarations: TypeScriptDeclarations[] = [
     standard: true,
   },
 ];
+
+/**
+ * Select existing Wrangler binding declarations per project without running generators or application code.
+ */
+export function cloudflareBindingDeclarations(
+  root: string,
+  projects: readonly string[],
+): TypeScriptDeclarations[] {
+  const workspace = realpathSync(root);
+  return projects.flatMap((project) => {
+    const directory = resolve(root, project);
+    const filename = resolve(directory, "worker-configuration.d.ts");
+    if (
+      !existsSync(filename) ||
+      !["wrangler.jsonc", "wrangler.json", "wrangler.toml"].some((name) =>
+        existsSync(resolve(directory, name)),
+      )
+    )
+      return [];
+    const path = relative(workspace, realpathSync(filename));
+    if (
+      isAbsolute(path) ||
+      path === ".." ||
+      path.startsWith("../") ||
+      path.startsWith("..\\") ||
+      statSync(filename).size > 4 * 1024 * 1024
+    )
+      return [];
+    return [
+      {
+        name: "cloudflare-generated-bindings",
+        root: directory,
+        files: ["worker-configuration.d.ts"],
+        projects: [project],
+        standard: true,
+      },
+    ];
+  });
+}

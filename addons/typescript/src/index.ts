@@ -221,6 +221,11 @@ export interface TypeScriptDeclarations {
   entryFiles?: readonly string[];
 
   /**
+   * Optional workspace project roots whose compiler programs receive these ambient declarations.
+   */
+  projects?: readonly string[];
+
+  /**
    * Platform providers distinguish runtime standards from third-party package signatures.
    */
   standard?: boolean;
@@ -471,7 +476,17 @@ export function createTypeScriptAdapter(
       const declarationSyntax = new Map<string, ts.SourceFile>();
       for (const inputs of scopes.values()) {
         const options = optionsByFile.get(resolve(inputs[0].absolute)) ?? defaults;
-        const identity = JSON.stringify(options);
+        const projectRoot = workspace.projects.find(
+          (project) => project.id === inputs[0].projectId,
+        )?.root;
+        const scopedRoots = [...declarationRoots].filter((filename) => {
+          const provider = declarations.get(filename)!;
+          return (
+            !provider.projects ||
+            (projectRoot !== undefined && provider.projects.includes(projectRoot))
+          );
+        });
+        const identity = JSON.stringify([options, scopedRoots]);
         let program = programs.get(identity);
         if (!program) {
           const compilerOptions = {
@@ -547,7 +562,7 @@ export function createTypeScriptAdapter(
             });
           };
           program = ts.createProgram(
-            [...workspace.files.map((file) => file.absolute), ...declarationRoots],
+            [...workspace.files.map((file) => file.absolute), ...scopedRoots],
             compilerOptions,
             host,
           );
@@ -634,7 +649,14 @@ export function createTypeScriptAdapter(
               declaration.type &&
               declarations.get(resolve(declaration.getSourceFile().fileName))?.standard,
           ) as ts.VariableDeclaration[] | undefined;
-          if (selected?.length && selected.length === symbol?.declarations?.length) {
+          if (
+            selected?.length &&
+            symbol?.declarations?.every(
+              (declaration) =>
+                declarations.get(resolve(declaration.getSourceFile().fileName))?.standard &&
+                (ts.isVariableDeclaration(declaration) || ts.isInterfaceDeclaration(declaration)),
+            )
+          ) {
             const types = selected
               .map((declaration) => checker.getTypeFromTypeNode(declaration.type!))
               .filter((type) => !(type.flags & ts.TypeFlags.Any));

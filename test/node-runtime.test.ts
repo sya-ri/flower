@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { analyze } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { nodeDeclarations } from "../addons/node/src/index.ts";
+import { cloudflareDeclarations } from "../addons/cloudflare/src/declarations.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
 test("optional Node declarations retain runtime boundaries and preserve application shadows", async (t) => {
@@ -218,4 +219,73 @@ test("selected concrete runtime globals refine ambient any placeholders without 
   assert.ok(!snapshot.unresolved.some((item) => item.from === run.id));
   assert.equal(snapshot.unresolved.filter((item) => item.expression === "Clock.read").length, 1);
   assert.ok(snapshot.diagnostics.some((item) => item.code === "RUNTIME_DECLARATION_FALLBACK"));
+});
+
+test("project-scoped ambient declarations do not merge same-named environment types", async (t) => {
+  const root = await sourceWorkspace({
+    "a/main.ts": `export function run(env:Env){env.primary.read();env.secondary.read()}`,
+    "a/tsconfig.json": `{}`,
+    "b/main.ts": `export function run(env:Env){env.secondary.read();env.primary.read()}`,
+    "b/tsconfig.json": `{}`,
+    "types/a.d.ts": `interface Env{primary:Resource}declare class Resource{read():void}`,
+    "types/b.d.ts": `interface Env{secondary:Resource}declare class Resource{read():void}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    config: { projects: [{ root: "a" }, { root: "b" }], exclude: ["types/**"] },
+    adapters: [
+      createTypeScriptAdapter(
+        [],
+        undefined,
+        [],
+        [
+          {
+            name: "runtime-a",
+            root: resolve(root, "types"),
+            files: ["a.d.ts"],
+            projects: ["a"],
+            standard: true,
+          },
+          {
+            name: "runtime-b",
+            root: resolve(root, "types"),
+            files: ["b.d.ts"],
+            projects: ["b"],
+            standard: true,
+          },
+        ],
+      ),
+    ],
+  });
+  assert.equal(snapshot.unresolved.length, 2);
+  assert.ok(
+    snapshot.unresolved.some(
+      (item) => item.file === "a/main.ts" && item.expression === "env.secondary.read",
+    ),
+  );
+  assert.ok(
+    snapshot.unresolved.some(
+      (item) => item.file === "b/main.ts" && item.expression === "env.primary.read",
+    ),
+  );
+});
+
+test("Node and Worker runtime declarations retain concrete Buffer operations together", async (t) => {
+  const root = await sourceWorkspace({
+    "tsconfig.json": JSON.stringify({
+      compilerOptions: {
+        module: "ESNext",
+        moduleResolution: "Bundler",
+        lib: ["ES2023", "ES2024.Promise"],
+      },
+    }),
+    "main.ts": `export function run(){const bytes=Buffer.from('value');return bytes.toString()}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter([], undefined, [], [...nodeDeclarations, ...cloudflareDeclarations]),
+    ],
+  });
+  assert.equal(snapshot.unresolved.length, 0);
 });

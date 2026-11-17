@@ -7,7 +7,7 @@ import {
 } from "@flower-code-analysis/typescript";
 import { addFetchRequest, requestExpression } from "@flower-code-analysis/fetch/request";
 import { cloudflareConfigurations, type CloudflareBinding } from "./config.ts";
-export { cloudflareDeclarations } from "./declarations.ts";
+export { cloudflareDeclarations, cloudflareBindingDeclarations } from "./declarations.ts";
 
 /**
  * Addressable prototype methods are scoped by deployed Worker and exported entrypoint.
