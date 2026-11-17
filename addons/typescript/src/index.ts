@@ -821,9 +821,53 @@ export function createTypeScriptAdapter(
         | undefined => {
         if (seen.has(node)) return;
         seen.add(node);
+        if (
+          ts.isAwaitExpression(node) ||
+          ts.isParenthesizedExpression(node) ||
+          ts.isAsExpression(node)
+        )
+          return imported(node.expression, seen);
+        if (
+          ts.isCallExpression(node) &&
+          node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+          node.arguments.length === 1 &&
+          ts.isStringLiteralLike(node.arguments[0])
+        )
+          return { module: node.arguments[0].text, name: "*", declarationFile: source(node).path };
         const checker = checkers.get(node.getSourceFile());
         const symbol = checker?.getSymbolAtLocation(node);
         for (const decl of symbol?.declarations ?? []) {
+          if (
+            ts.isVariableDeclaration(decl) &&
+            decl.initializer &&
+            ts.isVariableDeclarationList(decl.parent) &&
+            decl.parent.flags & ts.NodeFlags.Const
+          ) {
+            const value = imported(decl.initializer, seen);
+            if (value) return value;
+          }
+          if (
+            ts.isBindingElement(decl) &&
+            !decl.dotDotDotToken &&
+            ts.isObjectBindingPattern(decl.parent)
+          ) {
+            const container = decl.parent.parent;
+            const key = decl.propertyName ?? decl.name;
+            if (
+              ts.isVariableDeclaration(container) &&
+              container.initializer &&
+              ts.isVariableDeclarationList(container.parent) &&
+              container.parent.flags & ts.NodeFlags.Const &&
+              (ts.isIdentifier(key) || ts.isStringLiteralLike(key))
+            ) {
+              const value = imported(container.initializer, seen);
+              if (value)
+                return {
+                  ...value,
+                  name: value.name === "*" ? key.text : `${value.name}.${key.text}`,
+                };
+            }
+          }
           let cursor: ts.Node | undefined = decl;
           while (cursor && !ts.isImportDeclaration(cursor) && !ts.isExportDeclaration(cursor))
             cursor = cursor.parent;
@@ -1299,6 +1343,19 @@ export function createTypeScriptAdapter(
                   "typescript-dynamic-import",
                 );
                 handled = true;
+              } else if (modules.external(module, file.fileName)) {
+                const boundary = context.dependency(node);
+                if (boundary) {
+                  addEdge(
+                    owner(node),
+                    boundary,
+                    node,
+                    "library",
+                    "resolved",
+                    "typescript-external-dynamic-import",
+                  );
+                  handled = true;
+                }
               }
             }
             if (ts.isCallExpression(node))

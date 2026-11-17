@@ -42,6 +42,29 @@ test("declared imports remain explicit library boundaries while missing applicat
   assert.ok(!JSON.stringify(snapshot).includes("SOURCE_ONLY_MARKER"));
 });
 
+test("literal SDK imports retain namespaces and destructured exports without treating missing source as external", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "application",
+      dependencies: { "example-sdk": "1.0.0" },
+    }),
+    "main.ts": `export async function run(){const {read:load}=await import('example-sdk');load();const sdk=await import('example-sdk');sdk.read()}export async function unknown(key){await import('./missing.ts');await import(key)}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  const run = snapshot.nodes.find((node) => node.label === "run")!;
+  assert.ok(!snapshot.unresolved.some((item) => item.from === run.id));
+  assert.ok(
+    snapshot.nodes.some(
+      (node) =>
+        node.properties?.libraryModule === "example-sdk" &&
+        node.properties.libraryExport === "read" &&
+        node.properties.implementationCaptured === false,
+    ),
+  );
+  assert.equal(snapshot.unresolved.filter((item) => item.expression === "ImportKeyword").length, 2);
+});
+
 test("library middleware boundaries retain application callbacks as separate inferred paths", async (t) => {
   const root = await sourceWorkspace({
     "package.json": JSON.stringify({ name: "application", dependencies: { hono: "4.0.0" } }),
