@@ -246,7 +246,10 @@ export function sourceValues(c: TypeScriptContext) {
       if (type && type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))
         return [{ node, absent: true, absentPath: path.length }];
       if (!path.length) {
-        const target = c.target(node) ?? c.libraryTarget(node);
+        const target =
+          !ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node)
+            ? (c.target(node) ?? c.libraryTarget(node))
+            : c.libraryTarget(node);
         if (target) return [{ node, target, type: c.type(node) }];
       }
       if (
@@ -268,8 +271,11 @@ export function sourceValues(c: TypeScriptContext) {
         }
         return yes && no ? [...yes, ...no] : undefined;
       }
-      if (ts.isPropertyAccessExpression(node))
-        return resolve(node.expression, [node.name.text, ...path], visited);
+      if (ts.isPropertyAccessExpression(node)) {
+        const values = resolve(node.expression, [node.name.text, ...path], visited);
+        const target = !path.length && c.target(node);
+        return values ?? (target ? [{ node, target }] : undefined);
+      }
       if (ts.isElementAccessExpression(node)) {
         const key = node.argumentExpression && c.value(node.argumentExpression);
         return key === undefined ? undefined : resolve(node.expression, [key, ...path], visited);
@@ -537,6 +543,12 @@ export function sourceValues(c: TypeScriptContext) {
       }
       if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
         const target = c.target(node.expression);
+        if (
+          target &&
+          (ts.isPropertyAccessExpression(node.expression) ||
+            ts.isElementAccessExpression(node.expression))
+        )
+          indirect.push(node);
         if (!target) {
           indirect.push(node);
           return;
@@ -549,6 +561,13 @@ export function sourceValues(c: TypeScriptContext) {
   return {
     resolve,
     connect,
+    /**
+     * Runtime contracts must account for source invocations of the same callback body.
+     */
+    callSites(node: ts.Node) {
+      const target = c.target(node);
+      return target ? (callers.get(target.id) ?? []) : [];
+    },
     /**
      * Literal module exports and source function values can expose additional captured callers.
      */

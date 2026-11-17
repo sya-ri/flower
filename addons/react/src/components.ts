@@ -44,7 +44,11 @@ export function reactComponents(c: TypeScriptContext, api: (node: ts.Node) => st
    */
   function defaults(node: ts.Node, seen: Set<ts.Node>): GraphNode[] | undefined {
     const values = c.values(node, ["default"]);
-    const resolved = values?.map((value) => targets(value.node, new Set(seen)));
+    const resolved = values?.map((value) =>
+      value.target?.kind === "function" && value.target.properties?.sourceRole !== "reference"
+        ? [value.target]
+        : targets(value.node, new Set(seen)),
+    );
     return resolved?.length && resolved.every((value) => value?.length)
       ? resolved.flatMap((value) => value!)
       : undefined;

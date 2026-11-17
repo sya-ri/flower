@@ -39,6 +39,11 @@ interface SuppliedInput {
    * Ordered public member names reached from the registered parameter.
    */
   path: string[];
+
+  /**
+   * Root parameter whose body may also be invoked directly by application code.
+   */
+  parameter: ts.ParameterDeclaration;
 }
 
 /**
@@ -68,7 +73,7 @@ export function callbackInputs(c: TypeScriptContext) {
     const declaration = c.binding(node);
     if (declaration && ts.isParameter(declaration)) {
       const contract = inputs.get(declaration);
-      if (contract) return { contract, path };
+      if (contract) return { contract, path, parameter: declaration };
     }
     if (
       declaration &&
@@ -85,6 +90,25 @@ export function callbackInputs(c: TypeScriptContext) {
      * Only captured callback bodies can receive a documented runtime parameter contract.
      */
     register(node: ts.Node, index: number, contract: CallbackInputContract) {
+      const seen = new Set<ts.Node>();
+      while (ts.isIdentifier(node)) {
+        if (seen.has(node)) return;
+        seen.add(node);
+        const declaration = c.binding(node);
+        if (declaration && ts.isFunctionDeclaration(declaration)) {
+          node = declaration;
+          break;
+        }
+        if (
+          declaration &&
+          ts.isVariableDeclaration(declaration) &&
+          ts.isVariableDeclarationList(declaration.parent) &&
+          declaration.parent.flags & ts.NodeFlags.Const &&
+          declaration.initializer
+        )
+          node = declaration.initializer;
+        else return;
+      }
       if (
         !(
           ts.isFunctionDeclaration(node) ||
@@ -106,6 +130,15 @@ export function callbackInputs(c: TypeScriptContext) {
       if (c.target(node.expression)) return false;
       const input = supplied(node.expression);
       if (!input || !input.contract.members.includes(input.path.join("."))) return false;
+      if (c.callSites(input.parameter.parent).length) {
+        c.fragment.unresolved.push({
+          from: c.owner(node).id,
+          ...c.location(node),
+          expression: node.expression.getText(),
+          reason: "mixed-runtime-callback-input",
+        });
+        return false;
+      }
       const candidates = [
         c.declaration(node.expression),
         c.type(node.expression)?.getCallSignatures()[0]?.declaration,

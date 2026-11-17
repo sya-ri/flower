@@ -79,3 +79,35 @@ test("Milkdown contracts distinguish previous schemas and position callbacks fro
   assert.equal(snapshot.unresolved.filter((item) => item.expression === "getPos").length, 1);
   assert.ok(snapshot.unresolved.some((item) => item.expression === "node.render"));
 });
+
+test("named runtime callbacks retain uncertainty when application callers supply their own context", async (t) => {
+  const provider = await sourceWorkspace({
+    "index.d.ts": `declare module 'better-auth/api'{export interface Context{redirect(value:string):unknown}export function createAuthMiddleware(callback:(context:Context)=>unknown):unknown}`,
+  });
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "application",
+      dependencies: { "better-auth": "1.0.0" },
+    }),
+    "main.ts": `import{createAuthMiddleware}from'better-auth/api';import type{Context}from'better-auth/api';function handler(ctx:Context){ctx.redirect('/login')}function runtimeOnly(ctx:Context){ctx.redirect('/runtime')}function applicationRedirect(){}export function register(){createAuthMiddleware(handler);createAuthMiddleware(runtimeOnly)}export function application(){handler({redirect:applicationRedirect})}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [betterAuthRules],
+        undefined,
+        [],
+        [{ name: "better-auth", root: provider, files: ["index.d.ts"] }],
+      ),
+    ],
+  });
+  assert.ok(snapshot.unresolved.some((item) => item.reason === "mixed-runtime-callback-input"));
+  const runtime = snapshot.nodes.find((node) => node.label === "runtimeOnly")!;
+  assert.ok(!snapshot.unresolved.some((item) => item.from === runtime.id));
+  const application = snapshot.nodes.find((node) => node.label === "application")!;
+  assert.ok(snapshot.edges.some((edge) => edge.from === application.id));
+});

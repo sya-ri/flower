@@ -108,6 +108,11 @@ export interface TypeScriptContext {
   values(node: ts.Node, path?: readonly string[]): SourceValue[] | undefined;
 
   /**
+   * Captured application invocations distinguish exclusively runtime-provided callback inputs.
+   */
+  callSites(node: ts.Node): readonly (ts.CallExpression | ts.NewExpression)[];
+
+  /**
    * Resolve selected runtime or class-owned methods on a captured value's member path.
    */
   memberTarget(
@@ -1348,6 +1353,12 @@ export function createTypeScriptAdapter(
         values(node, path) {
           return flows.resolve(node, path);
         },
+        /**
+         * Source caller discovery is finalized before framework call extraction begins.
+         */
+        callSites(node) {
+          return flows.callSites(node);
+        },
         target,
         owner,
         value,
@@ -1464,7 +1475,20 @@ export function createTypeScriptAdapter(
             if (ts.isCallExpression(node))
               for (const rule of rules) if (rule.call?.(node)) handled = true;
             const called = target(node.expression);
-            if (called) addEdge(owner(node), called, node, "call", "resolved", "typescript-symbol");
+            const memberFlow =
+              called &&
+              ts.isCallExpression(node) &&
+              (ts.isPropertyAccessExpression(node.expression) ||
+                ts.isElementAccessExpression(node.expression)) &&
+              new Set(
+                (context.values(node.expression) ?? [])
+                  .map((value) => (value.target ?? target(value.node))?.id)
+                  .filter(Boolean),
+              ).size > 1 &&
+              flows.connect(node);
+            if (memberFlow) handled = true;
+            else if (called)
+              addEdge(owner(node), called, node, "call", "resolved", "typescript-symbol");
             for (const argument of handled ? [] : (node.arguments ?? [])) {
               const callback = target(argument);
               if (callback)

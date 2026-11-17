@@ -108,6 +108,21 @@ test("guarded nullable factory members retain source inputs without accepting an
   assert.equal(snapshot.unresolved.filter((item) => item.expression === "input.save").length, 2);
 });
 
+test("factory member alternatives retain all captured implementations and callback callers", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `function save(){}function one(){return{invoke(callback){callback()}}}function two(){return{invoke(callback){callback()}}}export function run(flag){const service=flag?one():two();service.invoke(save)}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  assert.equal(snapshot.unresolved.length, 0);
+  const run = snapshot.nodes.find((node) => node.label === "run")!;
+  const path = trace(snapshot, run.id, "down");
+  assert.equal(
+    snapshot.nodes.filter((node) => node.label === "invoke" && path.nodes.has(node.id)).length,
+    2,
+  );
+});
+
 test("source factories and shorthand members retain captured callable bodies", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `function save(){}function factory(){return{save}}const actions:{save:()=>void}=factory();export function run(){actions.save()}function opaque(operation){operation()}export function unknown(options){opaque(options.save)}export function mutable(){let callback=save;callback()}`,
