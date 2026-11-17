@@ -200,6 +200,18 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
+  addons/better-auth:
+    dependencies:
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
   addons/cloudflare:
     dependencies:
       '@cloudflare/workers-types':
@@ -294,6 +306,18 @@ importers:
         version: link:../..
 
   addons/jsx:
+    dependencies:
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  addons/milkdown:
     dependencies:
       '@flower-code-analysis/typescript':
         specifier: workspace:*

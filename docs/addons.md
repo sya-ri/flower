@@ -83,6 +83,8 @@ Select dependency declarations explicitly with `flower-npm-types --package hono 
 
 ## Boundary extraction
 
+The optional Better Auth add-on recognizes documented `createAuthMiddleware` context operations. The Milkdown add-on recognizes previous-schema and node-view position callbacks. These rules require both a verified registration API and selected SDK declarations; SDK-shaped application props and arbitrary configured render functions remain unresolved. See the [Better Auth hook contract](https://better-auth.com/docs/concepts/hooks) and [Milkdown utility contracts](https://milkdown.dev/docs/api/utils).
+
 React follows callback props and nested action objects across captured JSX usages, immutable aliases, prop defaults, ordered spreads, `memo` / `forwardRef` wrappers, and captured literal `lazy` imports, including named mappings and rejection fallbacks. Unknown overrides and reassigned aliases remain unresolved. Bindings are attached to their supplying caller, so shared components do not connect unrelated screens to each other's APIs. Hook-returned setters and dispatch functions keep explicit React boundaries and known reducer references; custom hooks can retain captured `useCallback` return bodies.
 
 Omitted optional props use `valueAbsent` reference nodes. Optional or guarded calls do not invent callback execution; an unguarded required callback still remains unresolved. Captured `useImperativeHandle` factories connect ref methods to source bodies, including callback refs, constant `current` aliases, and source assignments. Unsupported handle producers or overrides preserve their gaps. DOM iterators augment only compiler scopes that already select DOM declarations.

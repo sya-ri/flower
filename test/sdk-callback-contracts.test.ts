@@ -1,0 +1,81 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
+import { analyze } from "../src/index.ts";
+import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
+import { betterAuthRules } from "../addons/better-auth/src/index.ts";
+import { milkdownRules } from "../addons/milkdown/src/index.ts";
+import { sourceWorkspace } from "./helpers.ts";
+
+test("Better Auth callback contracts preserve runtime operations and reject SDK-typed application callbacks", async (t) => {
+  const provider = await sourceWorkspace({
+    "index.d.ts": `declare module 'better-auth/api'{export interface Context{redirect(value:string):unknown;onSave:()=>void;context:{logger:{warn(value:string):void};internalAdapter:{createAccount():unknown}}}export function createAuthMiddleware(callback:(context:Context)=>unknown):unknown}`,
+  });
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "application",
+      dependencies: { "better-auth": "1.0.0" },
+    }),
+    "main.ts": `import{createAuthMiddleware}from'better-auth/api';import type{Context}from'better-auth/api';createAuthMiddleware(ctx=>{const redirect=ctx.redirect;redirect('/login');ctx.context.logger.warn('failed');ctx.context.internalAdapter.createAccount();ctx.onSave()});export function application(ctx:Context){ctx.redirect('/app')}export function shadow(createAuthMiddleware){createAuthMiddleware(ctx=>ctx.redirect('/shadow'))}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [betterAuthRules],
+        undefined,
+        [],
+        [{ name: "better-auth", root: provider, files: ["index.d.ts"] }],
+      ),
+    ],
+  });
+  assert.ok(
+    !snapshot.unresolved.some((item) =>
+      ["redirect", "ctx.context.logger.warn", "ctx.context.internalAdapter.createAccount"].includes(
+        item.expression,
+      ),
+    ),
+  );
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "ctx.onSave"));
+  assert.equal(snapshot.unresolved.filter((item) => item.expression === "ctx.redirect").length, 2);
+  assert.ok(
+    snapshot.nodes.some(
+      (node) =>
+        node.properties?.runtimeProvidedInput === true &&
+        node.properties.implementationCaptured === false,
+    ),
+  );
+});
+
+test("Milkdown contracts distinguish previous schemas and position callbacks from configured render functions", async (t) => {
+  const provider = await sourceWorkspace({
+    "index.d.ts": `declare module '@milkdown/kit/utils'{export function $view(type:unknown,view:(ctx:unknown)=>(node:{render:()=>unknown},view:unknown,getPos:()=>number)=>unknown):unknown}declare module '@milkdown/kit/preset/commonmark'{export const schema:{extendSchema(callback:(previous:(ctx:unknown)=>unknown)=>unknown):unknown}}`,
+  });
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "application",
+      dependencies: { "@milkdown/kit": "1.0.0" },
+    }),
+    "main.ts": `import{$view}from'@milkdown/kit/utils';import{schema}from'@milkdown/kit/preset/commonmark';schema.extendSchema(previous=>ctx=>previous(ctx));$view(schema,()=> (node,view,getPos)=>{getPos();node.render()});export function unknown(getPos){getPos()}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [milkdownRules],
+        undefined,
+        [],
+        [{ name: "@milkdown/contracts", root: provider, files: ["index.d.ts"] }],
+      ),
+    ],
+  });
+  assert.ok(!snapshot.unresolved.some((item) => item.expression === "previous"));
+  assert.equal(snapshot.unresolved.filter((item) => item.expression === "getPos").length, 1);
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "node.render"));
+});

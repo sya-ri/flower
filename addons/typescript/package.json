@@ -19,6 +19,10 @@
     "./rules": {
       "types": "./dist/types/rules.d.ts",
       "import": "./dist/rules.js"
+    },
+    "./callbacks": {
+      "types": "./dist/types/callbacks.d.ts",
+      "import": "./dist/callbacks.js"
     }
   },
   "dependencies": {
