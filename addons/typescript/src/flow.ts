@@ -1,6 +1,5 @@
 import ts from "typescript";
 import type { GraphNode } from "flower-code-analysis";
-import { completeFactoryReturns } from "./rules.ts";
 import { walk, expressionLabel, type TypeScriptContext } from "./index.ts";
 
 /**
@@ -26,6 +25,11 @@ export interface SourceValue {
    * Captured omission or explicit nullish value, without an invented callable implementation.
    */
   absent?: boolean;
+
+  /**
+   * Remaining receiver depth at a nullish container; a leaf guard cannot protect its parent.
+   */
+  absentPath?: number;
 
   /**
    * A branch lacking an object property permits an earlier spread assignment to supply it.
@@ -57,6 +61,54 @@ export function sourceValues(c: TypeScriptContext) {
       : ts.isComputedPropertyName(node) && ts.isStringLiteralLike(node.expression)
         ? node.expression.text
         : undefined;
+
+  /**
+   * Source factories retain nullish and implicit returns as values instead of losing guarded paths.
+   */
+  function outcomes(
+    declaration: ts.FunctionLikeDeclaration | undefined,
+    awaited: boolean,
+  ): SourceValue[] | undefined {
+    if (
+      !declaration ||
+      !(
+        ts.isFunctionDeclaration(declaration) ||
+        ts.isFunctionExpression(declaration) ||
+        ts.isArrowFunction(declaration) ||
+        ts.isMethodDeclaration(declaration)
+      ) ||
+      !declaration.body ||
+      declaration.asteriskToken ||
+      (!awaited && declaration.modifiers?.some((item) => item.kind === ts.SyntaxKind.AsyncKeyword))
+    )
+      return;
+    const body = declaration.body;
+    if (!ts.isBlock(body)) return [{ node: body }];
+    const values: SourceValue[] = [];
+    /**
+     * Only supported terminating statements exclude a possible fallthrough return.
+     */
+    const terminates = (node: ts.Node | undefined): boolean =>
+      !!node &&
+      (ts.isReturnStatement(node) ||
+        ts.isThrowStatement(node) ||
+        (ts.isBlock(node) && terminates(node.statements.at(-1))) ||
+        (ts.isIfStatement(node) &&
+          terminates(node.thenStatement) &&
+          terminates(node.elseStatement)));
+    /**
+     * Nested callback returns belong to their own captured implementation.
+     */
+    const visit = (node: ts.Node) => {
+      if (node !== body && (ts.isFunctionLike(node) || ts.isClassLike(node))) return;
+      if (ts.isReturnStatement(node))
+        values.push(node.expression ? { node: node.expression } : { node, absent: true });
+      ts.forEachChild(node, visit);
+    };
+    visit(body);
+    if (!terminates(body)) values.push({ node: body, absent: true });
+    return values.length ? values : undefined;
+  }
 
   /**
    * Every captured caller must supply a known value before a formal input can be resolved.
@@ -112,7 +164,8 @@ export function sourceValues(c: TypeScriptContext) {
       const type = supplied && c.type(supplied);
       const value =
         supplied && !(type && type.flags & ts.TypeFlags.Undefined) ? supplied : node.initializer;
-      if (!value && !path.length) return [{ node: supplied ?? node, absent: true, origin: call }];
+      if (!value)
+        return [{ node: supplied ?? node, absent: true, absentPath: path.length, origin: call }];
       return (
         value &&
         resolve(value, path, seen)?.map((item) => ({ ...item, origin: item.origin ?? call }))
@@ -163,7 +216,7 @@ export function sourceValues(c: TypeScriptContext) {
         );
       }
     }
-    return pending.length ? [...pending, { node, absent: true, missing: true }] : [];
+    return [...pending, { node, absent: true, missing: true, absentPath: path.length - 1 }];
   }
 
   /**
@@ -184,9 +237,9 @@ export function sourceValues(c: TypeScriptContext) {
       const visited = new Set([...seen, identity]);
       const resolvedMember = path.length ? c.memberTarget(node, path) : undefined;
       if (resolvedMember) return [{ node, target: resolvedMember }];
-      const type = !path.length && c.type(node);
+      const type = c.type(node);
       if (type && type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))
-        return [{ node, absent: true }];
+        return [{ node, absent: true, absentPath: path.length }];
       if (!path.length && (c.target(node) || c.libraryTarget(node))) return [{ node }];
       if (
         ts.isParenthesizedExpression(node) ||
@@ -237,17 +290,28 @@ export function sourceValues(c: TypeScriptContext) {
         const callees = direct
           ? [{ node: node.expression, target: direct }]
           : resolve(node.expression, [], visited);
+        const possible = callees?.some((value) => value.absent)
+          ? callees
+              .filter((value) => value.absent)
+              .every((value) => guarded(node, value.absentPath))
+            ? callees.filter((value) => !value.absent)
+            : undefined
+          : callees;
         if (
-          callees?.length &&
-          callees.every(
+          possible?.length &&
+          possible.every(
             (value) =>
               !value.absent && functions.has((value.target ?? c.target(value.node))?.id ?? ""),
           )
         ) {
-          const values = callees.map((value) => {
+          const values = possible.map((value) => {
             const implementation = functions.get((value.target ?? c.target(value.node))!.id);
-            const returned = completeFactoryReturns(implementation, awaited);
-            const results = returned?.map((value) => resolve(value, path, visited, awaited));
+            const returned = outcomes(implementation, awaited);
+            const results = returned?.map((value) =>
+              value.absent
+                ? [{ ...value, absentPath: path.length }]
+                : resolve(value.node, path, visited, awaited),
+            );
             return results?.length && results.every((value) => value !== undefined)
               ? results.flatMap((value) => value!)
               : undefined;
@@ -266,8 +330,8 @@ export function sourceValues(c: TypeScriptContext) {
   /**
    * Direct truthiness checks prevent a known omitted callback from being invoked.
    */
-  function guarded(call: ts.CallExpression): boolean {
-    if (call.questionDotToken) return true;
+  function guarded(call: ts.CallExpression, depth = 0): boolean {
+    if (call.questionDotToken && depth === 0) return true;
     /**
      * Compare receiver bindings rather than the spelling of interface member names.
      */
@@ -282,6 +346,34 @@ export function sourceValues(c: TypeScriptContext) {
         same(left.expression, right.expression)
       );
     };
+    /**
+     * A method receiver must exist before its callable member can be reached.
+     */
+    const receivers: ts.Node[] = [call.expression];
+    let receiver: ts.Node = call.expression;
+    while (ts.isPropertyAccessExpression(receiver) || ts.isElementAccessExpression(receiver)) {
+      if (receiver.questionDotToken && receivers.length === depth) return true;
+      receiver = receiver.expression;
+      receivers.push(receiver);
+    }
+    /**
+     * False OR conditions and true AND conditions preserve each established truthiness check.
+     */
+    const present = (condition: ts.Node, truthy: boolean): boolean => {
+      if (ts.isParenthesizedExpression(condition)) return present(condition.expression, truthy);
+      if (
+        ts.isPrefixUnaryExpression(condition) &&
+        condition.operator === ts.SyntaxKind.ExclamationToken
+      )
+        return present(condition.operand, !truthy);
+      if (truthy && receivers[depth] && same(condition, receivers[depth])) return true;
+      return (
+        ts.isBinaryExpression(condition) &&
+        ((truthy && condition.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) ||
+          (!truthy && condition.operatorToken.kind === ts.SyntaxKind.BarBarToken)) &&
+        (present(condition.left, truthy) || present(condition.right, truthy))
+      );
+    };
     let child: ts.Node = call;
     for (
       let parent = child.parent;
@@ -291,14 +383,21 @@ export function sourceValues(c: TypeScriptContext) {
       if (
         ts.isIfStatement(parent) &&
         parent.thenStatement === child &&
-        same(parent.expression, call.expression)
+        present(parent.expression, true)
       )
         return true;
       if (
         ts.isBinaryExpression(parent) &&
-        parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
         parent.right === child &&
-        same(parent.left, call.expression)
+        ((parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+          present(parent.left, true)) ||
+          (parent.operatorToken.kind === ts.SyntaxKind.BarBarToken && present(parent.left, false)))
+      )
+        return true;
+      if (
+        ts.isConditionalExpression(parent) &&
+        ((parent.whenTrue === child && present(parent.condition, true)) ||
+          (parent.whenFalse === child && present(parent.condition, false)))
       )
         return true;
     }
@@ -310,7 +409,7 @@ export function sourceValues(c: TypeScriptContext) {
    */
   function connect(call: ts.CallExpression): boolean {
     const values = resolve(call.expression);
-    if (values?.some((value) => value.absent) && !guarded(call)) return false;
+    if (values?.some((value) => value.absent && !guarded(call, value.absentPath))) return false;
     const targets = values?.map((value) => ({
       ...value,
       target: value.absent
@@ -425,9 +524,16 @@ export function sourceValues(c: TypeScriptContext) {
         for (const call of indirect) {
           if (c.dependency(call.expression)) continue;
           const values = resolve(call.expression);
-          const targets = values?.map(
-            (value) => !value.absent && (value.target ?? c.target(value.node)),
-          );
+          if (
+            values?.some(
+              (value) =>
+                value.absent && (!ts.isCallExpression(call) || !guarded(call, value.absentPath)),
+            )
+          )
+            continue;
+          const targets = values
+            ?.filter((value) => !value.absent)
+            .map((value) => !value.absent && (value.target ?? c.target(value.node)));
           if (!targets?.length || targets.some((target) => !target || !functions.has(target.id)))
             continue;
           for (const target of targets) {

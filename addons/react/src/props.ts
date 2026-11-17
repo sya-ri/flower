@@ -364,9 +364,15 @@ export function reactProps(
     }
     const values = c.values(node, path);
     if (values?.length === 0) return null;
+    if (values?.length && values.every((value) => value.missing)) return null;
     if (values?.length) {
       const results = values.map((value) =>
-        targets(value.node, visited)?.map((target) => ({
+        (value.absent
+          ? [{ ...absent(value.node, path), missing: value.missing }]
+          : value.target
+            ? [{ target: value.target }]
+            : targets(value.node, visited)
+        )?.map((target) => ({
           ...target,
           origin: target.origin ?? value.origin,
         })),

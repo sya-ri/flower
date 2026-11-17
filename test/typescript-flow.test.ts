@@ -96,6 +96,18 @@ test("recursive member paths terminate while finite self references can consume 
   );
 });
 
+test("guarded nullable factory members retain source inputs without accepting an unrelated receiver guard", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `function save(){}function factory(flag){if(!flag)return;return{invoke(callback){callback()}}}export function run(flag){const actions=factory(flag);return actions?actions.invoke(save):undefined}function bad(input){if(input)input.save();input.save?.()}export function invalid(){bad({});bad(undefined)}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  assert.ok(
+    !snapshot.unresolved.some((item) => ["actions.invoke", "callback"].includes(item.expression)),
+  );
+  assert.equal(snapshot.unresolved.filter((item) => item.expression === "input.save").length, 2);
+});
+
 test("source factories and shorthand members retain captured callable bodies", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `function save(){}function factory(){return{save}}const actions:{save:()=>void}=factory();export function run(){actions.save()}function opaque(operation){operation()}export function unknown(options){opaque(options.save)}export function mutable(){let callback=save;callback()}`,
