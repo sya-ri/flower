@@ -773,7 +773,9 @@ export function createTypeScriptAdapter(
           const name =
             "name" in node && node.name
               ? node.name.getText(file).slice(0, 140)
-              : ts.isVariableDeclaration(parent) || ts.isPropertyAssignment(parent)
+              : ts.isVariableDeclaration(parent) ||
+                  ts.isPropertyAssignment(parent) ||
+                  ts.isPropertyDeclaration(parent)
                 ? parent.name.getText(file).slice(0, 140)
                 : ts.isCallExpression(parent)
                   ? `${expressionLabel(parent.expression)} callback`.slice(0, 140)
@@ -781,7 +783,11 @@ export function createTypeScriptAdapter(
           const symbol = addNode("function", name, node, { metrics: metrics(node, file) });
           implementations.set(symbol.id, node);
           functions.set(key(node), symbol);
-          if (ts.isVariableDeclaration(parent) || ts.isPropertyAssignment(parent))
+          if (
+            ts.isVariableDeclaration(parent) ||
+            ts.isPropertyAssignment(parent) ||
+            ts.isPropertyDeclaration(parent)
+          )
             functions.set(key(parent), symbol);
         });
 
@@ -802,6 +808,13 @@ export function createTypeScriptAdapter(
         const decl = declaration(node);
         const declared = decl ? functions.get(key(decl)) : undefined;
         if (declared) return declared;
+        if (
+          decl &&
+          ts.isPropertyDeclaration(decl) &&
+          decl.initializer &&
+          decl.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ReadonlyKeyword)
+        )
+          return target(decl.initializer, visited);
         if (
           decl &&
           ts.isVariableDeclaration(decl) &&
