@@ -187,7 +187,7 @@ test("an overlay replaces only the generic unresolved call at its exact source o
   t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(
     join(root, "main.ts"),
-    "export function load(){fetch('/items');unknownOperation()}",
+    "export function load(){fetch('/items');fetch('/items').unknownMethod();unknownOperation()}",
   );
   const snapshot = await analyze(root, {
     adapters: [createTypeScriptAdapter()],
@@ -208,4 +208,5 @@ test("an overlay replaces only the generic unresolved call at its exact source o
     snapshot.unresolved.some((item) => item.expression === "unknownOperation" && item.column),
   );
   assert.ok(snapshot.unresolved.some((item) => item.reason === "endpoint-not-found"));
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "fetch().unknownMethod"));
 });

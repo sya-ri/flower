@@ -158,7 +158,14 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
   }
   const occurrences = new Set(
     [...snapshot.edges, ...requests].map((item) =>
-      [item.from, item.file, item.line, item.column ?? 0].join(":"),
+      [
+        item.from,
+        item.file,
+        item.line,
+        item.column ?? 0,
+        item.endLine ?? item.line,
+        item.endColumn ?? 0,
+      ].join(":"),
     ),
   );
   const unresolved = new Map(
@@ -166,7 +173,16 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
       .filter(
         (item) =>
           !item.fallback ||
-          !occurrences.has([item.from, item.file, item.line, item.column ?? 0].join(":")),
+          !occurrences.has(
+            [
+              item.from,
+              item.file,
+              item.line,
+              item.column ?? 0,
+              item.endLine ?? item.line,
+              item.endColumn ?? 0,
+            ].join(":"),
+          ),
       )
       .map((item) => [
         [item.from, item.file, item.line, item.column ?? 0, item.expression, item.reason].join(":"),
