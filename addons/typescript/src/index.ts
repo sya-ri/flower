@@ -450,7 +450,10 @@ export function createTypeScriptAdapter(
         let symbol = checker.getSymbolAtLocation(node);
         if (symbol && symbol.flags & ts.SymbolFlags.Alias)
           symbol = checker.getAliasedSymbol(symbol);
-        let result = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+        let result =
+          symbol?.declarations?.find(implemented) ??
+          symbol?.valueDeclaration ??
+          symbol?.declarations?.[0];
         if (
           result &&
           ts.isBindingElement(result) &&
@@ -466,7 +469,11 @@ export function createTypeScriptAdapter(
               .getProperty(name.text);
             if (member && member.flags & ts.SymbolFlags.Alias)
               member = checker.getAliasedSymbol(member);
-            result = member?.valueDeclaration ?? member?.declarations?.[0] ?? result;
+            result =
+              member?.declarations?.find(implemented) ??
+              member?.valueDeclaration ??
+              member?.declarations?.[0] ??
+              result;
           }
         }
         return result && ts.isExportAssignment(result)
