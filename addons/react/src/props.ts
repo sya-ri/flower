@@ -7,7 +7,7 @@ import { walk, expressionLabel, type TypeScriptContext } from "@flower-code-anal
  */
 export interface ReactTarget {
   /**
-   * Source implementation or an explicitly modeled React runtime callable.
+   * Source implementation, runtime callable, or explicit absent-value reference.
    */
   target: GraphNode;
 
@@ -48,6 +48,24 @@ export function reactProps(
       : ts.isComputedPropertyName(node) && ts.isStringLiteralLike(node.expression)
         ? node.expression.text
         : undefined;
+
+  /**
+   * Omitted values are references, not invented callback implementations or executed operations.
+   */
+  function absent(node: ts.Node, path: readonly string[] = []): ReactTarget {
+    const location = c.location(node);
+    return {
+      target: c.addNode("function", `${path.join(".") || "optional value"} omitted`, node, {
+        id: `react-absent:${location.file}:${location.line}:${location.column}:${JSON.stringify(path)}`,
+        properties: {
+          display: "detail",
+          sourceRole: "reference",
+          valueAbsent: true,
+          implementationCaptured: false,
+        },
+      }),
+    };
+  }
 
   /**
    * Ordinary SDK method calls belong to the language analyzer, not prop invocation modeling.
@@ -136,7 +154,7 @@ export function reactProps(
               ? (object(fallback, tail, visited) ?? undefined)
               : targets(fallback, visited),
           )
-        : undefined;
+        : bind([absent(caller, path)]);
     });
     if (results.some((result) => result === undefined)) return;
     const resolved = [
@@ -177,6 +195,8 @@ export function reactProps(
       const yes = object(node.whenTrue, path, visited),
         no = object(node.whenFalse, path, visited);
       if (yes === null && no === null) return null;
+      if (yes === null && no) return [...no, absent(node.whenTrue, path)];
+      if (no === null && yes) return [...yes, absent(node.whenFalse, path)];
       return yes && no ? [...yes, ...no] : undefined;
     }
     if (ts.isPropertyAccessExpression(node))
@@ -285,6 +305,13 @@ export function reactProps(
     const identity = `value:${c.location(node).file}:${node.getStart()}`;
     if (seen.has(identity)) return;
     const visited = new Set([...seen, identity]);
+    const type = c.type(node);
+    if (type && type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) return [absent(node)];
+    if (ts.isConditionalExpression(node)) {
+      const yes = targets(node.whenTrue, visited),
+        no = targets(node.whenFalse, visited);
+      return yes && no ? [...yes, ...no] : undefined;
+    }
     const target = c.target(node);
     if (target) return [{ target }];
     if (
@@ -327,20 +354,105 @@ export function reactProps(
     }
   }
 
+  /**
+   * Direct truthiness guards remain valid even when strict null checking is disabled.
+   */
+  function guarded(call: ts.CallExpression, value: ts.Node): boolean {
+    /**
+     * Receiver identity prevents two objects sharing an interface from sharing a guard.
+     */
+    const same = (left: ts.Node, right: ts.Node): boolean => {
+      if (ts.isParenthesizedExpression(left)) return same(left.expression, right);
+      if (ts.isIdentifier(left) && ts.isIdentifier(right))
+        return c.binding(left) === c.binding(right) && !!c.binding(left);
+      return (
+        ts.isPropertyAccessExpression(left) &&
+        ts.isPropertyAccessExpression(right) &&
+        left.name.text === right.name.text &&
+        same(left.expression, right.expression)
+      );
+    };
+    let child: ts.Node = call;
+    for (
+      let parent = child.parent;
+      parent && !ts.isFunctionLike(parent);
+      child = parent, parent = parent.parent
+    ) {
+      if (
+        ts.isIfStatement(parent) &&
+        parent.thenStatement === child &&
+        same(parent.expression, value)
+      )
+        return true;
+      if (
+        ts.isBinaryExpression(parent) &&
+        parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+        parent.right === child &&
+        same(parent.left, value)
+      )
+        return true;
+    }
+    return false;
+  }
+
   return {
+    /**
+     * Runtime-specific rules can inspect supplied ref objects without claiming they are callables.
+     */
+    resolve(node: ts.Node) {
+      return targets(node, new Set());
+    },
+    /**
+     * Recover source members from a known object, including imperative handle factories.
+     */
+    members(node: ts.Node, path: readonly string[]) {
+      return object(node, path, new Set());
+    },
     /**
      * Contextual bindings keep shared component callbacks from joining unrelated screen callers.
      */
     connect(call: ts.CallExpression, value: ts.Node, evidence: string): boolean {
       const resolved = targets(value, new Set());
       if (!resolved?.length) return false;
+      if (resolved.some((flow) => flow.target.properties?.reactRef === true)) return false;
+      if (
+        resolved.some((flow) => flow.target.properties?.valueAbsent === true) &&
+        !call.questionDotToken &&
+        !guarded(call, value)
+      ) {
+        const binding = c.binding(value);
+        const declared =
+          binding && "name" in binding && binding.name
+            ? c.type(binding.name as ts.Node)
+            : undefined;
+        const current = c.type(value);
+        /**
+         * Compiler narrowing proves a guarded call cannot execute for an omitted value.
+         */
+        const nullable = (type: ts.Type) =>
+          !!(type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null));
+        if (
+          !declared?.isUnion() ||
+          !declared.types.some(nullable) ||
+          !current?.getCallSignatures().length ||
+          (current.isUnion() && current.types.some(nullable))
+        )
+          return false;
+      }
       const owner = c.owner(call);
       const location = c.location(value);
       const occurrence = call.expression === value ? call : value;
       let input: GraphNode | undefined;
       for (const flow of resolved) {
         if (!flow.origin) {
-          c.addEdge(owner, flow.target, occurrence, "callback", "inferred", evidence);
+          c.addEdge(
+            owner,
+            flow.target,
+            occurrence,
+            flow.target.properties?.valueAbsent ? "reference" : "callback",
+            "inferred",
+            evidence,
+          );
           continue;
         }
         input ??= c.addNode("function", `${expressionLabel(value)} callback input`, value, {
@@ -374,7 +486,14 @@ export function reactProps(
           "inferred",
           "react-prop-binding",
         );
-        c.addEdge(binding, flow.target, occurrence, "callback", "inferred", evidence);
+        c.addEdge(
+          binding,
+          flow.target,
+          occurrence,
+          flow.target.properties?.valueAbsent ? "reference" : "callback",
+          "inferred",
+          evidence,
+        );
       }
       return true;
     },

@@ -195,3 +195,32 @@ test("source hooks and memoized action objects survive unrelated conditional pro
     ),
   );
 });
+
+test("omitted optional props are references while unconditional missing callbacks remain unresolved", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": `function save(){}function Optional({onSave}:{onSave?:()=>void}){onSave?.();if(onSave)onSave();return null}function Required({onSave}){onSave();return null}export function ScreenA(flag){return <><Optional {...(flag?{onSave:save}:{})}/><Optional onSave={save}/></>}export function ScreenB(){return <><Optional/><Required/></>}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  const optional = snapshot.nodes.find((node) => node.label === "Optional")!;
+  const required = snapshot.nodes.find((node) => node.label === "Required")!;
+  assert.ok(!snapshot.unresolved.some((item) => item.from === optional.id));
+  assert.ok(
+    snapshot.unresolved.some((item) => item.from === required.id && item.expression === "onSave"),
+  );
+  assert.ok(
+    snapshot.edges.every(
+      (edge) =>
+        !snapshot.nodes.find((node) => node.id === edge.to)?.properties?.valueAbsent ||
+        edge.kind === "reference",
+    ),
+  );
+  const screen = snapshot.nodes.find((node) => node.label === "ScreenB")!;
+  assert.ok(
+    !snapshot.nodes.some(
+      (node) => node.label === "save" && trace(snapshot, screen.id, "down").nodes.has(node.id),
+    ),
+  );
+});
