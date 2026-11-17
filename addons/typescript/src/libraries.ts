@@ -1,6 +1,7 @@
 import ts from "typescript";
 import type { GraphNode } from "flower-code-analysis";
 import type { TypeScriptContext } from "./index.ts";
+import { resolve } from "node:path";
 
 /**
  * Preserve declared import identities without claiming that their implementation bodies were parsed.
@@ -26,7 +27,15 @@ export function libraryBoundary(
     )
       return imported(value.expression, seen);
     const direct = c.imported(value);
-    if (direct) return declared(direct.module, value.getSourceFile().fileName) ? direct : undefined;
+    if (direct)
+      return declared(
+        direct.module,
+        direct.declarationFile
+          ? resolve(c.workspace.root, direct.declarationFile)
+          : value.getSourceFile().fileName,
+      )
+        ? direct
+        : undefined;
     if (ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value)) {
       const member = ts.isPropertyAccessExpression(value)
         ? value.name.text

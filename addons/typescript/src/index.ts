@@ -108,6 +108,11 @@ export interface TypeScriptContext {
          * Original exported name before local aliasing, including default and namespace imports.
          */
         name: string;
+
+        /**
+         * Captured file declaring the supplying import, including workspace re-exports.
+         */
+        declarationFile?: string;
       }
     | undefined;
 
@@ -522,6 +527,7 @@ export function createTypeScriptAdapter(
        */
       const imported = (
         node: ts.Node,
+        seen = new Set<ts.Node>(),
       ):
         | {
             /**
@@ -533,26 +539,96 @@ export function createTypeScriptAdapter(
              * Original exported name before local aliasing, including default and namespace imports.
              */
             name: string;
+
+            /**
+             * Source declaration ownership retained across workspace import boundaries.
+             */
+            declarationFile?: string;
           }
         | undefined => {
+        if (seen.has(node)) return;
+        seen.add(node);
         const checker = checkers.get(node.getSourceFile());
         const symbol = checker?.getSymbolAtLocation(node);
         for (const decl of symbol?.declarations ?? []) {
           let cursor: ts.Node | undefined = decl;
-          while (cursor && !ts.isImportDeclaration(cursor)) cursor = cursor.parent;
+          while (cursor && !ts.isImportDeclaration(cursor) && !ts.isExportDeclaration(cursor))
+            cursor = cursor.parent;
           if (
             cursor &&
-            ts.isImportDeclaration(cursor) &&
+            (ts.isImportDeclaration(cursor) || ts.isExportDeclaration(cursor)) &&
+            cursor.moduleSpecifier &&
             ts.isStringLiteral(cursor.moduleSpecifier)
-          )
-            return {
+          ) {
+            const direct = {
               module: cursor.moduleSpecifier.text,
-              name: ts.isImportSpecifier(decl)
-                ? (decl.propertyName ?? decl.name).text
-                : ts.isImportClause(decl)
-                  ? "default"
-                  : "*",
+              declarationFile: sourceByPath.get(resolve(cursor.getSourceFile().fileName))?.path,
+              name:
+                ts.isImportSpecifier(decl) || ts.isExportSpecifier(decl)
+                  ? (decl.propertyName ?? decl.name).text
+                  : ts.isImportClause(decl)
+                    ? "default"
+                    : "*",
             };
+            const options = optionsByFile.get(resolve(node.getSourceFile().fileName)) ?? defaults;
+            const module = localModule(
+              direct.module,
+              options,
+              ts.resolveModuleName(
+                direct.module,
+                node.getSourceFile().fileName,
+                options,
+                ts.sys,
+                caches.get(options),
+              ).resolvedModule,
+            );
+            const file = module && parsed.get(resolve(module.resolvedFileName));
+            const localChecker = file && checkers.get(file);
+            const moduleSymbol = file && localChecker?.getSymbolAtLocation(file);
+            const exported =
+              moduleSymbol &&
+              localChecker
+                ?.getExportsOfModule(moduleSymbol)
+                .find((item) => item.name === direct.name);
+            for (const exportedDeclaration of exported?.declarations ?? []) {
+              if (ts.isExportSpecifier(exportedDeclaration)) {
+                const parent = exportedDeclaration.parent.parent;
+                if (
+                  ts.isExportDeclaration(parent) &&
+                  parent.moduleSpecifier &&
+                  ts.isStringLiteralLike(parent.moduleSpecifier)
+                ) {
+                  const expression = exportedDeclaration.propertyName ?? exportedDeclaration.name;
+                  const result = imported(expression, new Set(seen));
+                  if (result && result.module !== direct.module) return result;
+                  if (
+                    modules.external(parent.moduleSpecifier.text, parent.getSourceFile().fileName)
+                  )
+                    return {
+                      module: parent.moduleSpecifier.text,
+                      name: expression.text,
+                      declarationFile: source(parent).path,
+                    };
+                } else {
+                  const result = imported(
+                    exportedDeclaration.propertyName ?? exportedDeclaration.name,
+                    new Set(seen),
+                  );
+                  if (result) return result;
+                }
+              } else if (ts.isExportAssignment(exportedDeclaration)) {
+                const result = imported(exportedDeclaration.expression, new Set(seen));
+                if (result) return result;
+              } else if (
+                ts.isImportSpecifier(exportedDeclaration) ||
+                ts.isImportClause(exportedDeclaration)
+              ) {
+                const result = imported(exportedDeclaration.name!, new Set(seen));
+                if (result) return result;
+              }
+            }
+            return direct;
+          }
         }
       };
 

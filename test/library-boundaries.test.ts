@@ -61,3 +61,45 @@ test("library middleware boundaries retain application callbacks as separate inf
   );
   assert.equal(snapshot.unresolved.length, 0);
 });
+
+test("workspace re-exports retain the actual dependency owner and preserve application exports", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "application",
+      dependencies: { "@workspace/ui": "workspace:*", "@workspace/absent": "workspace:*" },
+    }),
+    "ui/package.json": JSON.stringify({
+      name: "@workspace/ui",
+      exports: "./index.ts",
+      dependencies: { "example-sdk": "1.0.0" },
+    }),
+    "ui/index.ts": `export {notify} from './notifications.ts';export {read} from './read.ts'`,
+    "ui/notifications.ts": `export {toast as notify} from 'example-sdk'`,
+    "ui/read.ts": `export function read(){return 1}`,
+    "main.ts": `import{notify,read}from'@workspace/ui';import{absent}from'@workspace/absent';export function run(){notify.error('one');notify();read();absent()}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  for (const name of ["toast", "toast.error"])
+    assert.ok(
+      snapshot.nodes.some(
+        (node) =>
+          node.properties?.libraryModule === "example-sdk" &&
+          node.properties.libraryExport === name,
+      ),
+      name,
+    );
+  assert.ok(
+    snapshot.edges.some(
+      (edge) =>
+        edge.evidence === "typescript-symbol" &&
+        snapshot.nodes.find((node) => node.id === edge.to)?.label === "read",
+    ),
+  );
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "absent"));
+  assert.ok(
+    !snapshot.unresolved.some((item) =>
+      ["notify", "notify.error", "read"].includes(item.expression),
+    ),
+  );
+});
