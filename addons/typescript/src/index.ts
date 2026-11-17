@@ -1,5 +1,6 @@
 import ts from "typescript";
 import { workspaceModules } from "./modules.ts";
+import { libraryBoundary } from "./libraries.ts";
 import { readFile } from "node:fs/promises";
 import { listWorkspacePaths } from "flower-code-analysis";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
@@ -109,6 +110,11 @@ export interface TypeScriptContext {
         name: string;
       }
     | undefined;
+
+  /**
+   * Identify a declared external import while retaining the absence of its implementation bodies.
+   */
+  dependency(node: ts.Node): GraphNode | undefined;
 
   /**
    * Register a source-derived node with optional framework ownership and runtime overrides.
@@ -302,7 +308,8 @@ export function createTypeScriptAdapter(
     async analyze(workspace) {
       const fragment = emptyFragment();
       const sourceByPath = new Map(workspace.files.map((file) => [resolve(file.absolute), file]));
-      const localModule = await workspaceModules(workspace, sourceByPath);
+      const modules = await workspaceModules(workspace, sourceByPath);
+      const localModule = modules.resolve;
       const scopes = new Map<string, SourceFile[]>();
       for (const file of workspace.files) {
         const config = ts.findConfigFile(dirname(file.absolute), ts.sys.fileExists) ?? "";
@@ -746,6 +753,12 @@ export function createTypeScriptAdapter(
         owner,
         value,
         imported,
+        /**
+         * Keep library provenance separate from application implementation resolution.
+         */
+        dependency(node) {
+          return libraryBoundary(context, node, modules.external);
+        },
         addNode,
         addEdge,
       };
@@ -799,6 +812,20 @@ export function createTypeScriptAdapter(
               const callback = target(argument);
               if (callback)
                 addEdge(owner(node), callback, argument, "call", "inferred", "callback-reference");
+            }
+            if (!handled && !called) {
+              const library = context.dependency(node.expression);
+              if (library) {
+                addEdge(
+                  owner(node),
+                  library,
+                  node,
+                  "library",
+                  "resolved",
+                  "typescript-import-boundary",
+                );
+                return;
+              }
             }
             if (!handled && !called && !ts.isNewExpression(node)) {
               const callee = declaration(node.expression);

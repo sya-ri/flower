@@ -1,6 +1,7 @@
 import ts from "typescript";
 import { readFile } from "node:fs/promises";
-import { dirname, extname, relative, resolve } from "node:path";
+import { dirname, extname, isAbsolute, relative, resolve } from "node:path";
+import { isBuiltin } from "node:module";
 import { listWorkspacePaths, type AnalysisContext, type SourceFile } from "flower-code-analysis";
 
 /**
@@ -46,6 +47,7 @@ export async function workspaceModules(
       exports: unknown;
     }
   >();
+  const dependencies = new Map<string, Set<string>>();
   const outputs: {
     /**
      * Compiler-declared directory containing emitted declarations.
@@ -60,6 +62,23 @@ export async function workspaceModules(
   for (const path of paths) {
     if (path === "package.json" || path.endsWith("/package.json")) {
       const manifest = JSON.parse(await readFile(resolve(workspace.root, path), "utf8"));
+      dependencies.set(
+        dirname(resolve(workspace.root, path)),
+        new Set(
+          ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].flatMap(
+            (key) => {
+              const value = manifest[key];
+              return value && typeof value === "object" && !Array.isArray(value)
+                ? Object.keys(value).filter(
+                    (name) =>
+                      typeof value[name] === "string" &&
+                      !/^(?:workspace|file|link):/.test(value[name]),
+                  )
+                : [];
+            },
+          ),
+        ),
+      );
       if (typeof manifest.name === "string")
         packages.set(manifest.name, {
           root: dirname(resolve(workspace.root, path)),
@@ -120,11 +139,11 @@ export async function workspaceModules(
   /**
    * Resolve package subpaths even when an ignored declaration output has not been generated.
    */
-  return (
+  function resolveModule(
     name: string,
     options: ts.CompilerOptions,
     resolved: ts.ResolvedModuleFull | undefined,
-  ): ts.ResolvedModuleFull | undefined => {
+  ): ts.ResolvedModuleFull | undefined {
     let source = resolved ? sourceFor(resolved.resolvedFileName) : undefined;
     if (!source) {
       const packageName = name.startsWith("@")
@@ -187,5 +206,31 @@ export async function workspaceModules(
       extension: extensions[extname(source.path)],
       isExternalLibraryImport: false,
     };
-  };
+  }
+
+  /**
+   * Only declared package dependencies and Node built-ins establish an external import boundary.
+   * Workspace packages and unresolved relative paths retain their application uncertainty.
+   */
+  function external(name: string, containingFile: string): boolean {
+    if (isBuiltin(name)) return true;
+    if (name.startsWith(".") || isAbsolute(name) || name.includes(":")) return false;
+    const packageName = name.startsWith("@")
+      ? name.split("/").slice(0, 2).join("/")
+      : name.split("/")[0];
+    if (packages.has(packageName)) return false;
+    let directory = dirname(resolve(containingFile));
+    const root = resolve(workspace.root);
+    while (
+      directory === root ||
+      (!relative(root, directory).startsWith("..") && !isAbsolute(relative(root, directory)))
+    ) {
+      if (dependencies.get(directory)?.has(packageName)) return true;
+      if (directory === root) break;
+      directory = dirname(directory);
+    }
+    return false;
+  }
+
+  return { resolve: resolveModule, external };
 }

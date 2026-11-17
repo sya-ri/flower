@@ -1,0 +1,63 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
+import { analyze, trace } from "../src/index.ts";
+import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
+import { honoRules } from "../addons/hono/src/index.ts";
+import { sourceWorkspace } from "./helpers.ts";
+
+test("declared imports remain explicit library boundaries while missing application sources stay unresolved", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "application",
+      dependencies: { "example-sdk": "1.0.0", "@workspace/missing": "workspace:*" },
+    }),
+    "packages/missing/package.json": JSON.stringify({
+      name: "@workspace/missing",
+      exports: "./dist/index.js",
+    }),
+    "main.ts": `import sdk,{format}from'example-sdk';import*as net from'node:net';import{missing}from'@workspace/missing';import{local}from'./missing.ts';import{undeclared}from'unknown-sdk';const alias=format;export function run(){format('SOURCE_ONLY_MARKER');alias();sdk.read();net.createConnection()}const client=sdk.create();export function unknown(key){missing();local();undeclared();client.read();sdk[key]()}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  const run = snapshot.nodes.find((node) => node.label === "run")!;
+  assert.ok(!snapshot.unresolved.some((item) => item.from === run.id));
+  const boundary = snapshot.nodes.find(
+    (node) =>
+      node.properties?.libraryModule === "example-sdk" &&
+      node.properties.libraryExport === "format",
+  )!;
+  assert.equal(boundary.kind, "external");
+  assert.equal(boundary.properties?.implementationCaptured, false);
+  assert.equal(
+    snapshot.edges.filter((edge) => edge.from === run.id && edge.to === boundary.id).length,
+    2,
+  );
+  for (const expression of ["missing", "local", "undeclared", "client.read", "sdk[computed]"])
+    assert.ok(
+      snapshot.unresolved.some((item) => item.expression === expression),
+      expression,
+    );
+  assert.ok(snapshot.nodes.some((node) => node.properties?.libraryModule === "node:net"));
+  assert.ok(!JSON.stringify(snapshot).includes("SOURCE_ONLY_MARKER"));
+});
+
+test("library middleware boundaries retain application callbacks as separate inferred paths", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({ name: "application", dependencies: { hono: "4.0.0" } }),
+    "main.ts": `import{Hono}from'hono';import{bodyLimit}from'hono/body-limit';function reject(){return audit()}function audit(){return 1}new Hono().use('*',bodyLimit({maxSize:1024,onError:reject})).get('/records',()=>1)`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([honoRules])] });
+  const api = snapshot.nodes.find((node) => node.kind === "api")!;
+  const path = trace(snapshot, api.id, "down");
+  for (const label of ["reject", "audit", "hono/body-limit::bodyLimit"])
+    assert.ok(
+      snapshot.nodes.some((node) => node.label === label && path.nodes.has(node.id)),
+      label,
+    );
+  assert.ok(
+    snapshot.edges.some((edge) => edge.kind === "callback" && edge.confidence === "inferred"),
+  );
+  assert.equal(snapshot.unresolved.length, 0);
+});

@@ -111,6 +111,31 @@ export function connectHandlers(
         });
       connectHandlers(c, entry, returned, `${evidence}-returned`, visited, unwrap);
     } else {
+      const library = c.dependency(ts.isCallExpression(handler) ? handler.expression : handler);
+      if (library) {
+        c.addEdge(entry, library, handler, "library", "inferred", `${evidence}-library-boundary`);
+        /**
+         * Preserve supplied source callbacks without claiming which branch the library invokes.
+         */
+        const callback = (value: ts.Node) => {
+          const target = c.target(value);
+          if (target) {
+            c.addEdge(entry, target, value, "callback", "inferred", `${evidence}-library-callback`);
+            return;
+          }
+          if (ts.isObjectLiteralExpression(value))
+            for (const property of value.properties) {
+              if (ts.isPropertyAssignment(property)) callback(property.initializer);
+              else if (ts.isShorthandPropertyAssignment(property)) callback(property.name);
+              else if (ts.isMethodDeclaration(property)) callback(property);
+            }
+          else if (ts.isArrayLiteralExpression(value))
+            for (const element of value.elements) callback(element);
+        };
+        if (ts.isCallExpression(handler))
+          for (const argument of handler.arguments) callback(argument);
+        continue;
+      }
       const imported = c.imported(ts.isCallExpression(handler) ? handler.expression : handler);
       c.fragment.unresolved.push({
         from: entry.id,

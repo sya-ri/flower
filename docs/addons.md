@@ -34,6 +34,8 @@ Run language and syntax analyzers before framework overlays. The TypeScript exec
 
 TypeScript uses each source scope's `tsconfig` compiler libraries, including explicit `lib` and `noLib` settings. Calls resolved to these declarations appear as `STANDARD_LIBRARY_CALLS` diagnostics rather than unknown application calls. Library implementations are not captured, and framework rules still extract HTTP or storage evidence before this classification. Dependency implementation files are never loaded through this mechanism.
 
+Declared external imports and Node built-ins appear as library boundary nodes with `implementationCaptured: false`. These edges identify a dependency, not its internal behavior. Workspace packages, missing relative imports, computed members, and opaque factory returns remain unresolved. Middleware registration also retains source callbacks as separate inferred paths. Framework overlays take precedence when they can extract a more specific API or storage relationship.
+
 Commands run without a shell. Because configuration can name executables, execution requires `--allow-addons`. Inspect the configured commands before enabling them. The core never executes analyzed application code or build configuration.
 
 ## Available packages
