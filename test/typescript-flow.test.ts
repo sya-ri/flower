@@ -5,6 +5,23 @@ import { analyze, trace } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
+test("captured runtime method overrides take precedence over standard declaration ownership", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `const values:number[]=[];export function patch(input){values.push=input}export function changed(){values.push(1)}const selected:number[]=[];function append(input){return 1}export function replace(){selected.push=append}export function known(){selected.push(1)}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  const changed = snapshot.nodes.find((node) => node.label === "changed")!;
+  assert.ok(snapshot.unresolved.some((item) => item.from === changed.id));
+  const known = snapshot.nodes.find((node) => node.label === "known")!;
+  assert.ok(!snapshot.unresolved.some((item) => item.from === known.id));
+  assert.ok(
+    snapshot.nodes.some(
+      (node) => node.label === "append" && trace(snapshot, known.id, "down").nodes.has(node.id),
+    ),
+  );
+});
+
 test("captured object assignments retain lifecycle callbacks and opaque overrides", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `function save(){}function replacement(){}const state:{current:{status:'idle'}|{status:'ready',save:()=>void}}={current:{status:'idle'}};export function register(){state.current={status:'ready',save}}export function dispatch(){const current=state.current;if(current.status==='ready')current.save()}const changing={current:{save}};const alias=changing.current;export function change(){alias.save=replacement}export function forwarded(){changing.current.save()}const unsafe={current:{save}};export function overwrite(input){unsafe.current=input}export function unknown(){unsafe.current.save()}const computed={save};export function assign(key,input){computed[key]=input}export function dynamic(){computed.save()}const deleted={save};export function remove(){delete deleted.save}export function absent(){deleted.save()}`,

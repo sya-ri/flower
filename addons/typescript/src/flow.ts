@@ -480,7 +480,8 @@ export function sourceValues(
       const visited = new Set([...seen, identity]);
       const framework = frameworkValues(node, path);
       if (framework !== undefined) return framework;
-      const resolvedMember = path.length ? c.memberTarget(node, path) : undefined;
+      const resolvedMember =
+        path.length && !mutations.at(node, path).length ? c.memberTarget(node, path) : undefined;
       if (resolvedMember) return [{ node, target: resolvedMember, type: c.memberType(node, path) }];
       const type = c.type(node);
       if (type && type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))
@@ -496,7 +497,9 @@ export function sourceValues(
       if (!path.length) {
         const target = !memberAlternatives(node)
           ? (c.target(node) ?? c.libraryTarget(node))
-          : c.libraryTarget(node);
+          : memberWrites(node)
+            ? undefined
+            : c.libraryTarget(node);
         if (target) return [{ node, target, type: c.type(node) }];
       }
       if (
