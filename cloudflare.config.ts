@@ -1,4 +1,4 @@
-// Publish only the generated public OSS example as static assets.
+// Deploy explicitly selected report assets; private reports require Access protection first.
 export default {
   worker: {
     name: "flower",

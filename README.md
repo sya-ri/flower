@@ -31,7 +31,9 @@ Reports omit source bodies by default. `--details` embeds analyzed source in HTM
 
 ## Examples and AI guidance
 
-The [public example](https://flower.mineportal.workers.dev/) analyzes the actual [Full Stack FastAPI Template](https://github.com/fastapi/full-stack-fastapi-template) at a fixed commit. [Example instructions](https://github.com/sya-ri/flower/tree/main/examples) describe reproduction and provenance. The site contains only public upstream material.
+The [public example](https://gh.s7a.dev/flower/) analyzes the actual [Full Stack FastAPI Template](https://github.com/fastapi/full-stack-fastapi-template) at a fixed commit. [Example instructions](https://github.com/sya-ri/flower/tree/main/examples) describe reproduction and provenance. GitHub Pages contains only public upstream material.
+
+Private project reports use a separate, access-controlled deployment. Keep their artifacts outside this repository and enable authentication before uploading them.
 
 The [FLOWer skill](skills/flower/SKILL.md) explains add-on selection, JSON queries, confidence, and using source evidence for refactoring proposals. Copy its directory to the skill location supported by your agent.
 

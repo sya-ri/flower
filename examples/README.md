@@ -1,6 +1,6 @@
 # Public example
 
-[Open the report](https://flower.mineportal.workers.dev/) or the [report with source details](https://flower.mineportal.workers.dev/details.html).
+[Open the report](https://gh.s7a.dev/flower/) or the [report with source details](https://gh.s7a.dev/flower/details.html).
 
 The report analyzes the real [Full Stack FastAPI Template](https://github.com/fastapi/full-stack-fastapi-template) at commit [`aabb90126964a164e02aff39e7c385bb0598236d`](https://github.com/fastapi/full-stack-fastapi-template/tree/aabb90126964a164e02aff39e7c385bb0598236d). Its MIT license is retained in the generated site. The analyzed application and its build scripts do not execute.
 
@@ -21,10 +21,6 @@ The checkout must match the pinned commit. The default report and `snapshot.json
 
 The graph retains source facts and inferred dependencies. For example, the API path prefix uses a Pydantic settings default that can be overridden at runtime. Generated client options and callback registrations also remain inferred. Review diagnostics and unresolved references when interpreting a path.
 
-Deployment uses the project-pinned Cloudflare CLI with prebuilt assets:
+The `Public examples` GitHub Actions workflow builds the pinned example and deploys `.site` to GitHub Pages on main-branch changes or manual dispatch. It uploads only the public generated directory. No Cloudflare credentials or private source checkouts are used by this workflow.
 
-```sh
-mise exec -- cf deploy .site
-```
-
-Use the intended Cloudflare account through its existing authenticated profile or environment. Keep credentials and private project analyses outside the site and repository.
+Keep private reports outside `.site` and the repository. A private, authenticated deployment is separate from this public example site.

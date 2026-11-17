@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "FLOWer: source-backed dependency graphs across languages and runtimes",
-  "homepage": "https://flower.mineportal.workers.dev",
+  "homepage": "https://gh.s7a.dev/flower/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/sya-ri/flower.git"
