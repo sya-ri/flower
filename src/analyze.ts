@@ -2,6 +2,7 @@ import { extname } from "node:path";
 import { discover, loadConfig, parseConfig, type FlowerConfig } from "./workspace.ts";
 import { executableAddon } from "./addon.ts";
 import { configuredResolvers } from "./addon-runtime.ts";
+import { applyNodeContexts, propagateExecutionContexts } from "./execution.ts";
 import { linkRequests, type RequestResolver } from "./link.ts";
 import { parseSnapshot, type Snapshot } from "./model.ts";
 import type { BoundaryRequest, LanguageAdapter } from "./analysis-types.ts";
@@ -104,6 +105,7 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
       previous: { nodes: [...snapshot.nodes], edges: [...snapshot.edges] },
     });
     snapshot.nodes.push(...fragment.nodes);
+    applyNodeContexts(snapshot.nodes, fragment.nodeContexts);
     if (fragment.inputs) {
       if (!Array.isArray(fragment.inputs) || !fragment.inputs.every(validCapturedInput))
         throw new Error("Invalid analyzer input fingerprints");
@@ -171,7 +173,25 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
       ].some((key) => previous[key as keyof typeof previous] !== edge[key as keyof typeof edge])
     )
       throw new Error(`Conflicting edge identity: ${edge.id}`);
-    edges.set(edge.id, edge);
+    if (
+      previous &&
+      ["protocol", "executes", "executionContexts", "invocation"].some(
+        (key) =>
+          previous[key as keyof typeof previous] !== undefined &&
+          edge[key as keyof typeof edge] !== undefined &&
+          JSON.stringify(previous[key as keyof typeof previous]) !==
+            JSON.stringify(edge[key as keyof typeof edge]),
+      )
+    )
+      throw new Error(`Conflicting edge metadata: ${edge.id}`);
+    edges.set(edge.id, {
+      ...previous,
+      ...edge,
+      protocol: edge.protocol ?? previous?.protocol,
+      executes: edge.executes ?? previous?.executes,
+      invocation: edge.invocation ?? previous?.invocation,
+      executionContexts: edge.executionContexts ?? previous?.executionContexts,
+    });
   }
   const occurrences = new Set(
     [...snapshot.edges, ...requests].map((item) =>
@@ -211,6 +231,7 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     ...new Map(snapshot.diagnostics.map((item) => [JSON.stringify(item), item])).values(),
   ];
   snapshot.edges = [...edges.values()].sort((a, b) => a.id.localeCompare(b.id));
+  propagateExecutionContexts(snapshot);
   if (options.details)
     snapshot.sources = Object.fromEntries(
       workspace.files

@@ -63,6 +63,8 @@ def create_rule(c):
                     if key not in routers or method not in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS') or endpoint_path is None:
                         continue
                     functions[id(node)]['layer'] = 'service'
+                    context = {'name': 'server', 'confidence': 'resolved', 'evidence': 'fastapi-route-handler', **span(path, decorator)}
+                    functions[id(node)].setdefault('executionContexts', []).append(context)
                     for prefix in prefixes(key):
                         full_path = '/' + '/'.join((part.strip('/') for part in (prefix, endpoint_path) if part.strip('/')))
                         api = add_node(path, decorator, 'api', f'{method} {full_path}', runtime='python', layer='service', endpoint={'protocol': 'http', 'method': method, 'path': full_path})

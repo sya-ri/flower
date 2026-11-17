@@ -258,6 +258,14 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
               `${route.method} ${path}`,
             ),
             runtime: "server",
+            executionContexts: [
+              {
+                name: "server",
+                confidence: "resolved",
+                evidence: "express-route-handler",
+                ...c.location(route.node),
+              },
+            ],
             layer: "service",
             endpoint: { protocol: "http", method: route.method, path },
           });

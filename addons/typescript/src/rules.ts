@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { addExecutionContext } from "flower-code-analysis";
 import type { GraphNode } from "flower-code-analysis";
 import { expressionLabel, type TypeScriptContext } from "./index.ts";
 
@@ -119,6 +120,7 @@ export function connectHandlers(
     const target = c.target(handler);
     const declaration = c.declaration(handler);
     if (target) {
+      for (const context of entry.executionContexts ?? []) addExecutionContext(target, context);
       if (ts.isCallExpression(handler)) {
         const factory = c.target(handler.expression);
         if (factory)

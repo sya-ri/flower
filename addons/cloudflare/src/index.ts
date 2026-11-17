@@ -1,5 +1,5 @@
 import ts from "typescript";
-import { type GraphNode } from "flower-code-analysis";
+import { addExecutionContext, type GraphNode } from "flower-code-analysis";
 import {
   walk,
   type TypeScriptContext,
@@ -232,6 +232,17 @@ export function cloudflareRules(c: TypeScriptContext): TypeScriptRule {
           )
             value = value.expression;
           const handlers = c.values(value, ["fetch"]);
+          for (const event of ["fetch", "scheduled", "queue", "email", "tail", "trace"])
+            for (const handler of c.values(value, [event]) ?? []) {
+              const target = handler.target ?? c.target(handler.node);
+              if (target?.kind === "function")
+                addExecutionContext(target, {
+                  name: "server",
+                  confidence: "resolved",
+                  evidence: "cloudflare-event-handler",
+                  ...c.location(statement),
+                });
+            }
           const captured = handlers?.filter(
             (handler) =>
               !handler.absent && (handler.target ?? c.target(handler.node))?.kind === "function",
@@ -252,7 +263,14 @@ export function cloudflareRules(c: TypeScriptContext): TypeScriptRule {
             },
           });
           if (captured?.length)
-            for (const handler of captured)
+            for (const handler of captured) {
+              for (const target of [api, (handler.target ?? c.target(handler.node))!])
+                addExecutionContext(target, {
+                  name: "server",
+                  confidence: "resolved",
+                  evidence: "cloudflare-http-dispatch",
+                  ...c.location(statement),
+                });
               c.addEdge(
                 api,
                 (handler.target ?? c.target(handler.node))!,
@@ -261,6 +279,7 @@ export function cloudflareRules(c: TypeScriptContext): TypeScriptRule {
                 "resolved",
                 "cloudflare-http-dispatch",
               );
+            }
           else connectHandlers(c, api, [value], "cloudflare-http-dispatch");
         }
         const exports = new Map<string, ts.ClassLikeDeclaration>();
@@ -319,6 +338,12 @@ export function cloudflareRules(c: TypeScriptContext): TypeScriptRule {
               });
             const handler = c.target(member);
             if (!handler) continue;
+            addExecutionContext(handler, {
+              name: "server",
+              confidence: "resolved",
+              evidence: "cloudflare-entrypoint",
+              ...c.location(member),
+            });
             const protocol = method === "fetch" ? "cloudflare-http" : "cloudflare-rpc";
             const node = c.addNode("api", `${entrypoint}.${method}`, member, {
               runtime: "cloudflare",

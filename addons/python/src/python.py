@@ -13,6 +13,28 @@ def analyze(context):
     modules, trees, files = ({}, {}, {item['path']: item for item in context['files']})
     projects = {item['id']: item for item in context['projects']}
     bindings, classes, defaults = ({}, {}, set())
+    parents = {}
+
+    def invocation(path, node):
+        """Preserve immediate result handling and lexical branch evidence without promise assumptions."""
+        parent = parents.get(id(node))
+        completion = 'awaited' if isinstance(parent, ast.Await) else 'returned' if isinstance(parent, (ast.Return, ast.Lambda)) else 'discarded' if isinstance(parent, ast.Expr) else 'captured'
+        conditions = []
+        child = node
+        while parent is not None and not isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            branch = None
+            if isinstance(parent, (ast.If, ast.IfExp)) and child is not parent.test:
+                branch = 'then' if (child in parent.body if isinstance(parent, ast.If) else child is parent.body) else 'else'
+            elif isinstance(parent, (ast.For, ast.AsyncFor, ast.While)) and child in parent.body:
+                branch = 'loop'
+            elif isinstance(parent, ast.BoolOp) and child is not parent.values[0]:
+                branch = 'short-circuit-and' if isinstance(parent.op, ast.And) else 'short-circuit-or'
+            elif isinstance(parent, ast.ExceptHandler):
+                branch = 'catch'
+            if branch:
+                conditions.append({**span(path, parent), 'branch': branch})
+            child, parent = parent, parents.get(id(parent))
+        return {'completion': completion, 'conditions': list(reversed(conditions))}
 
     def span(path, node):
         """Convert Python UTF-8 AST positions to portable one-based UTF-16 source ranges."""
@@ -44,6 +66,10 @@ def analyze(context):
         """Retain the source occurrence and confidence for a dependency between two nodes."""
         line = getattr(node, 'lineno', 1)
         item = {'from': source['id'], 'to': target['id'], 'kind': kind, 'confidence': confidence, 'evidence': evidence, **span(path, node)}
+        if isinstance(node, ast.Call):
+            item['invocation'] = invocation(path, node)
+        if evidence == 'python-symbol':
+            item['executes'] = True
         item['id'] = f"{item['from']}>{item['to']}:{path}:{line}:{item['column']}:{kind}"
         result['edges'].append(item)
 
@@ -171,6 +197,10 @@ def analyze(context):
     for path in trees:
         definitions(path, trees[path])
     shared = SimpleNamespace(context=context, result=result, nodes=nodes, functions=functions, names=names, imports=imports, assignments=assignments, modules=modules, trees=trees, files=files, projects=projects, bindings=bindings, classes=classes, span=span, add_node=add_node, edge=edge, qualified=qualified, value=value, symbol=symbol)
+    for tree in trees.values():
+        for parent in ast.walk(tree):
+            for child in ast.iter_child_nodes(parent):
+                parents[id(child)] = parent
     rules = []
     for index, file in enumerate(context.get('ruleFiles', [])):
         spec = importlib.util.spec_from_file_location(f'flower_rule_{index}', file)
@@ -242,7 +272,13 @@ def analyze(context):
     for path, tree in trees.items():
         Calls(path).visit(tree)
         result['analyzedFiles'].append(path)
+    calls = {(path, node.lineno, span(path, node)['column']): node for path, tree in trees.items() for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    for request in result['requests']:
+        node = calls.get((request['file'], request['line'], request.get('column')))
+        if node is not None:
+            request['invocation'] = invocation(request['file'], node)
     previous_nodes = {item['id'] for item in context.get('previous', {}).get('nodes', [])}
+    result['nodeContexts'] = [{'nodeId': item['id'], 'contexts': item['executionContexts']} for item in result['nodes'] if item['id'] in previous_nodes and item.get('executionContexts')]
     previous_edges = {item['id'] for item in context.get('previous', {}).get('edges', [])}
     result['nodes'] = [item for item in result['nodes'] if item['id'] not in previous_nodes]
     result['edges'] = list({item['id']: item for item in result['edges'] if item['id'] not in previous_edges}.values())

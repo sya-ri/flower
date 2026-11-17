@@ -910,7 +910,16 @@ function switchTab(tab: "connections" | "definition" | "callsites") {
     element("detail-location").textContent = locationLabel(node!);
     element("detail-project").textContent =
       snapshot.projects.find((item) => item.id === node!.projectId)?.root ?? node!.projectId;
-    element("detail-runtime").textContent = runtimeLabel(node!.runtime);
+    element("detail-runtime").textContent = node!.executionContexts?.length
+      ? [...new Set(node!.executionContexts.map((context) => context.name))].join(" / ")
+      : runtimeLabel(node!.runtime);
+    element("detail-runtime").title =
+      node!.executionContexts
+        ?.map(
+          (context) =>
+            `${context.evidence} (${context.confidence}) ${context.file}:${context.line}`,
+        )
+        .join("\n") ?? "";
     if (tab === "definition") showSource(node!.file, node!.line);
   }
 }

@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { addExecutionContext } from "flower-code-analysis";
 import {
   walk,
   type TypeScriptContext,
@@ -27,6 +28,16 @@ export function tanstackRules(c: TypeScriptContext): TypeScriptRule {
      */
     prepare() {
       contexts.prepare?.();
+      for (const target of c.fragment.nodes) {
+        if (/\.server\.[cm]?[jt]sx?$/.test(target.file))
+          addExecutionContext(target, {
+            name: "server",
+            confidence: "inferred",
+            evidence: "server-module-convention",
+            file: target.file,
+            line: target.line,
+          });
+      }
       for (const file of c.files)
         walk(file, (node) => {
           if (!ts.isCallExpression(node)) return;
@@ -158,6 +169,24 @@ export function tanstackRules(c: TypeScriptContext): TypeScriptRule {
             }
           }
         });
+      for (const edge of c.fragment.edges.filter(
+        (edge) =>
+          edge.evidence === "tanstack-route-option" || edge.evidence === "tanstack-server-handler",
+      )) {
+        const target = c.fragment.nodes.find((node) => node.id === edge.to);
+        const origin = c.fragment.nodes.find((node) => node.id === edge.from);
+        if (!target || !origin) continue;
+        for (const name of origin.kind === "screen" ? ["browser", "server"] : ["server"])
+          for (const node of [origin, target])
+            addExecutionContext(node, {
+              name,
+              confidence: "resolved",
+              evidence: edge.evidence,
+              file: edge.file,
+              line: edge.line,
+              column: edge.column,
+            });
+      }
     },
     /**
      * Recognize route builder calls after their handlers have been registered.
@@ -169,8 +198,8 @@ export function tanstackRules(c: TypeScriptContext): TypeScriptRule {
           value.absent ? undefined : (value.target ?? c.target(value.node)),
         );
         if (targets.every((target) => target?.runtime !== "library" && target !== undefined)) {
-          for (const target of targets)
-            c.addEdge(
+          for (const target of targets) {
+            const edge = c.addEdge(
               c.owner(node),
               target!,
               node,
@@ -178,6 +207,11 @@ export function tanstackRules(c: TypeScriptContext): TypeScriptRule {
               "inferred",
               "tanstack-isomorphic-implementation",
             );
+            edge.executes = true;
+            edge.executionContexts = target!.executionContexts
+              ?.filter((context) => context.evidence === "tanstack-isomorphic-implementation")
+              .map((context) => context.name);
+          }
           return true;
         }
       }

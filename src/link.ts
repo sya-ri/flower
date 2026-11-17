@@ -120,6 +120,7 @@ export function linkRequests(
         protocol: request.protocol,
         confidence: "inferred" as const,
         evidence: request.evidence,
+        invocation: request.invocation,
         file: request.file,
         line: request.line,
         column: request.column,

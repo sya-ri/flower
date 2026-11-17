@@ -140,6 +140,12 @@ export async function serveAnalyzer(adapter: LanguageAdapter): Promise<void> {
   const analysis = await adapter.analyze(selected);
   const nodes = new Set(context.previous?.nodes.map((node) => node.id));
   const edges = new Set(context.previous?.edges.map((edge) => edge.id));
+  analysis.nodeContexts = [
+    ...(analysis.nodeContexts ?? []),
+    ...analysis.nodes
+      .filter((node) => nodes.has(node.id) && node.executionContexts?.length)
+      .map((node) => ({ nodeId: node.id, contexts: node.executionContexts! })),
+  ];
   analysis.nodes = analysis.nodes.filter((node) => !nodes.has(node.id));
   analysis.edges = analysis.edges.filter((edge) => !edges.has(edge.id));
   process.stdout.write(JSON.stringify({ protocolVersion: 1, analysis }));

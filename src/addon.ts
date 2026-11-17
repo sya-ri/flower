@@ -3,6 +3,7 @@ import { parseConfig, type AddonConfig } from "./workspace.ts";
 import { parseSnapshot } from "./model.ts";
 import type { AnalysisContext, AnalysisFragment, LanguageAdapter } from "./analysis-types.ts";
 import { validCapturedInput } from "./provenance-model.ts";
+import { applyNodeContexts } from "./execution.ts";
 
 /**
  * A bounded, versioned stdin/stdout protocol also supports non-JavaScript parsers.
@@ -111,14 +112,27 @@ export function parseFragment(response: unknown, context: AnalysisContext): Anal
     ].every(Array.isArray)
   )
     throw new Error("Incomplete analyzer fragment");
-  const combinedNodes = [...(context.previous?.nodes ?? []), ...fragment.nodes!];
+  const combinedNodes = [...(context.previous?.nodes ?? []), ...fragment.nodes!].map((node) => ({
+    ...node,
+    executionContexts: node.executionContexts ? [...node.executionContexts] : undefined,
+  }));
+  applyNodeContexts(combinedNodes, fragment.nodeContexts);
   parseSnapshot({
     schemaVersion: 1,
     project: "fragment",
     projects: context.projects,
     services: context.services,
     nodes: combinedNodes,
-    edges: fragment.edges,
+    edges: [
+      ...fragment.edges!,
+      ...fragment.requests!.map((request, index) => ({
+        ...request,
+        id: `validation-request:${index}`,
+        to: request.from,
+        kind: request.protocol,
+        confidence: "inferred",
+      })),
+    ],
     diagnostics: fragment.diagnostics,
     unresolved: fragment.unresolved,
     coverage: { files: 0, analyzed: 0, languages: {} },

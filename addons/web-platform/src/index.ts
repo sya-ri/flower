@@ -4,6 +4,8 @@ import {
 } from "@flower-code-analysis/typescript";
 import ts from "typescript";
 import { dirname } from "node:path";
+import { webPlatformTimingRules } from "./timing.ts";
+export { webPlatformTimingRules } from "./timing.ts";
 
 /**
  * Shared Web runtime declarations cover Fetch, URL, streams, encoding, crypto, and cancellation.
@@ -29,7 +31,7 @@ export const webPlatformDeclarations: TypeScriptDeclarations[] = [
  */
 export const webPlatformAdapter = {
   ...createTypeScriptAdapter(
-    [],
+    [webPlatformTimingRules],
     [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"],
     webPlatformLibraries,
     webPlatformDeclarations,

@@ -1,4 +1,6 @@
 import ts from "typescript";
+import { invocationEvidence } from "./invocation.ts";
+export { invocationEvidence } from "./invocation.ts";
 import { workspaceModules } from "./modules.ts";
 import { libraryBoundary, libraryCallbacks } from "./libraries.ts";
 import { libraryValueTarget } from "./values.ts";
@@ -192,7 +194,7 @@ export interface TypeScriptContext {
     confidence: GraphEdge["confidence"],
     evidence: string,
     protocol?: string,
-  ): void;
+  ): GraphEdge;
 }
 
 /**
@@ -477,11 +479,14 @@ export function createTypeScriptAdapter(
       const modules = await workspaceModules(workspace, sourceByPath);
       const localModule = modules.resolve;
       const scopes = new Map<string, SourceFile[]>();
+      const configPaths = new Map<string, string>();
       for (const file of workspace.files) {
         const config = ts.findConfigFile(dirname(file.absolute), ts.sys.fileExists) ?? "";
-        const list = scopes.get(config) ?? [];
+        const key = JSON.stringify([config, file.projectId]);
+        configPaths.set(key, config);
+        const list = scopes.get(key) ?? [];
         list.push(file);
-        scopes.set(config, list);
+        scopes.set(key, list);
       }
       const parsed = new Map<string, ts.SourceFile>();
       const checkers = new Map<ts.SourceFile, ts.TypeChecker>();
@@ -498,7 +503,8 @@ export function createTypeScriptAdapter(
         lib: ["lib.es2023.d.ts"],
         noResolve: true,
       };
-      for (const [configPath, inputs] of scopes) {
+      for (const [scope, inputs] of scopes) {
+        const configPath = configPaths.get(scope)!;
         let options: ts.CompilerOptions = defaults;
         if (configPath) {
           const config = ts.readConfigFile(configPath, readConfiguration);
@@ -1063,9 +1069,16 @@ export function createTypeScriptAdapter(
           confidence,
           evidence,
           protocol: protocol ?? (to.endpoint?.protocol === kind ? kind : undefined),
+          executes: evidence === "typescript-symbol" ? true : undefined,
+          invocation:
+            ts.isCallExpression(node) || ts.isNewExpression(node)
+              ? invocationEvidence(node, location)
+              : undefined,
           ...location(node),
         };
-        fragment.edges.push({ id: edgeId(edge), ...edge });
+        const result = { id: edgeId(edge), ...edge };
+        fragment.edges.push(result);
+        return result;
       };
       for (const file of parsed.values())
         walk(file, (node) => {
@@ -1697,6 +1710,17 @@ export function createTypeScriptAdapter(
             file: sourceByPath.get(resolve(file.fileName))!.path,
           });
         fragment.analyzedFiles.push(sourceByPath.get(resolve(file.fileName))!.path);
+      }
+      const calls = new Map<string, ts.CallExpression | ts.NewExpression>();
+      for (const file of context.files)
+        walk(file, (node) => {
+          if (!ts.isCallExpression(node) && !ts.isNewExpression(node)) return;
+          const span = location(node);
+          calls.set(`${span.file}:${span.line}:${span.column}`, node);
+        });
+      for (const request of fragment.requests) {
+        const call = calls.get(`${request.file}:${request.line}:${request.column}`);
+        if (call) request.invocation = invocationEvidence(call, location);
       }
       fragment.edges = [...new Map(fragment.edges.map((edge) => [edge.id, edge])).values()];
       return fragment;

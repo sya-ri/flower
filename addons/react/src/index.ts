@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { addExecutionContext } from "flower-code-analysis";
 import { reactProps, type ReactTarget } from "./props.ts";
 import { reactComponents } from "./components.ts";
 import { reactContexts } from "./contexts.ts";
@@ -321,6 +322,19 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
             c.addEdge(c.owner(node), boundary, node, "library", "resolved", "react-api");
             for (const index of callbacks[name] ?? [])
               callback(node, node.arguments[index], "react-hook-callback");
+            if (
+              ["useEffect", "useLayoutEffect", "useInsertionEffect", "useEffectEvent"].includes(
+                name,
+              ) &&
+              node.arguments[0]
+            )
+              for (const value of props.resolve(node.arguments[0]) ?? [])
+                addExecutionContext(value.target, {
+                  name: "browser",
+                  confidence: "resolved",
+                  evidence: "react-client-effect",
+                  ...c.location(node),
+                });
             if (name === "useState" || name === "createElement")
               callback(node, node.arguments[0], "react-initializer-reference", false);
             return;

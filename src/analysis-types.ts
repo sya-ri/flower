@@ -43,6 +43,10 @@ export interface SourceFile {
  */
 export interface BoundaryRequest extends SourceLocation {
   /**
+   * Optional call-site syntax is preserved when a request is linked across analyzers.
+   */
+  invocation?: import("./model.ts").Invocation;
+  /**
    * Source node identity for a relationship or boundary request.
    */
   from: string;
@@ -87,6 +91,19 @@ export interface BoundaryRequest extends SourceLocation {
  * The fragment boundary contains portable evidence, never parser-owned AST nodes.
  */
 export interface AnalysisFragment {
+  /**
+   * Overlay analyzers can annotate previously registered definitions without duplicating their identities.
+   */
+  nodeContexts?: {
+    /**
+     * Existing or newly contributed definition receiving positive context evidence.
+     */
+    nodeId: string;
+    /**
+     * Portable context witnesses validated against the snapshot contract.
+     */
+    contexts: import("./model.ts").ExecutionContext[];
+  }[];
   /**
    * Optional fingerprints of declarative inputs read by this analyzer without adding source coverage.
    */

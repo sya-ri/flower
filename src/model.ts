@@ -269,6 +269,10 @@ export interface Endpoint {
  */
 export interface GraphNode extends SourceLocation {
   /**
+   * Positive execution evidence; absent evidence means unknown, independently of visual placement.
+   */
+  executionContexts?: ExecutionContext[];
+  /**
    * Identity shared by source definitions, relationships, and viewer selections.
    */
   id: string;
@@ -329,6 +333,20 @@ export interface GraphNode extends SourceLocation {
  */
 export interface GraphEdge extends SourceLocation {
   /**
+   * Explicit source invocation permits context propagation without treating registrations as execution.
+   */
+  executes?: boolean;
+
+  /**
+   * Environment alternatives selected by this edge, when a framework splits implementations.
+   */
+  executionContexts?: string[];
+
+  /**
+   * Syntactic completion and local guards do not prove runtime success or cancellation.
+   */
+  invocation?: Invocation;
+  /**
    * Explicit boundary protocol distinguishes remote invocation from a source reference to an endpoint.
    */
   protocol?: string;
@@ -361,6 +379,51 @@ export interface GraphEdge extends SourceLocation {
    * Extraction rule explaining how the relationship or request was observed.
    */
   evidence: string;
+}
+
+/**
+ * An execution environment is accompanied by portable source evidence, rather than a placement verdict.
+ */
+export interface ExecutionContext extends SourceLocation {
+  /**
+   * Extensible environment name supplied by the responsible add-on.
+   */
+  name: string;
+
+  /**
+   * Whether the context is explicit or follows a static source path.
+   */
+  confidence: "resolved" | "inferred";
+
+  /**
+   * Rule that established the context at this source occurrence.
+   */
+  evidence: string;
+}
+
+/**
+ * A branch records only its source span and alternative, without embedding its expression.
+ */
+export interface InvocationCondition extends SourceLocation {
+  /**
+   * Branch alternative such as then, else, loop, or short-circuit-right.
+   */
+  branch: string;
+}
+
+/**
+ * Immediate syntax explains how a call result is handled; subsequent alias use remains unknown.
+ */
+export interface Invocation {
+  /**
+   * Direct await/return/discard evidence, or capture by a surrounding expression.
+   */
+  completion: "awaited" | "returned" | "discarded" | "captured" | "unknown";
+
+  /**
+   * Lexical guards inside the containing function, excluding nested callback registration conditions.
+   */
+  conditions: InvocationCondition[];
 }
 
 /**
@@ -543,6 +606,16 @@ export function parseSnapshot(value: unknown): Snapshot {
         serviceIds.has(item.serviceId as string) &&
         nodeKinds.includes(item.kind as NodeKind) &&
         text(item.layer) &&
+        (item.executionContexts === undefined ||
+          (Array.isArray(item.executionContexts) &&
+            item.executionContexts.every(
+              (context) =>
+                record(context) &&
+                span(context) &&
+                text(context.name) &&
+                text(context.evidence) &&
+                ["resolved", "inferred"].includes(context.confidence as string),
+            ))) &&
         (item.endpoint === undefined ||
           (record(item.endpoint) &&
             text(item.endpoint.protocol) &&
@@ -580,6 +653,18 @@ export function parseSnapshot(value: unknown): Snapshot {
         text(item.kind) &&
         ["resolved", "inferred"].includes(item.confidence as string) &&
         text(item.evidence) &&
+        (item.executes === undefined || typeof item.executes === "boolean") &&
+        (item.executionContexts === undefined ||
+          (Array.isArray(item.executionContexts) && item.executionContexts.every(text))) &&
+        (item.invocation === undefined ||
+          (record(item.invocation) &&
+            ["awaited", "returned", "discarded", "captured", "unknown"].includes(
+              item.invocation.completion as string,
+            ) &&
+            Array.isArray(item.invocation.conditions) &&
+            item.invocation.conditions.every(
+              (condition) => record(condition) && span(condition) && text(condition.branch),
+            ))) &&
         (item.protocol === undefined || text(item.protocol)),
     )
   )

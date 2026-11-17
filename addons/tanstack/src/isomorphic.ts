@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { addExecutionContext } from "flower-code-analysis";
 import {
   walk,
   type TypeScriptContext,
@@ -72,10 +73,25 @@ export function isomorphicValues(
     if (
       alternatives.some(
         (values) =>
-          !values?.length || values.some((value) => value.absent || !ts.isFunctionLike(value.node)),
+          !values?.length ||
+          values.some(
+            (value) => value.absent || (value.target ?? c.target(value.node))?.kind !== "function",
+          ),
       )
     )
       return;
+    [...callbacks.keys()].forEach((name, index) => {
+      for (const value of alternatives[index]!) {
+        const target = value.target ?? c.target(value.node);
+        if (target)
+          addExecutionContext(target, {
+            name: name === "client" ? "browser" : "server",
+            confidence: "resolved",
+            evidence: "tanstack-isomorphic-implementation",
+            ...c.location(callbacks.get(name)!),
+          });
+      }
+    });
     return alternatives.flatMap((values) => values!);
   };
 }
