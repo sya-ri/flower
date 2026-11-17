@@ -232,6 +232,11 @@ export interface TypeScriptDeclarations {
   projects?: readonly string[];
 
   /**
+   * Optional compiler libraries that must already be enabled before ambient augmentation applies.
+   */
+  requiresLibraries?: readonly string[];
+
+  /**
    * Platform providers distinguish runtime standards from third-party package signatures.
    */
   standard?: boolean;
@@ -487,12 +492,20 @@ export function createTypeScriptAdapter(
         )?.root;
         const scopedRoots = [...declarationRoots].filter((filename) => {
           const provider = declarations.get(filename)!;
-          return (
+          const projectMatches =
             !provider.projects ||
-            (projectRoot !== undefined && provider.projects.includes(projectRoot))
-          );
+            (projectRoot !== undefined && provider.projects.includes(projectRoot));
+          const librariesMatch =
+            !provider.requiresLibraries ||
+            provider.requiresLibraries.every((library) =>
+              (options.lib ?? defaults.lib)?.includes(library),
+            );
+          return projectMatches && librariesMatch;
         });
         const identity = JSON.stringify([options, scopedRoots]);
+        const compilerAugmentations = scopedRoots.filter(
+          (filename) => resolve(dirname(filename)) === resolve(libraryRoot),
+        );
         let program = programs.get(identity);
         if (!program) {
           const compilerOptions = {
@@ -500,7 +513,13 @@ export function createTypeScriptAdapter(
             noResolve: false,
             noEmit: true,
             types: [],
-            lib: [...new Set([...(options.lib ?? defaults.lib ?? []), ...compilerLibraries])],
+            lib: [
+              ...new Set([
+                ...(options.lib ?? defaults.lib ?? []),
+                ...compilerLibraries,
+                ...compilerAugmentations.map((filename) => basename(filename)),
+              ]),
+            ],
           };
           const host = ts.createCompilerHost(compilerOptions, true);
           host.getSourceFile = (fileName, languageVersion) => {
@@ -568,7 +587,10 @@ export function createTypeScriptAdapter(
             });
           };
           program = ts.createProgram(
-            [...workspace.files.map((file) => file.absolute), ...scopedRoots],
+            [
+              ...workspace.files.map((file) => file.absolute),
+              ...scopedRoots.filter((filename) => !compilerAugmentations.includes(filename)),
+            ],
             compilerOptions,
             host,
           );

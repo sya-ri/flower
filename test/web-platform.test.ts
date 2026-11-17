@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { analyze } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { fetchRules } from "../addons/fetch/src/index.ts";
-import { webPlatformLibraries } from "../addons/web-platform/src/index.ts";
+import { webPlatformLibraries, webPlatformDeclarations } from "../addons/web-platform/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
 test("optional platform declarations retain standard boundaries without hiding local dispatch or network calls", async (t) => {
@@ -53,4 +53,28 @@ test("optional platform declarations retain standard boundaries without hiding l
     );
   }
   assert.throws(() => createTypeScriptAdapter([], undefined, ["../untrusted.d.ts"]), /bundled/);
+});
+
+test("DOM iterators preserve element types only in compiler scopes that already select DOM", async (t) => {
+  const root = await sourceWorkspace({
+    "browser/tsconfig.json": JSON.stringify({ compilerOptions: { lib: ["ES2023", "DOM"] } }),
+    "browser/main.ts": `export function read(root:HTMLElement){for(const image of root.querySelectorAll('img'))image.getAttribute('src')}`,
+    "worker/tsconfig.json": JSON.stringify({ compilerOptions: { lib: ["ES2023", "WebWorker"] } }),
+    "worker/main.ts": `export function unknown(){document.querySelectorAll('img')}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter([], undefined, webPlatformLibraries, webPlatformDeclarations),
+    ],
+  });
+  assert.ok(
+    !snapshot.unresolved.some((item) => item.file === "browser/main.ts"),
+    JSON.stringify(snapshot.unresolved),
+  );
+  assert.ok(
+    snapshot.unresolved.some(
+      (item) => item.file === "worker/main.ts" && item.expression === "document.querySelectorAll",
+    ),
+  );
 });
