@@ -15,6 +15,13 @@ import {
  */
 export function reactRules(c: TypeScriptContext): TypeScriptRule {
   const recognized = new Set<ts.CallExpression>();
+  const eventMethods = new Set([
+    "preventDefault",
+    "stopPropagation",
+    "isDefaultPrevented",
+    "isPropagationStopped",
+    "persist",
+  ]);
   const apis = new Set([
     "use",
     "useState",
@@ -318,7 +325,32 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
      * Suppress generic gaps only for calls whose React origin was established during preparation.
      */
     call(node) {
-      return recognized.has(node) || props.call(node);
+      if (recognized.has(node) || props.call(node)) return true;
+      const declaration = c.declaration(node.expression);
+      if (
+        !declaration ||
+        !ts.isMethodSignature(declaration) ||
+        !ts.isIdentifier(declaration.name) ||
+        !eventMethods.has(declaration.name.text) ||
+        !ts.isInterfaceDeclaration(declaration.parent) ||
+        declaration.parent.name.text !== "BaseSyntheticEvent" ||
+        c.declarationProvider(declaration)?.name !== "@types/react"
+      )
+        return false;
+      const exported = `SyntheticEvent.${declaration.name.text}`;
+      const boundary = c.addNode("external", `react::${exported}`, node, {
+        id: `library:${c.source(node).projectId}:react:${exported}`,
+        runtime: "library",
+        layer: "library",
+        properties: {
+          sourceRole: "reference",
+          libraryModule: "react",
+          libraryExport: exported,
+          implementationCaptured: false,
+        },
+      });
+      c.addEdge(c.owner(node), boundary, node, "library", "resolved", "react-event-method");
+      return true;
     },
   };
 }

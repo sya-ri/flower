@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
+import { resolve } from "node:path";
 import { analyze, trace } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { reactRules } from "../addons/react/src/index.ts";
@@ -46,5 +47,46 @@ test("React handling preserves opaque callbacks, custom hooks, mutable returns, 
     snapshot.unresolved.some(
       (item) => item.reason === "react-callback-target" && item.expression === "effect",
     ),
+  );
+});
+
+test("React event methods require selected React declaration ownership", async (t) => {
+  const root = await sourceWorkspace({
+    "node_modules/@types/react/package.json": JSON.stringify({
+      name: "@types/react",
+      types: "index.d.ts",
+    }),
+    "node_modules/@types/react/index.d.ts": `export interface BaseSyntheticEvent{preventDefault():void;stopPropagation():void;onSave:()=>void}export interface SyntheticEvent extends BaseSyntheticEvent{}`,
+    "main.ts": `import type{SyntheticEvent}from'react';export function submit(event:SyntheticEvent){event.preventDefault();event.stopPropagation();event.onSave()}interface BaseSyntheticEvent{preventDefault():void}export function custom(event:BaseSyntheticEvent){event.preventDefault()}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [reactRules],
+        undefined,
+        [],
+        [
+          {
+            name: "@types/react",
+            root: resolve(root, "node_modules/@types/react"),
+            files: ["index.d.ts"],
+          },
+        ],
+      ),
+    ],
+  });
+  assert.equal(snapshot.edges.filter((edge) => edge.evidence === "react-event-method").length, 2);
+  assert.ok(
+    snapshot.nodes.some(
+      (node) => node.properties?.libraryExport === "SyntheticEvent.preventDefault",
+    ),
+  );
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "event.onSave"));
+  assert.equal(
+    snapshot.unresolved.filter((item) => item.expression === "event.preventDefault").length,
+    1,
   );
 });
