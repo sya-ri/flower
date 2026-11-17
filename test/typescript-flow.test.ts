@@ -1,0 +1,46 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
+import { analyze, trace } from "../src/index.ts";
+import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
+import { sourceWorkspace } from "./helpers.ts";
+
+test("source callback inputs retain call context through defaults, object members, and forwarding", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `function saveA(){}function saveB(){}function invoke({actions}){const{save}=actions;save();actions.save()}function forward(options){invoke(options)}const a={actions:{save:saveA}};const b={actions:{save:saveB}};export function screenA(){forward(a)}export function screenB(){forward(b)}function timed(clock=Date.now){clock()}export function run(){timed()}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  assert.equal(snapshot.unresolved.length, 0);
+  for (const name of ["A", "B"]) {
+    const screen = snapshot.nodes.find((node) => node.label === `screen${name}`)!;
+    const path = trace(snapshot, screen.id, "down");
+    assert.ok(
+      snapshot.nodes.some((node) => node.label === `save${name}` && path.nodes.has(node.id)),
+    );
+    assert.ok(
+      !snapshot.nodes.some(
+        (node) => node.label === `save${name === "A" ? "B" : "A"}` && path.nodes.has(node.id),
+      ),
+    );
+  }
+});
+
+test("source factories and shorthand members retain captured callable bodies", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `function save(){}function factory(){return{save}}const actions:{save:()=>void}=factory();export function run(){actions.save()}function opaque(operation){operation()}export function unknown(options){opaque(options.save)}export function mutable(){let callback=save;callback()}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  const run = snapshot.nodes.find((node) => node.label === "run")!;
+  assert.ok(
+    snapshot.nodes.some(
+      (node) => node.label === "save" && trace(snapshot, run.id, "down").nodes.has(node.id),
+    ),
+  );
+  for (const expression of ["operation", "callback"])
+    assert.ok(
+      snapshot.unresolved.some((item) => item.expression === expression),
+      expression,
+    );
+});

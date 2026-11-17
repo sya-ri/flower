@@ -2,6 +2,7 @@ import ts from "typescript";
 import { workspaceModules } from "./modules.ts";
 import { libraryBoundary, libraryCallbacks } from "./libraries.ts";
 import { libraryValueTarget } from "./values.ts";
+import { sourceValues, type SourceValue } from "./flow.ts";
 import { readFile } from "node:fs/promises";
 import { listWorkspacePaths } from "flower-code-analysis";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
@@ -94,6 +95,16 @@ export interface TypeScriptContext {
    * Identify the explicitly selected declaration provider owning a compiler node.
    */
   declarationProvider(node: ts.Node): TypeScriptDeclarations | undefined;
+
+  /**
+   * Resolve a captured implementation exported by a literal dynamic import, without loading code.
+   */
+  moduleExport(node: ts.CallExpression, name: string): GraphNode | undefined;
+
+  /**
+   * Follow captured source arguments and object values while retaining their supplying callers.
+   */
+  values(node: ts.Node, path?: readonly string[]): SourceValue[] | undefined;
 
   /**
    * Find a registered graph function for a syntax node or resolved symbol.
@@ -606,6 +617,72 @@ export function createTypeScriptAdapter(
       };
 
       /**
+       * Selected runtime declarations may replace another runtime's ambient any placeholder.
+       * Source shadows and conflicting concrete declarations never participate in this fallback.
+       */
+      const effectiveType = (node: ts.Node, seen = new Set<ts.Node>()): ts.Type | undefined => {
+        const checker = checkers.get(node.getSourceFile());
+        if (!checker) return;
+        const original = checker.getTypeAtLocation(node);
+        if (!(original.flags & ts.TypeFlags.Any) || seen.has(node)) return original;
+        const visited = new Set([...seen, node]);
+        if (ts.isIdentifier(node)) {
+          const symbol = checker.getSymbolAtLocation(node);
+          const selected = symbol?.declarations?.filter(
+            (declaration) =>
+              ts.isVariableDeclaration(declaration) &&
+              declaration.type &&
+              declarations.get(resolve(declaration.getSourceFile().fileName))?.standard,
+          ) as ts.VariableDeclaration[] | undefined;
+          if (selected?.length && selected.length === symbol?.declarations?.length) {
+            const types = selected
+              .map((declaration) => checker.getTypeFromTypeNode(declaration.type!))
+              .filter((type) => !(type.flags & ts.TypeFlags.Any));
+            if (types.length && types.every((type) => type === types[0])) {
+              fragment.diagnostics.push({
+                code: "RUNTIME_DECLARATION_FALLBACK",
+                file: source(node).path,
+                line: location(node).line,
+                message: `${node.text}: selected concrete runtime declarations refine an ambient any placeholder; implementations remain excluded.`,
+              });
+              return types[0];
+            }
+          }
+          const binding = symbol?.valueDeclaration;
+          if (
+            binding &&
+            ts.isVariableDeclaration(binding) &&
+            ts.isVariableDeclarationList(binding.parent) &&
+            binding.parent.flags & ts.NodeFlags.Const &&
+            binding.initializer
+          )
+            return effectiveType(binding.initializer, visited) ?? original;
+        }
+        if (ts.isPropertyAccessExpression(node)) {
+          const receiver = effectiveType(node.expression, visited);
+          const member = receiver?.getProperty(node.name.text);
+          if (member) return checker.getTypeOfSymbolAtLocation(member, node);
+        }
+        if (ts.isCallExpression(node)) {
+          const values = effectiveType(node.expression, visited)
+            ?.getCallSignatures()
+            .map((signature) => signature.getReturnType());
+          if (
+            values?.length &&
+            values.every(
+              (type) => type === values[0] || (type.symbol && type.symbol === values[0].symbol),
+            )
+          )
+            return values[0];
+        }
+        if (ts.isAwaitExpression(node)) {
+          const value = effectiveType(node.expression, visited);
+          if (value) return checker.getAwaitedType(value);
+        }
+        return original;
+      };
+
+      /**
        * Resolve imports, destructured namespace members, and default exports without alias cycles.
        */
       const declaration = (
@@ -616,6 +693,10 @@ export function createTypeScriptAdapter(
         const checker = checkers.get(node.getSourceFile());
         if (!checker) return;
         let symbol = checker.getSymbolAtLocation(node);
+        if (!symbol && ts.isPropertyAccessExpression(node))
+          symbol = effectiveType(node.expression)?.getProperty(node.name.text);
+        if (symbol?.valueDeclaration && ts.isShorthandPropertyAssignment(symbol.valueDeclaration))
+          symbol = checker.getShorthandAssignmentValueSymbol(symbol.valueDeclaration);
         if (symbol && symbol.flags & ts.SymbolFlags.Alias)
           symbol = checker.getAliasedSymbol(symbol);
         let result =
@@ -979,6 +1060,8 @@ export function createTypeScriptAdapter(
         binding(node) {
           const checker = checkers.get(node.getSourceFile());
           let symbol = checker?.getSymbolAtLocation(node);
+          if (symbol?.valueDeclaration && ts.isShorthandPropertyAssignment(symbol.valueDeclaration))
+            symbol = checker!.getShorthandAssignmentValueSymbol(symbol.valueDeclaration);
           if (symbol && symbol.flags & ts.SymbolFlags.Alias)
             symbol = checker!.getAliasedSymbol(symbol);
           const declaration = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
@@ -988,13 +1071,14 @@ export function createTypeScriptAdapter(
          * Type inspection stays within the owning file's existing compiler program.
          */
         type(node) {
-          return checkers.get(node.getSourceFile())?.getTypeAtLocation(node);
+          return effectiveType(node);
         },
         /**
          * Framework rules can validate declaration ownership without relying on type names alone.
          */
         declarationProvider(node) {
-          const filename = node.getSourceFile().fileName;
+          const filename = node.getSourceFile()?.fileName;
+          if (!filename) return;
           return (
             declarations.get(resolve(filename)) ??
             (standardLibrary(filename)
@@ -1006,6 +1090,30 @@ export function createTypeScriptAdapter(
                 }
               : undefined)
           );
+        },
+        /**
+         * Module exports use the captured compiler graph and preserve workspace source ownership.
+         */
+        moduleExport(node, name) {
+          if (
+            node.expression.kind !== ts.SyntaxKind.ImportKeyword ||
+            !node.arguments[0] ||
+            !ts.isStringLiteralLike(node.arguments[0])
+          )
+            return;
+          const checker = checkers.get(node.getSourceFile());
+          const type = checker?.getAwaitedType(checker.getTypeAtLocation(node));
+          let symbol = type?.getProperty(name);
+          if (symbol && symbol.flags & ts.SymbolFlags.Alias)
+            symbol = checker!.getAliasedSymbol(symbol);
+          const declaration = symbol?.declarations?.find(implemented) ?? symbol?.valueDeclaration;
+          return declaration ? target(canonical(declaration)) : undefined;
+        },
+        /**
+         * Source value flow is shared with framework add-ons without exposing compiler execution.
+         */
+        values(node, path) {
+          return flows.resolve(node, path);
         },
         target,
         owner,
@@ -1023,7 +1131,9 @@ export function createTypeScriptAdapter(
         libraryTarget(node) {
           const checker = checkers.get(node.getSourceFile());
           if (!checker) return;
-          const type = checker.getNonNullableType(checker.getTypeAtLocation(node));
+          const type = checker.getNonNullableType(
+            effectiveType(node) ?? checker.getTypeAtLocation(node),
+          );
           const signature =
             node.kind === ts.SyntaxKind.SuperKeyword && ts.isCallExpression(node.parent)
               ? checker.getResolvedSignature(node.parent)
@@ -1039,6 +1149,7 @@ export function createTypeScriptAdapter(
         addNode,
         addEdge,
       };
+      const flows = sourceValues(context);
       const rules = ruleFactories.map((factory) => factory(context));
       for (const rule of rules) rule.prepare?.();
       for (const file of parsed.values()) {
@@ -1111,7 +1222,8 @@ export function createTypeScriptAdapter(
               const dynamic =
                 node.expression.getText() === "eval" ||
                 (ts.isPropertyAccessExpression(node.expression) &&
-                  ["call", "apply", "bind", "construct"].includes(node.expression.name.text));
+                  ["call", "apply", "bind", "construct"].includes(node.expression.name.text) &&
+                  (!callee || !declarations.has(resolve(callee.getSourceFile().fileName))));
               if (
                 callee &&
                 standardLibrary(callee.getSourceFile().fileName) &&
@@ -1173,6 +1285,7 @@ export function createTypeScriptAdapter(
                 );
                 return;
               }
+              if (!dynamic && flows.connect(node)) return;
               const from = functionOwner(node);
               const expression = expressionLabel(node.expression).slice(0, 180);
               const dependency = imported(node.expression);

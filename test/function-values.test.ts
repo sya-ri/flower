@@ -21,11 +21,17 @@ test("immutable function values and synchronous factories reach source bodies wh
   );
   for (const expression of ["alias", "made", "wrap"])
     assert.ok(!snapshot.unresolved.some((item) => item.expression === expression), expression);
-  for (const expression of ["mutable", "promised", "maybe", "mixed", "cycleA"])
+  for (const expression of ["mutable", "promised", "maybe", "cycleA"])
     assert.ok(
       snapshot.unresolved.some((item) => item.expression === expression),
       expression,
     );
+  const ambiguous = snapshot.nodes.find((node) => node.label === "ambiguous")!;
+  const candidates = snapshot.edges.filter(
+    (edge) => edge.from === ambiguous.id && edge.evidence === "typescript-source-value",
+  );
+  assert.equal(candidates.length, 2);
+  assert.ok(candidates.every((edge) => edge.confidence === "inferred"));
 });
 
 test("literal imports retain module initialization while computed imports and excluded sources stay unknown", async (t) => {

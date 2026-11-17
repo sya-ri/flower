@@ -183,3 +183,39 @@ test("SDK callable values retain producer ownership while app callback types rem
       expression,
     );
 });
+
+test("selected concrete runtime globals refine ambient any placeholders without refining source shadows", async (t) => {
+  const provider = await sourceWorkspace({
+    "placeholder.d.ts": `declare var Clock:any`,
+    "concrete.d.ts": `interface ClockApi{read():{format():string}}declare var Clock:ClockApi`,
+  });
+  const root = await sourceWorkspace({
+    "main.ts": `export function run(){const value=Clock.read();return value.format()}export function shadow(Clock:any){return Clock.read()}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [],
+        undefined,
+        [],
+        [
+          {
+            name: "placeholder-runtime",
+            root: provider,
+            files: ["placeholder.d.ts"],
+            standard: true,
+          },
+          { name: "concrete-runtime", root: provider, files: ["concrete.d.ts"], standard: true },
+        ],
+      ),
+    ],
+  });
+  const run = snapshot.nodes.find((node) => node.label === "run")!;
+  assert.ok(!snapshot.unresolved.some((item) => item.from === run.id));
+  assert.equal(snapshot.unresolved.filter((item) => item.expression === "Clock.read").length, 1);
+  assert.ok(snapshot.diagnostics.some((item) => item.code === "RUNTIME_DECLARATION_FALLBACK"));
+});
