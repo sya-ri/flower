@@ -117,6 +117,19 @@ export function reactComponents(c: TypeScriptContext, api: (node: ts.Node) => st
       declaration.initializer
     )
       return targets(declaration.initializer, visited);
+    const values = c.values(node);
+    const resolved = values?.map((value) =>
+      value.absent
+        ? undefined
+        : value.target?.kind === "function" && value.target.properties?.sourceRole !== "reference"
+          ? [value.target]
+          : value.node !== node
+            ? targets(value.node, new Set(visited))
+            : undefined,
+    );
+    return resolved?.length && resolved.every((value) => value?.length)
+      ? resolved.flatMap((value) => value!)
+      : undefined;
   }
 
   return { targets, forwardRefs };

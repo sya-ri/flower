@@ -2,6 +2,7 @@ import ts from "typescript";
 import { reactProps, type ReactTarget } from "./props.ts";
 import { reactComponents } from "./components.ts";
 import { reactContexts } from "./contexts.ts";
+import { reactState } from "./state.ts";
 import { reactRef, reactRefs } from "./refs.ts";
 import {
   createTypeScriptAdapter,
@@ -177,6 +178,7 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
   }
 
   const components = reactComponents(c, api);
+  const states = reactState(c, api);
   const contexts = reactContexts(c, api);
 
   /**
@@ -271,6 +273,8 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
      * Hook-returned function values retain their implementations when forwarded through source code.
      */
     resolveValue(node, path) {
+      const state = states.resolveValue?.(node, path);
+      if (state !== undefined) return state;
       if (path.length) return;
       const declaration = c.binding(node);
       const tuple =
