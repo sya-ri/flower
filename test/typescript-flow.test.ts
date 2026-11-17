@@ -82,6 +82,20 @@ test("recursive higher-order factories terminate without inventing a callable de
   assert.ok(snapshot.unresolved.some((item) => item.expression === "callback"));
 });
 
+test("recursive member paths terminate while finite self references can consume a remaining path", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `function save(){}const object={self:()=>object,save};function recurse(input){return input.branch}function expanding(){return recurse(expanding())}export function run(){object.self().save();const value=expanding();value.branch.save()}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "value.branch.save"));
+  assert.ok(
+    snapshot.edges.some(
+      (edge) => snapshot.nodes.find((node) => node.id === edge.to)?.label === "save",
+    ),
+  );
+});
+
 test("source factories and shorthand members retain captured callable bodies", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `function save(){}function factory(){return{save}}const actions:{save:()=>void}=factory();export function run(){actions.save()}function opaque(operation){operation()}export function unknown(options){opaque(options.save)}export function mutable(){let callback=save;callback()}`,

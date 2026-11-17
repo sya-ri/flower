@@ -40,7 +40,7 @@ export function sourceValues(c: TypeScriptContext) {
   const callers = new Map<string, (ts.CallExpression | ts.NewExpression)[]>();
   const functions = new Map<string, ts.FunctionLikeDeclaration>();
   const indirect: (ts.CallExpression | ts.NewExpression)[] = [];
-  const resolving = new Set<string>();
+  const resolving = new Map<string, number>();
 
   /**
    * Value-flow aliases require immutable local bindings.
@@ -175,9 +175,11 @@ export function sourceValues(c: TypeScriptContext) {
     seen = new Set<string>(),
     awaited = false,
   ): SourceValue[] | undefined {
-    const identity = `${c.location(node).file}:${node.getStart()}:${node.end}:${node.kind}:${JSON.stringify(path)}`;
-    if (seen.has(identity) || resolving.has(identity)) return;
-    resolving.add(identity);
+    const occurrence = `${c.location(node).file}:${node.getStart()}:${node.end}:${node.kind}`;
+    const identity = `${occurrence}:${JSON.stringify(path)}`;
+    const previousDepth = resolving.get(occurrence);
+    if (seen.has(identity) || (previousDepth !== undefined && path.length >= previousDepth)) return;
+    resolving.set(occurrence, path.length);
     try {
       const visited = new Set([...seen, identity]);
       const resolvedMember = path.length ? c.memberTarget(node, path) : undefined;
@@ -256,7 +258,8 @@ export function sourceValues(c: TypeScriptContext) {
       }
       if (!path.length) return [{ node }];
     } finally {
-      resolving.delete(identity);
+      if (previousDepth === undefined) resolving.delete(occurrence);
+      else resolving.set(occurrence, previousDepth);
     }
   }
 
