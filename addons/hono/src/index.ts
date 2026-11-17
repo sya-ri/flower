@@ -6,6 +6,7 @@ import {
   type TypeScriptRule,
 } from "@flower-code-analysis/typescript";
 import { joinPath, factoryReturns, connectHandlers } from "@flower-code-analysis/typescript/rules";
+import { addHttpInput } from "@flower-code-analysis/fetch/request";
 
 /**
  * Extract Hono routes, middleware, and typed RPC calls without contributing language syntax to the core.
@@ -658,6 +659,25 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
           if (!ts.isCallExpression(node)) return;
           router(node);
           const imported = c.imported(node.expression);
+          if (
+            imported?.module === "hono/client" &&
+            imported.name === "hc" &&
+            node.arguments[0] &&
+            node.arguments[1]
+          ) {
+            const base = c.value(node.arguments[0]);
+            if (base !== undefined)
+              for (const value of c.values(node.arguments[1], ["fetch"]) ?? []) {
+                if (value.absent || !ts.isFunctionLike(value.node) || !value.node.parameters[0])
+                  continue;
+                addHttpInput(c, value.node.parameters[0].name, {
+                  address: `${base.replace(/\/$/, "")}/{param}`,
+                  inputKind: "url",
+                  module: "hono/client",
+                  exported: "hc fetch",
+                });
+              }
+          }
           if (
             imported?.module === "hono/client" &&
             imported.name === "hc" &&

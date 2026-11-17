@@ -6,15 +6,22 @@ import {
 } from "@flower-code-analysis/typescript";
 import { joinPath, connectHandlers } from "@flower-code-analysis/typescript/rules";
 import { routerContexts } from "./context.ts";
+import { isomorphicValues } from "./isomorphic.ts";
 
 /**
  * Extract TanStack screens and server handlers from route registrations.
  */
 export function tanstackRules(c: TypeScriptContext): TypeScriptRule {
   const contexts = routerContexts(c);
+  const isomorphic = isomorphicValues(c);
   return {
     id: "tanstack",
-    resolveValue: contexts.resolveValue,
+    /**
+     * Route contexts and complete environment builders preserve independent source alternatives.
+     */
+    resolveValue(node, path) {
+      return contexts.resolveValue?.(node, path) ?? isomorphic(node, path);
+    },
     /**
      * Retain screen options and server handler definitions as independent entry points.
      */

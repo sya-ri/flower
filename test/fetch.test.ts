@@ -23,6 +23,9 @@ export function configured(input){return fetch(input,{method:'POST'})}`,
       createTypeScriptAdapter([
         (c) => ({
           id: "runtime-fixture",
+          /**
+           * Fixture registration supplies SDK input evidence independently of ordinary source callers.
+           */
           prepare() {
             for (const file of c.files)
               for (const node of file.statements)

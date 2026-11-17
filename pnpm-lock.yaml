@@ -292,6 +292,9 @@ importers:
 
   addons/hono:
     dependencies:
+      '@flower-code-analysis/fetch':
+        specifier: workspace:*
+        version: link:../fetch
       '@flower-code-analysis/typescript':
         specifier: workspace:*
         version: link:../typescript
