@@ -79,12 +79,18 @@ export function createHttpResolver(externalOrigins: string[] = []): RequestResol
           ) &&
           paths.some((path) => routePattern(path) === routePattern(node.endpoint!.path)),
       );
-      if (matches.length === 1) return { targets: [matches[0].id] };
+      const relative =
+        request.address.startsWith("/") &&
+        !request.address.startsWith("//") &&
+        !request.targetServiceId;
+      const local = relative ? matches.filter((node) => node.serviceId === request.serviceId) : [];
+      const candidates = local.length ? local : matches;
+      if (candidates.length === 1) return { targets: [candidates[0].id] };
       return {
         targets: [],
         reason:
-          matches.length > 1
-            ? `ambiguous-endpoint:${matches.map((node) => node.id).join(",")}`
+          candidates.length > 1
+            ? `ambiguous-endpoint:${candidates.map((node) => node.id).join(",")}`
             : "endpoint-not-found",
       };
     },
