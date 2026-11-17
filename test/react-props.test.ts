@@ -224,3 +224,47 @@ test("omitted optional props are references while unconditional missing callback
     ),
   );
 });
+
+test("conditional spreads preserve earlier callbacks and undefined invokes parameter defaults", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": `function saveA(){}function saveB(){}function defaultSave(){}function Child({onSave}){onSave();return null}function Default({onSave=defaultSave}){onSave?.();return null}function Nested({actions}){actions.save?.();return null}export function Screen(flag){const options={onSave:saveA,...(flag?{onSave:saveB}:{})};return <><Child onSave={saveA} {...(flag?{onSave:saveB}:{})}/><Child {...options}/></>}export function Defaults(){return <Default onSave={undefined}/>}export function Null(){return <Default onSave={null}/>}export function Replaced(){return <Nested actions={{save:saveA}} {...{actions:{}}}/>} `,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  /**
+   * Contextual traversal must preserve each screen's possible callback implementations.
+   */
+  const reachable = (screen: string, target: string) => {
+    const entry = snapshot.nodes.find((node) => node.label === screen)!;
+    return snapshot.nodes.some(
+      (node) => node.label === target && trace(snapshot, entry.id, "down").nodes.has(node.id),
+    );
+  };
+  assert.ok(reachable("Screen", "saveA"));
+  assert.ok(reachable("Screen", "saveB"));
+  assert.ok(reachable("Defaults", "defaultSave"));
+  assert.ok(!reachable("Null", "defaultSave"));
+  assert.ok(!reachable("Replaced", "saveA"));
+  assert.equal(snapshot.unresolved.length, 0);
+});
+
+test("lazy imports retain named mappings and captured rejection fallback components", async (t) => {
+  const root = await sourceWorkspace({
+    "child.tsx": `export default function Child({onSave}){onSave();return null}export function Named({onSave}){onSave();return null}`,
+    "main.tsx": `import{lazy}from'react';function Fallback({onSave}){onSave();return null}const Child=lazy(()=>import('./child.tsx').catch(()=>({default:Fallback})));const Named=lazy(()=>import('./child.tsx').then(module=>({default:module.Named})));function save(){}export function Screen(){return <><Child onSave={save}/><Named onSave={save}/></>}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  const screen = snapshot.nodes.find((node) => node.label === "Screen")!;
+  const path = trace(snapshot, screen.id, "down");
+  for (const name of ["Child", "Named", "Fallback", "save"])
+    assert.ok(
+      snapshot.nodes.some((node) => node.label === name && path.nodes.has(node.id)),
+      name,
+    );
+  assert.equal(snapshot.unresolved.length, 0);
+});

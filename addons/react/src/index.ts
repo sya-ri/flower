@@ -1,6 +1,7 @@
 import ts from "typescript";
-import type { GraphNode } from "flower-code-analysis";
 import { reactProps, type ReactTarget } from "./props.ts";
+import { reactComponents } from "./components.ts";
+import { reactRef, reactRefs } from "./refs.ts";
 import {
   createTypeScriptAdapter,
   walk,
@@ -174,50 +175,7 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
       return [name, variable.initializer];
   }
 
-  /**
-   * Memo and ref wrappers preserve the supplied component's source body and prop identity.
-   */
-  function component(node: ts.Node, seen = new Set<ts.Node>()): GraphNode | undefined {
-    if (seen.has(node)) return;
-    seen.add(node);
-    const direct = c.target(node);
-    if (direct) return direct;
-    if (
-      ts.isParenthesizedExpression(node) ||
-      ts.isAsExpression(node) ||
-      ts.isNonNullExpression(node)
-    )
-      return component(node.expression, seen);
-    if (
-      ts.isCallExpression(node) &&
-      ["memo", "forwardRef"].includes(api(node.expression) ?? "") &&
-      node.arguments[0]
-    )
-      return component(node.arguments[0], seen);
-    if (ts.isCallExpression(node) && api(node.expression) === "lazy" && node.arguments[0]) {
-      const loader = c.declaration(node.arguments[0]) ?? node.arguments[0];
-      if (
-        ts.isArrowFunction(loader) ||
-        ts.isFunctionExpression(loader) ||
-        ts.isFunctionDeclaration(loader)
-      ) {
-        const returned = factoryReturns(loader);
-        const targets = returned.map((value) =>
-          ts.isCallExpression(value) ? c.moduleExport(value, "default") : undefined,
-        );
-        if (targets.length && targets.every((target) => target && target.id === targets[0]?.id))
-          return targets[0];
-      }
-    }
-    const declaration = c.declaration(node);
-    if (
-      declaration &&
-      ts.isVariableDeclaration(declaration) &&
-      immutable(declaration) &&
-      declaration.initializer
-    )
-      return component(declaration.initializer, seen);
-  }
+  const components = reactComponents(c, api);
 
   /**
    * Hook-returned callables retain external runtime identity and supplied reducer implementations.
@@ -226,6 +184,8 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
     node: ts.Node,
     resolve: (node: ts.Node) => ReactTarget[] | undefined,
   ): ReactTarget[] | undefined {
+    const reference = reactRef(c, node, api);
+    if (reference) return [{ target: reference }];
     const result = returned(node);
     if (!result) return;
     const [factory, initializer] = result;
@@ -263,17 +223,24 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
     return [{ target: boundary }];
   }
 
-  const props = reactProps(c, component, callable, (node) => {
-    if (!ts.isCallExpression(node) || api(node.expression) !== "useMemo" || !node.arguments[0])
-      return;
-    const factory = c.declaration(node.arguments[0]) ?? node.arguments[0];
-    if (
-      ts.isArrowFunction(factory) ||
-      ts.isFunctionExpression(factory) ||
-      ts.isFunctionDeclaration(factory)
-    )
-      return factoryReturns(factory);
-  });
+  const props = reactProps(
+    c,
+    components.targets,
+    callable,
+    (node) => {
+      if (!ts.isCallExpression(node) || api(node.expression) !== "useMemo" || !node.arguments[0])
+        return;
+      const factory = c.declaration(node.arguments[0]) ?? node.arguments[0];
+      if (
+        ts.isArrowFunction(factory) ||
+        ts.isFunctionExpression(factory) ||
+        ts.isFunctionDeclaration(factory)
+      )
+        return factoryReturns(factory);
+    },
+    components.forwardRefs,
+  );
+  const refs = reactRefs(c, props, api, components.targets);
 
   /**
    * Preserve potential callback execution and distinguish missing application targets from known hooks.
@@ -302,6 +269,7 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
      */
     prepare() {
       props.prepare();
+      refs.prepare();
       for (const file of c.files) {
         let count = 0;
         walk(file, (node) => {
@@ -359,7 +327,7 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
      * Suppress generic gaps only for calls whose React origin was established during preparation.
      */
     call(node) {
-      if (recognized.has(node) || props.call(node)) return true;
+      if (recognized.has(node) || refs.call(node) || props.call(node)) return true;
       const declaration = c.declaration(node.expression);
       if (
         !declaration ||

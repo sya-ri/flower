@@ -15,6 +15,11 @@ export interface ReactTarget {
    * Outermost captured JSX usage or source call supplying the callback value.
    */
   origin?: ts.JsxOpeningElement | ts.JsxSelfClosingElement | ts.CallExpression | ts.NewExpression;
+
+  /**
+   * A missing spread property permits an earlier assignment to supply the value.
+   */
+  missing?: boolean;
 }
 
 /**
@@ -22,12 +27,13 @@ export interface ReactTarget {
  */
 export function reactProps(
   c: TypeScriptContext,
-  component: (node: ts.Node) => GraphNode | undefined,
+  component: (node: ts.Node) => GraphNode[] | undefined,
   returned: (
     node: ts.Node,
     resolve: (node: ts.Node) => ReactTarget[] | undefined,
   ) => ReactTarget[] | undefined,
   memoized: (node: ts.Node) => readonly ts.Node[] | undefined,
+  forwardRefs: ReadonlySet<string>,
 ) {
   const uses = new Map<string, (ts.JsxOpeningElement | ts.JsxSelfClosingElement)[]>();
   const implementations = new Map<string, ts.SignatureDeclaration>();
@@ -52,19 +58,59 @@ export function reactProps(
   /**
    * Omitted values are references, not invented callback implementations or executed operations.
    */
-  function absent(node: ts.Node, path: readonly string[] = []): ReactTarget {
+  function absent(node: ts.Node, path: readonly string[] = [], missing = false): ReactTarget {
     const location = c.location(node);
     return {
+      missing,
       target: c.addNode("function", `${path.join(".") || "optional value"} omitted`, node, {
         id: `react-absent:${location.file}:${location.line}:${location.column}:${JSON.stringify(path)}`,
         properties: {
           display: "detail",
           sourceRole: "reference",
           valueAbsent: true,
+          valueUndefined: node.kind !== ts.SyntaxKind.NullKeyword,
           implementationCaptured: false,
         },
       }),
     };
+  }
+
+  /**
+   * An explicit outer property replaces earlier objects, even when a nested member is absent.
+   * Parameter defaults apply to undefined values, never to explicit null values.
+   */
+  function field(
+    node: ts.Node,
+    tail: readonly string[],
+    seen: Set<string>,
+    fallback?: ts.Node,
+  ): ReactTarget[] | undefined {
+    const identity = `field:${c.location(node).file}:${node.getStart()}:${JSON.stringify(tail)}`;
+    if (seen.has(identity)) return;
+    const visited = new Set([...seen, identity]);
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node))
+      return field(node.expression, tail, visited, fallback);
+    if (ts.isConditionalExpression(node)) {
+      const yes = field(node.whenTrue, tail, visited, fallback);
+      const no = field(node.whenFalse, tail, visited, fallback);
+      return yes && no ? [...yes, ...no] : undefined;
+    }
+    const declaration = c.binding(node);
+    if (
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      immutable(declaration) &&
+      declaration.initializer
+    )
+      return field(declaration.initializer, tail, visited, fallback);
+    const type = c.type(node);
+    if (fallback && type && type.flags & ts.TypeFlags.Undefined)
+      return field(fallback, tail, visited);
+    if (!tail.length) return targets(node, visited);
+    const values = object(node, tail, visited);
+    return values === null
+      ? [absent(node, tail)]
+      : values?.map((value) => ({ ...value, missing: false }));
   }
 
   /**
@@ -132,29 +178,30 @@ export function reactProps(
        */
       const bind = (values: ReactTarget[] | undefined) =>
         values?.map((value) => ({ ...value, origin: value.origin ?? caller }));
+      const pending: ReactTarget[] = [];
       for (const attribute of [...caller.attributes.properties].reverse()) {
         if (ts.isJsxAttribute(attribute) && attribute.name.getText() === key) {
           const value = attribute.initializer;
-          return value && ts.isJsxExpression(value) && value.expression
-            ? bind(
-                tail.length
-                  ? (object(value.expression, tail, visited) ?? undefined)
-                  : targets(value.expression, visited),
-              )
-            : undefined;
+          if (!value || !ts.isJsxExpression(value) || !value.expression) return;
+          const resolved = field(value.expression, tail, visited, fallback);
+          return resolved && bind([...pending, ...resolved]);
         }
         if (ts.isJsxSpreadAttribute(attribute)) {
           const result = object(attribute.expression, path, visited);
-          if (result !== null) return bind(result);
+          if (result === undefined) return;
+          if (result === null) continue;
+          for (const value of result.filter((value) => !value.missing)) {
+            if (fallback && !tail.length && value.target.properties?.valueUndefined === true) {
+              const defaults = field(fallback, tail, visited);
+              if (!defaults) return;
+              pending.push(...defaults);
+            } else pending.push(value);
+          }
+          if (!result.some((value) => value.missing)) return bind(pending);
         }
       }
-      return fallback
-        ? bind(
-            tail.length
-              ? (object(fallback, tail, visited) ?? undefined)
-              : targets(fallback, visited),
-          )
-        : bind([absent(caller, path)]);
+      const remaining = fallback ? field(fallback, tail, visited) : [absent(caller, path)];
+      return remaining && bind([...pending, ...remaining]);
     });
     if (results.some((result) => result === undefined)) return;
     const resolved = [
@@ -195,17 +242,21 @@ export function reactProps(
       const yes = object(node.whenTrue, path, visited),
         no = object(node.whenFalse, path, visited);
       if (yes === null && no === null) return null;
-      if (yes === null && no) return [...no, absent(node.whenTrue, path)];
-      if (no === null && yes) return [...yes, absent(node.whenFalse, path)];
+      if (yes === null && no) return [...no, absent(node.whenTrue, path, true)];
+      if (no === null && yes) return [...yes, absent(node.whenFalse, path, true)];
       return yes && no ? [...yes, ...no] : undefined;
     }
     if (ts.isPropertyAccessExpression(node))
       return object(node.expression, [node.name.text, ...path], visited);
     if (ts.isObjectLiteralExpression(node)) {
+      const pending: ReactTarget[] = [];
       for (const property of [...node.properties].reverse()) {
         if (ts.isSpreadAssignment(property)) {
           const result = object(property.expression, path, visited);
-          if (result !== null) return result;
+          if (result === undefined) return;
+          if (result === null) continue;
+          pending.push(...result.filter((value) => !value.missing));
+          if (!result.some((value) => value.missing)) return pending;
         } else {
           const propertyName = name(property.name);
           if (propertyName === undefined) return;
@@ -215,10 +266,11 @@ export function reactProps(
             : ts.isShorthandPropertyAssignment(property)
               ? property.name
               : property;
-          return tail.length ? object(value, tail, visited) : targets(value, visited);
+          const resolved = field(value, tail, visited);
+          return resolved && [...pending, ...resolved];
         }
       }
-      return null;
+      return pending.length ? [...pending, absent(node, path, true)] : null;
     }
     const declaration = c.binding(node);
     if (
@@ -334,6 +386,15 @@ export function reactProps(
       declaration.initializer
     )
       return targets(declaration.initializer, visited);
+    if (declaration && ts.isParameter(declaration)) {
+      const owner = c.target(declaration.parent);
+      if (
+        owner &&
+        forwardRefs.has(owner.id) &&
+        implementations.get(owner.id)?.parameters[1] === declaration
+      )
+        return prop(owner.id, ["ref"], visited);
+    }
     if (
       declaration &&
       ts.isBindingElement(declaration) &&
@@ -513,20 +574,20 @@ export function reactProps(
             if (target) implementations.set(target.id, node);
           }
           if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-            const target = component(node.tagName);
-            if (!target) return;
-            const callers = uses.get(target.id) ?? [];
-            callers.push(node);
-            uses.set(target.id, callers);
-            if (!c.target(node.tagName))
-              c.addEdge(
-                c.owner(node),
-                target,
-                node,
-                "reference",
-                "inferred",
-                "react-wrapped-component",
-              );
+            for (const target of component(node.tagName) ?? []) {
+              const callers = uses.get(target.id) ?? [];
+              callers.push(node);
+              uses.set(target.id, callers);
+              if (!c.target(node.tagName))
+                c.addEdge(
+                  c.owner(node),
+                  target,
+                  node,
+                  "reference",
+                  "inferred",
+                  "react-wrapped-component",
+                );
+            }
           }
         });
     },
