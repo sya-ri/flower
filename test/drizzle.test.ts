@@ -80,3 +80,28 @@ test("Drizzle provenance does not swallow shadowed SQL, mutable aliases, or cust
       expression,
     );
 });
+
+test("imported D1 database annotations support injected batch and transaction calls without trusting type names", async (t) => {
+  const root = await sourceWorkspace({
+    "queries.ts": `import type {DrizzleD1Database as Database} from 'drizzle-orm/d1';import{sqliteTable,text}from'drizzle-orm/sqlite-core';type AppDatabase=Database;const records=sqliteTable('records',{id:text('id')});export function batch(db:AppDatabase){return db.batch([db.select().from(records)])}export function transaction(db:Database){return db.transaction(tx=>tx.batch([tx.select().from(records)]))}type DrizzleD1Database={batch:Function};export function fake(db:DrizzleD1Database){return db.batch([])}export function custom(db:Database){return db.customMethod()}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([drizzleRules])] });
+  for (const label of ["batch", "transaction"]) {
+    const entry = snapshot.nodes.find((node) => node.label === label)!;
+    const path = trace(snapshot, entry.id, "down");
+    assert.ok(
+      snapshot.nodes.some((node) => node.label === "records" && path.nodes.has(node.id)),
+      label,
+    );
+    assert.ok(!snapshot.unresolved.some((item) => item.from === entry.id), label);
+  }
+  assert.ok(
+    snapshot.unresolved.some(
+      (item) =>
+        item.expression === "db.batch" &&
+        snapshot.nodes.find((node) => node.id === item.from)?.label === "fake",
+    ),
+  );
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "db.customMethod"));
+});

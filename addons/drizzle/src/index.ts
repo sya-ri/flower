@@ -116,6 +116,24 @@ export function drizzleRules(c: TypeScriptContext): TypeScriptRule {
   }
 
   /**
+   * Imported database annotations retain provenance across dependency injection and local type aliases.
+   */
+  function databaseType(node: ts.TypeNode | undefined, seen = new Set<ts.Node>()): boolean {
+    if (!node || seen.has(node)) return false;
+    seen.add(node);
+    if (ts.isParenthesizedTypeNode(node)) return databaseType(node.type, seen);
+    if (!ts.isTypeReferenceNode(node)) return false;
+    const imported = c.imported(node.typeName);
+    if (imported?.module === "drizzle-orm/d1" && imported.name === "DrizzleD1Database") return true;
+    const declaration = c.declaration(node.typeName);
+    return (
+      !!declaration &&
+      ts.isTypeAliasDeclaration(declaration) &&
+      databaseType(declaration.type, seen)
+    );
+  }
+
+  /**
    * Follow explicit Drizzle factories and supported builder methods through immutable aliases.
    */
   function origin(
@@ -135,6 +153,15 @@ export function drizzleRules(c: TypeScriptContext): TypeScriptRule {
     if (kind === "tag" && imported?.module === "drizzle-orm" && imported.name === "sql")
       return true;
     const declaration = c.declaration(node);
+    if (
+      kind === "database" &&
+      declaration &&
+      (ts.isParameter(declaration) ||
+        ts.isPropertyDeclaration(declaration) ||
+        ts.isVariableDeclaration(declaration)) &&
+      databaseType(declaration.type)
+    )
+      return true;
     if (
       kind === "database" &&
       declaration &&
