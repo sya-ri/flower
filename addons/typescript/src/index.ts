@@ -1531,7 +1531,7 @@ export function createTypeScriptAdapter(
             }
             if (!handled && !called) {
               const library =
-                !flows.memberWrites(node.expression) && context.dependency(node.expression);
+                !flows.runtimeMemberWrites(node.expression) && context.dependency(node.expression);
               if (library) {
                 libraryCallbacks(context, node);
                 addEdge(
@@ -1554,7 +1554,7 @@ export function createTypeScriptAdapter(
                   (!callee || !declarations.has(resolve(callee.getSourceFile().fileName))));
               if (
                 callee &&
-                !flows.memberWrites(node.expression) &&
+                !flows.runtimeMemberWrites(node.expression) &&
                 standardLibrary(callee.getSourceFile().fileName) &&
                 !declarations.has(resolve(callee.getSourceFile().fileName)) &&
                 !ts.isPropertySignature(callee) &&
@@ -1601,7 +1601,7 @@ export function createTypeScriptAdapter(
               }
               const library =
                 !dynamic &&
-                !flows.memberWrites(node.expression) &&
+                !flows.runtimeMemberWrites(node.expression) &&
                 context.libraryTarget(node.expression);
               if (library) {
                 if (library.properties?.standardLibrary) standardCalls++;

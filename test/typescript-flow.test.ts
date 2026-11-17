@@ -5,6 +5,17 @@ import { analyze, trace } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
+test("replacing a runtime receiver retains standard methods while source callback fields still follow assignments", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `const state:{values:number[]|null}={values:null};export function prepare(){state.values=[]}export function write(){if(state.values)state.values.push(1)}const property={value:{save:()=>{}}};export function override(input){property.value=input}export function unknown(){property.value.save()}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  const write = snapshot.nodes.find((node) => node.label === "write")!;
+  assert.ok(!snapshot.unresolved.some((item) => item.from === write.id));
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "property.value.save"));
+});
+
 test("closures retain creation guards for constant receivers without trusting mutable member guards", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `function save(){}function choose(flag){return flag?{save}:null}export function captured(flag){const selected=choose(flag);const operation=selected?()=>selected.save():undefined;operation?.()}export function mutable(flag){const state={current:choose(flag)};const operation=state.current?()=>state.current.save():undefined;state.current=null;operation?.()}`,

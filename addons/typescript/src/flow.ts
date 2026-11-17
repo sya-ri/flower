@@ -134,6 +134,13 @@ export function sourceValues(
   }
 
   /**
+   * Replacing an SDK receiver does not replace its declared method; direct method writes do.
+   */
+  function runtimeMemberWrites(node: ts.Node, path: readonly string[] = []): boolean {
+    return mutations.at(node, path).some((write) => !write.path.length);
+  }
+
+  /**
    * Value-flow aliases require immutable local bindings.
    */
   const immutable = (node: ts.VariableDeclaration) =>
@@ -481,7 +488,7 @@ export function sourceValues(
       const framework = frameworkValues(node, path);
       if (framework !== undefined) return framework;
       const resolvedMember =
-        path.length && !mutations.at(node, path).length ? c.memberTarget(node, path) : undefined;
+        path.length && !runtimeMemberWrites(node, path) ? c.memberTarget(node, path) : undefined;
       if (resolvedMember) return [{ node, target: resolvedMember, type: c.memberType(node, path) }];
       const type = c.type(node);
       if (type && type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))
@@ -497,7 +504,7 @@ export function sourceValues(
       if (!path.length) {
         const target = !memberAlternatives(node)
           ? (c.target(node) ?? c.libraryTarget(node))
-          : memberWrites(node)
+          : runtimeMemberWrites(node)
             ? undefined
             : c.libraryTarget(node);
         if (target) return [{ node, target, type: c.type(node) }];
@@ -848,6 +855,7 @@ export function sourceValues(
     connect,
     memberAlternatives,
     memberWrites,
+    runtimeMemberWrites,
     /**
      * Runtime contracts must account for source invocations of the same callback body.
      */
