@@ -191,6 +191,7 @@ export interface TypeScriptContext {
     kind: string,
     confidence: GraphEdge["confidence"],
     evidence: string,
+    protocol?: string,
   ): void;
 }
 
@@ -1029,8 +1030,17 @@ export function createTypeScriptAdapter(
         kind,
         confidence,
         evidence,
+        protocol,
       ) => {
-        const edge = { from: from.id, to: to.id, kind, confidence, evidence, ...location(node) };
+        const edge = {
+          from: from.id,
+          to: to.id,
+          kind,
+          confidence,
+          evidence,
+          protocol: protocol ?? (to.endpoint?.protocol === kind ? kind : undefined),
+          ...location(node),
+        };
         fragment.edges.push({ id: edgeId(edge), ...edge });
       };
       for (const file of parsed.values())

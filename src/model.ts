@@ -322,6 +322,10 @@ export interface GraphNode extends SourceLocation {
  */
 export interface GraphEdge extends SourceLocation {
   /**
+   * Explicit boundary protocol distinguishes remote invocation from a source reference to an endpoint.
+   */
+  protocol?: string;
+  /**
    * Identity of this source occurrence and relationship kind.
    */
   id: string;
@@ -566,7 +570,8 @@ export function parseSnapshot(value: unknown): Snapshot {
         ids.has(item.to as string) &&
         text(item.kind) &&
         ["resolved", "inferred"].includes(item.confidence as string) &&
-        text(item.evidence),
+        text(item.evidence) &&
+        (item.protocol === undefined || text(item.protocol)),
     )
   )
     throw new Error("Invalid edges");

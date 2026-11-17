@@ -150,10 +150,48 @@ export function inspect(snapshot: Snapshot) {
       evidence: string[];
     }
   >();
+  const codeDependencies = new Map<
+    string,
+    {
+      /**
+       * Source project owning the reference occurrence.
+       */
+      from: string;
+      /**
+       * Source project providing the referenced definition.
+       */
+      to: string;
+      /**
+       * Source occurrences, independent of deployed protocol traffic.
+       */
+      references: number;
+      /**
+       * Original edge identities supporting this source dependency.
+       */
+      evidence: string[];
+    }
+  >();
   for (const edge of snapshot.edges) {
-    const from = byId.get(edge.from)!.serviceId;
-    const to = byId.get(edge.to)!.serviceId;
+    const caller = byId.get(edge.from)!,
+      target = byId.get(edge.to)!;
+    const protocol =
+      edge.protocol ?? (edge.kind === target.endpoint?.protocol ? edge.kind : undefined);
+    if (!protocol && caller.projectId !== target.projectId) {
+      const key = `${caller.projectId}>${target.projectId}`;
+      const entry = codeDependencies.get(key) ?? {
+        from: caller.projectId,
+        to: target.projectId,
+        references: 0,
+        evidence: [],
+      };
+      entry.references++;
+      entry.evidence.push(edge.id);
+      codeDependencies.set(key, entry);
+    }
+    const from = caller.serviceId;
+    const to = target.serviceId;
     if (from === to) continue;
+    if (!protocol) continue;
     const key = `${from}>${to}`;
     const entry = coupling.get(key) ?? { from, to, calls: 0, evidence: [] };
     entry.calls++;
@@ -191,6 +229,7 @@ export function inspect(snapshot: Snapshot) {
         };
       }),
     serviceDependencies: [...coupling.values()].sort((a, b) => b.calls - a.calls),
+    codeDependencies: [...codeDependencies.values()].sort((a, b) => b.references - a.references),
   };
 }
 

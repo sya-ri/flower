@@ -182,7 +182,7 @@ export function cloudflareRules(c: TypeScriptContext): TypeScriptRule {
       runtime: "cloudflare",
       properties: { sourceRole: "reference", protocol: `cloudflare-${transport}`, reason },
     });
-    c.addEdge(c.owner(node), target, node, transport, "inferred", "cloudflare-binding");
+    c.addEdge(c.owner(node), target, node, transport, "inferred", "cloudflare-binding", transport);
     c.fragment.unresolved.push({
       from: c.owner(node).id,
       expression: label,
@@ -458,6 +458,7 @@ export function cloudflareRules(c: TypeScriptContext): TypeScriptRule {
                 : method === "fetch"
                   ? "service-binding-fetch"
                   : "service-binding-rpc",
+              candidates[0].node.endpoint!.protocol,
             );
             return true;
           }

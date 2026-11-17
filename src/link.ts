@@ -117,6 +117,7 @@ export function linkRequests(
         from: request.from,
         to: target,
         kind: request.protocol,
+        protocol: request.protocol,
         confidence: "inferred" as const,
         evidence: request.evidence,
         file: request.file,
