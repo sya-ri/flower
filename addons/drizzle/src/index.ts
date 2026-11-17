@@ -36,6 +36,16 @@ export function drizzleRules(c: TypeScriptContext): TypeScriptRule {
   const table = (node: ts.Node, seen = new Set<ts.Node>()): GraphNode | undefined => {
     if (seen.has(node)) return;
     seen.add(node);
+    if (ts.isCallExpression(node)) {
+      const factory = c.imported(node.expression);
+      if (
+        factory &&
+        /^drizzle-orm\/(?:sqlite|pg|mysql)-core$/.test(factory.module) &&
+        factory.name === "alias" &&
+        node.arguments[0]
+      )
+        return table(node.arguments[0], seen);
+    }
     const decl = c.declaration(node);
     if (!decl || !c.files.includes(decl.getSourceFile())) return;
     const found = tables.get(identity(decl));
@@ -125,6 +135,11 @@ export function drizzleRules(c: TypeScriptContext): TypeScriptRule {
     if (!ts.isTypeReferenceNode(node)) return false;
     const imported = c.imported(node.typeName);
     if (imported?.module === "drizzle-orm/d1" && imported.name === "DrizzleD1Database") return true;
+    if (
+      imported?.module === "drizzle-orm/durable-sqlite" &&
+      imported.name === "DrizzleSqliteDODatabase"
+    )
+      return true;
     const declaration = c.declaration(node.typeName);
     return (
       !!declaration &&
@@ -271,6 +286,7 @@ export function drizzleRules(c: TypeScriptContext): TypeScriptRule {
     "select",
     "selectDistinct",
     "selectDistinctOn",
+    "$count",
     "from",
     "innerJoin",
     "leftJoin",
@@ -399,7 +415,18 @@ export function drizzleRules(c: TypeScriptContext): TypeScriptRule {
             origin(node, "schema") ||
             origin(node, "sql") ||
             origin(node, "database") ||
-            (database && ["batch", "transaction", "execute", "run", "all", "get"].includes(method))
+            (database &&
+              [
+                "batch",
+                "transaction",
+                "execute",
+                "run",
+                "all",
+                "get",
+                "select",
+                "selectDistinct",
+                "$count",
+              ].includes(method))
           ) {
             known.add(node);
             count++;
@@ -419,7 +446,49 @@ export function drizzleRules(c: TypeScriptContext): TypeScriptRule {
     call(node) {
       const expression = node.expression;
       if (c.target(expression)) return;
+      const method = ts.isPropertyAccessExpression(expression) ? expression.name.text : "";
+      const declaration = c.declaration(expression);
+      const foreign = declaration && !c.files.includes(declaration.getSourceFile());
+      if (foreign && c.declarationProvider(declaration)?.name !== "drizzle-orm") return;
+      const tableMethod = [
+        "from",
+        "innerJoin",
+        "leftJoin",
+        "rightJoin",
+        "fullJoin",
+        "insert",
+        "update",
+        "delete",
+        "$count",
+      ].includes(method);
+      const resource = tableMethod && node.arguments[0] && table(node.arguments[0]);
+      if (resource)
+        c.addEdge(
+          c.owner(node),
+          resource,
+          node,
+          ["insert", "update", "delete"].includes(method) ? "write" : "read",
+          "inferred",
+          "drizzle-table-reference",
+        );
       if (known.has(node)) {
+        const boundary = c.addNode(
+          "external",
+          `drizzle-orm::${method || expressionLabel(expression)}`,
+          node,
+          {
+            id: `library:${c.source(node).projectId}:drizzle-orm:${method || expressionLabel(expression)}`,
+            runtime: "library",
+            layer: "library",
+            properties: {
+              sourceRole: "reference",
+              libraryModule: "drizzle-orm",
+              libraryExport: method || expressionLabel(expression),
+              implementationCaptured: false,
+            },
+          },
+        );
+        c.addEdge(c.owner(node), boundary, node, "library", "resolved", "drizzle-builder");
         for (const argument of node.arguments) {
           const callback = c.target(argument);
           if (callback)
@@ -451,35 +520,7 @@ export function drizzleRules(c: TypeScriptContext): TypeScriptRule {
       const imported = c.imported(expression);
       if (imported?.module.startsWith("drizzle-orm") && operators.has(imported.name)) return true;
 
-      const method = ts.isPropertyAccessExpression(expression) ? expression.name.text : "";
-      const declaration = c.declaration(expression);
-      if (declaration && !c.files.includes(declaration.getSourceFile())) return;
-      if (
-        [
-          "from",
-          "innerJoin",
-          "leftJoin",
-          "rightJoin",
-          "fullJoin",
-          "insert",
-          "update",
-          "delete",
-        ].includes(method) &&
-        node.arguments[0]
-      ) {
-        const resource = table(node.arguments[0]);
-        if (resource) {
-          c.addEdge(
-            c.owner(node),
-            resource,
-            node,
-            ["insert", "update", "delete"].includes(method) ? "write" : "read",
-            "inferred",
-            "drizzle-table-reference",
-          );
-          return true;
-        }
-      }
+      if (resource) return true;
 
       if (
         ["findMany", "findFirst"].includes(method) &&

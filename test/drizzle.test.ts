@@ -105,3 +105,47 @@ test("imported D1 database annotations support injected batch and transaction ca
   );
   assert.ok(snapshot.unresolved.some((item) => item.expression === "db.customMethod"));
 });
+
+test("Durable SQLite databases retain private-field transactions and aliased table reads", async (t) => {
+  const root = await sourceWorkspace({
+    "query.ts": `import type{DrizzleSqliteDODatabase}from'drizzle-orm/durable-sqlite';import{sqliteTable,alias}from'drizzle-orm/sqlite-core';const records=sqliteTable('records',{});const newer=alias(records,'newer');export class Store{readonly #db:DrizzleSqliteDODatabase;read(){return this.#db.transaction(tx=>tx.select().from(newer))}count(){return this.#db.$count(records)}}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([drizzleRules])] });
+  const table = snapshot.nodes.find((node) => node.kind === "store" && node.label === "records")!;
+  for (const name of ["read", "count"]) {
+    const caller = snapshot.nodes.find((node) => node.label === name)!;
+    assert.ok(trace(snapshot, caller.id, "down").nodes.has(table.id));
+  }
+  assert.equal(snapshot.unresolved.length, 0);
+});
+
+test("selected Drizzle declarations preserve table edges from typed query methods", async (t) => {
+  const provider = await sourceWorkspace({
+    "index.d.ts": `declare module 'drizzle-orm/d1'{export interface Database{select():{from(table:unknown):unknown}}export function drizzle(binding:unknown):Database}declare module 'drizzle-orm/sqlite-core'{export function sqliteTable(name:string,columns:unknown):unknown}`,
+  });
+  const root = await sourceWorkspace({
+    "query.ts": `import{drizzle}from'drizzle-orm/d1';import{sqliteTable}from'drizzle-orm/sqlite-core';const records=sqliteTable('records',{});const db=drizzle(null);export function read(){return db.select().from(records)}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [drizzleRules],
+        undefined,
+        [],
+        [{ name: "drizzle-orm", root: provider, files: ["index.d.ts"] }],
+      ),
+    ],
+  });
+  const read = snapshot.nodes.find((node) => node.label === "read")!;
+  assert.ok(
+    snapshot.edges.some(
+      (edge) => edge.from === read.id && edge.evidence === "drizzle-table-reference",
+    ),
+  );
+  assert.equal(snapshot.unresolved.length, 0);
+});
