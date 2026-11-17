@@ -8,6 +8,7 @@ import {
 import { addFetchRequest, requestExpression } from "@flower-code-analysis/fetch/request";
 import { cloudflareConfigurations, type CloudflareBinding } from "./config.ts";
 import { cloudflareEnvironment } from "./environment.ts";
+import { cloudflareStorage } from "./storage.ts";
 import { connectHandlers } from "@flower-code-analysis/typescript/rules";
 export { cloudflareEnvironment } from "./environment.ts";
 export { cloudflareDeclarations, cloudflareBindingDeclarations } from "./declarations.ts";
@@ -62,6 +63,7 @@ interface BindingReference {
 export function cloudflareRules(c: TypeScriptContext): TypeScriptRule {
   const configurations = cloudflareConfigurations(c);
   const environmentSources = cloudflareEnvironment(c, configurations);
+  const storage = cloudflareStorage(c, configurations, environmentSources);
   let valuesPublished = false;
 
   /**
@@ -409,6 +411,7 @@ export function cloudflareRules(c: TypeScriptContext): TypeScriptRule {
      * Caller configuration outranks global binding-name hints and URL-based guesses.
      */
     call(node) {
+      if (storage.call(node)) return true;
       if (!valuesPublished) {
         valuesPublished = true;
         for (const file of c.files)

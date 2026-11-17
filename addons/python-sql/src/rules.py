@@ -20,9 +20,9 @@ def create_rule(c):
         if name in ('execute', 'executemany', 'query') and node.args:
             sql = value(path, node.args[0])
             if sql and (references := sql_references(sql)):
+                scope = f'{path}:{owner()["id"]}:{ast.unparse(node.func.value)}'
                 for table_name, operation in references:
-                    candidates = [item for item in tables.values() if item['label'] == table_name and item['projectId'] == files[path]['projectId']]
-                    resource = candidates[0] if len(candidates) == 1 else add_node(path, node, 'store', table_name, id=f"store:sql:{files[path]['serviceId']}:{table_name}", runtime='database', layer='data', properties={'storage': 'table', 'sourceRole': 'reference'})
+                    resource = add_node(path, node, 'store', table_name, id=f"store:sql:{files[path]['serviceId']}:{scope}:{table_name}", runtime='database', layer='data', properties={'storage': 'table', 'sourceRole': 'reference', 'databaseScope': scope, 'databaseIdentityKnown': False})
                     edge(owner(), resource, path, node, operation, 'sql-literal-table', 'inferred')
                 return True
         return False

@@ -68,3 +68,22 @@ test("TypeScript and Python SQL add-ons preserve source reads in an upsert witho
   }
   assert.ok(!snapshot.nodes.some((node) => ["selected", "SET"].includes(node.label)));
 });
+
+test("same-named tables on distinct source receivers retain separate uncertain database scopes", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts":
+      "export function read(first,second){const alias=first;alias.query('SELECT * FROM records');second.query('SELECT * FROM records')}",
+    "main.py":
+      "def read(first, second):\n    first.execute('SELECT * FROM records')\n    second.execute('SELECT * FROM records')\n",
+  });
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([sqlRules]), pythonSqlAdapter],
+  });
+  for (const file of ["main.ts", "main.py"]) {
+    const stores = snapshot.nodes.filter((node) => node.kind === "store" && node.file === file);
+    assert.equal(stores.length, 2);
+    assert.notEqual(stores[0].properties?.databaseScope, stores[1].properties?.databaseScope);
+    assert.ok(stores.every((node) => node.properties?.databaseIdentityKnown === false));
+  }
+});

@@ -31,6 +31,10 @@ export interface CloudflareBinding {
  */
 export interface CloudflareDeployment {
   /**
+   * Configured persistent resources retain caller binding and physical resource identity.
+   */
+  resources?: Map<string, CloudflareResource | null>;
+  /**
    * Workspace-relative directory owning this configuration and its source files.
    */
   root: string;
@@ -51,6 +55,21 @@ export interface CloudflareDeployment {
    * Public literal variables from the selected deployment; secret values are never read.
    */
   vars?: ReadonlyMap<string, string>;
+}
+
+/**
+ * Storage declarations identify resources without reading credentials or contacting a provider.
+ */
+export interface CloudflareResource {
+  /**
+   * Platform resource family, independent of its graph display lane.
+   */
+  kind: "r2" | "d1";
+
+  /**
+   * Configured bucket name or database identifier within the captured deployment scope.
+   */
+  identity: string;
 }
 
 /**
@@ -128,6 +147,26 @@ export function cloudflareConfigurations(
       }
       const config = parsed.config;
       deployment.name = config.name as string;
+      deployment.resources = new Map();
+      for (const [key, kind, identityKey] of [
+        ["r2_buckets", "r2", "bucket_name"],
+        ["d1_databases", "d1", "database_id"],
+      ] as const)
+        if (Array.isArray(config[key]))
+          for (const item of config[key]) {
+            if (
+              !record(item) ||
+              typeof item.binding !== "string" ||
+              typeof item[identityKey] !== "string"
+            )
+              continue;
+            deployment.resources.set(
+              item.binding,
+              deployment.resources.has(item.binding)
+                ? null
+                : { kind, identity: item[identityKey] as string },
+            );
+          }
       if (record(config.vars))
         deployment.vars = new Map(
           Object.entries(config.vars).filter(
