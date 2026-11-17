@@ -3,6 +3,11 @@ packages:
   - addons/*
 
 minimumReleaseAgeExclude:
+  - "@typescript-eslint/project-service@8.73.0"
+  - "@typescript-eslint/scope-manager@8.73.0"
+  - "@typescript-eslint/tsconfig-utils@8.73.0"
+  - "@typescript-eslint/types@8.73.0"
+  - "@typescript-eslint/visitor-keys@8.73.0"
   - "@typescript-eslint/utils@8.73.0"
   - "@typescript-eslint/typescript-estree@8.73.0"
   - eslint-plugin-jsdoc@65.4.8 || 65.4.9
