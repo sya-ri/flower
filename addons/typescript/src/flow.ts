@@ -13,6 +13,11 @@ export interface SourceValue {
   node: ts.Node;
 
   /**
+   * A selected runtime member survives structural source annotations without a synthetic AST.
+   */
+  target?: GraphNode;
+
+  /**
    * Outermost captured call supplying this function input.
    */
   origin?: ts.CallExpression | ts.NewExpression;
@@ -141,6 +146,8 @@ export function sourceValues(c: TypeScriptContext) {
     const identity = `${c.location(node).file}:${node.getStart()}:${JSON.stringify(path)}`;
     if (seen.has(identity)) return;
     const visited = new Set([...seen, identity]);
+    const resolvedMember = path.length ? c.memberTarget(node, path) : undefined;
+    if (resolvedMember) return [{ node, target: resolvedMember }];
     const type = !path.length && c.type(node);
     if (type && type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))
       return [{ node, absent: true }];
@@ -261,7 +268,7 @@ export function sourceValues(c: TypeScriptContext) {
               implementationCaptured: false,
             },
           })
-        : (c.target(value.node) ?? c.libraryTarget(value.node)),
+        : (value.target ?? c.target(value.node) ?? c.libraryTarget(value.node)),
     }));
     if (!targets?.length || targets.some((value) => !value.target)) return false;
     const owner = c.owner(call);

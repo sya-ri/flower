@@ -95,12 +95,24 @@ export function libraryValueTarget(
     )
       return origin(value.expression, seen);
     if (ts.isCallExpression(value) || ts.isNewExpression(value)) {
-      const factory = c.dependency(value.expression);
+      const candidate = c.libraryTarget(value.expression);
+      const nativeResolvers =
+        candidate?.properties?.standardLibrary === true &&
+        candidate.properties.libraryExport === "PromiseConstructor.withResolvers";
+      const factory =
+        c.dependency(value.expression) ??
+        (candidate && (candidate.properties?.standardLibrary !== true || nativeResolvers)
+          ? candidate
+          : undefined);
       if (factory) return { dependency: factory, expression: value };
       const values = c.values(value);
       const origins = values
         ?.filter((item) => item.node !== value)
-        .map((item) => origin(item.node, new Set(seen)));
+        .map((item) =>
+          item.target
+            ? { dependency: item.target, expression: item.node }
+            : origin(item.node, new Set(seen)),
+        );
       if (
         origins?.length &&
         origins.every((item) => item && item.dependency.id === origins[0]?.dependency.id)
@@ -121,7 +133,11 @@ export function libraryValueTarget(
       const values = c.values(value);
       const origins = values
         ?.filter((item) => item.node !== value)
-        .map((item) => origin(item.node, new Set(seen)));
+        .map((item) =>
+          item.target
+            ? { dependency: item.target, expression: item.node }
+            : origin(item.node, new Set(seen)),
+        );
       if (
         origins?.length &&
         origins.every((item) => item && item.dependency.id === origins[0]?.dependency.id)

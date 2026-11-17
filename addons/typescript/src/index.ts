@@ -108,6 +108,11 @@ export interface TypeScriptContext {
   values(node: ts.Node, path?: readonly string[]): SourceValue[] | undefined;
 
   /**
+   * Resolve selected runtime or class-owned methods on a captured value's member path.
+   */
+  memberTarget(node: ts.Node, path: readonly string[]): GraphNode | undefined;
+
+  /**
    * Find a registered graph function for a syntax node or resolved symbol.
    */
   target(node: ts.Node): GraphNode | undefined;
@@ -1214,6 +1219,54 @@ export function createTypeScriptAdapter(
         },
         /**
          * Type inspection stays within the owning file's existing compiler program.
+         */
+        /**
+         * Structural source annotations do not erase a supplied platform method's declaration owner.
+         */
+        memberTarget(node, path) {
+          const checker = checkers.get(node.getSourceFile());
+          if (!checker || !path.length) return;
+          let type = effectiveType(node);
+          let symbol: ts.Symbol | undefined;
+          for (const key of path) {
+            symbol = type?.getProperty(key);
+            if (!symbol) return;
+            type = checker.getTypeOfSymbolAtLocation(symbol, node);
+          }
+          if (!type?.getCallSignatures().length) return;
+          const member = symbol?.declarations?.find((item) => {
+            const provider = context.declarationProvider(item);
+            return (
+              !!provider &&
+              (ts.isClassLike(item.parent) ||
+                (provider.standard && (ts.isMethodSignature(item) || ts.isMethodDeclaration(item))))
+            );
+          });
+          const provider = member && context.declarationProvider(member);
+          if (!member || !provider) return;
+          const parent = member.parent;
+          const container =
+            "name" in parent && parent.name && ts.isIdentifier(parent.name as ts.Node)
+              ? (parent.name as ts.Identifier).text
+              : "";
+          const exported = [container, path.at(-1)].filter(Boolean).join(".");
+          return addNode("external", `${provider.name}::${exported}`, node, {
+            id: `library:${source(node).projectId}:${provider.name}:${exported}`,
+            runtime: "library",
+            layer: "library",
+            properties: {
+              sourceRole: "reference",
+              libraryModule: provider.name,
+              libraryExport: exported,
+              implementationCaptured: false,
+              standardLibrary: provider.standard === true,
+              declarationPackage: provider.name,
+              ...(provider.version ? { declarationVersion: provider.version } : {}),
+            },
+          });
+        },
+        /**
+         * Preserve compiler narrowing and refine selected concrete runtime declarations.
          */
         type(node) {
           return effectiveType(node);
