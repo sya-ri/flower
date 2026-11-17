@@ -1498,19 +1498,25 @@ export function createTypeScriptAdapter(
             }
             if (ts.isCallExpression(node))
               for (const rule of rules) if (rule.call?.(node)) handled = true;
-            const called = target(node.expression);
-            const memberFlow =
-              called &&
-              ts.isCallExpression(node) &&
-              flows.memberAlternatives(node.expression) &&
-              new Set(
-                (context.values(node.expression) ?? [])
-                  .map((value) => (value.target ?? target(value.node))?.id)
-                  .filter(Boolean),
-              ).size > 1 &&
-              flows.connect(node);
-            if (memberFlow) handled = true;
-            else if (called)
+            let called = target(node.expression);
+            const memberValues =
+              called && ts.isCallExpression(node) && flows.memberAlternatives(node.expression)
+                ? context.values(node.expression)
+                : undefined;
+            const requiresMemberFlow =
+              memberValues?.length &&
+              (memberValues.some(
+                (value) => value.absent || !(value.target ?? target(value.node)),
+              ) ||
+                new Set(
+                  memberValues
+                    .map((value) => (value.target ?? target(value.node))?.id)
+                    .filter(Boolean),
+                ).size > 1);
+            if (requiresMemberFlow && ts.isCallExpression(node)) {
+              if (flows.connect(node)) handled = true;
+              called = undefined;
+            } else if (called)
               addEdge(owner(node), called, node, "call", "resolved", "typescript-symbol");
             for (const argument of handled ? [] : (node.arguments ?? [])) {
               const callback = target(argument);

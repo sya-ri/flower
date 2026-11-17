@@ -5,6 +5,25 @@ import { analyze, trace } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
+test("runtime discriminants select source alternatives while unknown objects retain their gaps", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `function save(){}function choice(flag){return flag?{status:'ready',save}:{status:'idle'}}function invoke(input){input.save()}export function selected(flag){const value=choice(flag);if(value.status==='ready')invoke(value)}export function early(flag){const value=choice(flag);if(value.status!=='ready'||!flag)return;value.save()}export function unknown(input){const value=input;if(value.status==='ready')value.save()}export function unrelated(flag,other){const value=choice(flag);if(other.status==='ready')value.save()}export function unguarded(flag){const value=choice(flag);value.save()}export function gated(flag:boolean){const callback=flag&&save;const output=callback?callback():undefined;return output}function required(callback=save){callback()}export function defaults(flag:boolean){required(flag&&save)}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  for (const label of ["invoke", "selected", "early", "gated"]) {
+    const owner = snapshot.nodes.find((node) => node.label === label)!;
+    assert.ok(!snapshot.unresolved.some((item) => item.from === owner.id), label);
+  }
+  for (const label of ["unknown", "unrelated", "unguarded", "required"]) {
+    const owner = snapshot.nodes.find((node) => node.label === label)!;
+    assert.ok(
+      snapshot.unresolved.some((item) => item.from === owner.id),
+      label,
+    );
+  }
+});
+
 test("source callback inputs retain call context through defaults, object members, and forwarding", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `function saveA(){}function saveB(){}function invoke({actions}){const{save}=actions;save();actions.save()}function forward(options){invoke(options)}const a={actions:{save:saveA}};const b={actions:{save:saveB}};export function screenA(){forward(a)}export function screenB(){forward(b)}function timed(clock=Date.now){clock()}export function run(){timed()}`,

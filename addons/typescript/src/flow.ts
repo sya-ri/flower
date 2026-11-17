@@ -3,6 +3,26 @@ import type { GraphNode } from "flower-code-analysis";
 import { walk, expressionLabel, type TypeScriptContext } from "./index.ts";
 
 /**
+ * A literal runtime guard selects a property value without trusting a type assertion.
+ */
+interface SourceDiscriminant {
+  /**
+   * Direct property compared on the guarded receiver.
+   */
+  key: string;
+
+  /**
+   * Source string literal used by the runtime comparison.
+   */
+  value: string;
+
+  /**
+   * Whether this branch requires equality rather than inequality.
+   */
+  equal: boolean;
+}
+
+/**
  * Source values preserve the caller that supplied a formal input across forwarding functions.
  */
 export interface SourceValue {
@@ -35,6 +55,11 @@ export interface SourceValue {
    * Explicit null does not activate JavaScript parameter defaults.
    */
   absentNull?: boolean;
+
+  /**
+   * A false boolean gate is not an omitted argument and does not activate a parameter default.
+   */
+  absentFalsy?: boolean;
 
   /**
    * Remaining receiver depth at a nullish container; a leaf guard cannot protect its parent.
@@ -109,6 +134,146 @@ export function sourceValues(
       : ts.isComputedPropertyName(node) && ts.isStringLiteralLike(node.expression)
         ? node.expression.text
         : undefined;
+
+  /**
+   * Runtime comparisons constrain captured object alternatives at the actual read occurrence.
+   */
+  function discriminants(node: ts.Node): SourceDiscriminant[] {
+    const constraints: SourceDiscriminant[] = [];
+    /**
+     * Binding identity keeps equally spelled locals and unrelated object members separate.
+     */
+    const same = (left: ts.Node, right: ts.Node): boolean => {
+      if (ts.isParenthesizedExpression(left)) return same(left.expression, right);
+      if (ts.isParenthesizedExpression(right)) return same(left, right.expression);
+      if (ts.isIdentifier(left) && ts.isIdentifier(right))
+        return !!c.binding(left) && c.binding(left) === c.binding(right);
+      return (
+        ts.isPropertyAccessExpression(left) &&
+        ts.isPropertyAccessExpression(right) &&
+        left.name.text === right.name.text &&
+        same(left.expression, right.expression)
+      );
+    };
+    /**
+     * True conjunctions and false disjunctions establish every constituent comparison.
+     */
+    const condition = (expression: ts.Node, truthy: boolean): void => {
+      if (ts.isParenthesizedExpression(expression)) return condition(expression.expression, truthy);
+      if (
+        ts.isPrefixUnaryExpression(expression) &&
+        expression.operator === ts.SyntaxKind.ExclamationToken
+      )
+        return condition(expression.operand, !truthy);
+      if (!ts.isBinaryExpression(expression)) return;
+      const operator = expression.operatorToken.kind;
+      if (
+        (truthy && operator === ts.SyntaxKind.AmpersandAmpersandToken) ||
+        (!truthy && operator === ts.SyntaxKind.BarBarToken)
+      ) {
+        condition(expression.left, truthy);
+        condition(expression.right, truthy);
+      }
+      if (
+        operator !== ts.SyntaxKind.EqualsEqualsEqualsToken &&
+        operator !== ts.SyntaxKind.ExclamationEqualsEqualsToken
+      )
+        return;
+      for (const [member, literal] of [
+        [expression.left, expression.right],
+        [expression.right, expression.left],
+      ]) {
+        if (
+          !ts.isPropertyAccessExpression(member) ||
+          !same(member.expression, node) ||
+          !ts.isStringLiteralLike(literal)
+        )
+          continue;
+        constraints.push({
+          key: member.name.text,
+          value: literal.text,
+          equal: truthy === (operator === ts.SyntaxKind.EqualsEqualsEqualsToken),
+        });
+      }
+    };
+    /**
+     * A terminating preceding guard constrains statements that can still execute in its block.
+     */
+    const exits = (statement: ts.Statement): boolean =>
+      ts.isReturnStatement(statement) ||
+      ts.isThrowStatement(statement) ||
+      (ts.isBlock(statement) &&
+        !!statement.statements.length &&
+        exits(statement.statements.at(-1)!));
+    let child = node;
+    for (
+      let parent = node.parent;
+      parent && !ts.isFunctionLike(parent);
+      child = parent, parent = parent.parent
+    ) {
+      if (ts.isIfStatement(parent)) {
+        if (child === parent.thenStatement) condition(parent.expression, true);
+        if (child === parent.elseStatement) condition(parent.expression, false);
+      }
+      if (ts.isConditionalExpression(parent)) {
+        if (child === parent.whenTrue) condition(parent.condition, true);
+        if (child === parent.whenFalse) condition(parent.condition, false);
+      }
+      if (ts.isBlock(parent))
+        for (const statement of parent.statements) {
+          if (statement === child) break;
+          if (
+            ts.isIfStatement(statement) &&
+            !statement.elseStatement &&
+            exits(statement.thenStatement)
+          )
+            condition(statement.expression, false);
+        }
+    }
+    return constraints;
+  }
+
+  /**
+   * Unknown discriminants retain their gap; only contradicted literal source objects are excluded.
+   */
+  function narrowed(
+    node: ts.Node,
+    initializer: ts.Node,
+    path: readonly string[],
+    seen: Set<string>,
+    awaited: boolean,
+  ): SourceValue[] | undefined {
+    const constraints = path.length ? discriminants(node) : [];
+    if (!constraints.length) return resolve(initializer, path, seen, awaited);
+    const values = resolve(initializer, [], seen, awaited);
+    if (!values) return;
+    const selected = values.filter(
+      (value) =>
+        !constraints.some((constraint) => {
+          const actual = resolve(value.node, [constraint.key], seen);
+          const literals = actual?.map((item) => c.value(item.node));
+          return (
+            literals?.length &&
+            literals.every(
+              (literal) =>
+                literal !== undefined &&
+                (constraint.equal ? literal !== constraint.value : literal === constraint.value),
+            )
+          );
+        }),
+    );
+    const members = selected.map<SourceValue[] | undefined>((value) =>
+      value.absent
+        ? [{ ...value, absentPath: path.length }]
+        : resolve(value.node, path, seen, awaited)?.map((item) => ({
+            ...item,
+            origin: value.origin ?? item.origin,
+          })),
+    );
+    return members.every((value) => value !== undefined)
+      ? members.flatMap((value) => value!)
+      : undefined;
+  }
 
   /**
    * Source factories retain nullish and implicit returns as values instead of losing guarded paths.
@@ -219,6 +384,7 @@ export function sourceValues(
         const values =
           item.absent &&
           !item.absentNull &&
+          !item.absentFalsy &&
           (item.absentPath ?? 0) === path.length &&
           node.initializer
             ? resolve(node.initializer, path, seen)
@@ -333,6 +499,26 @@ export function sourceValues(
         }
         return yes && no ? [...yes, ...no] : undefined;
       }
+      if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+      ) {
+        const left = c.type(node.left);
+        const boolean =
+          left &&
+          (left.isUnion() ? left.types : [left]).every(
+            (type) => !!(type.flags & ts.TypeFlags.BooleanLike),
+          );
+        if (boolean) {
+          const values = resolve(node.right, path, visited, awaited);
+          return (
+            values && [
+              ...values,
+              { node: node.left, absent: true, absentFalsy: true, absentPath: path.length },
+            ]
+          );
+        }
+      }
       if (ts.isPropertyAccessExpression(node)) {
         const values = resolve(node.expression, [node.name.text, ...path], visited);
         const target = !path.length && c.target(node);
@@ -346,7 +532,7 @@ export function sourceValues(
         return path.length ? member(node, path, visited) : [{ node }];
       const binding = c.binding(node);
       if (binding && ts.isVariableDeclaration(binding) && immutable(binding) && binding.initializer)
-        return resolve(binding.initializer, path, visited, awaited);
+        return narrowed(node, binding.initializer, path, visited, awaited);
       if (binding && ts.isParameter(binding)) return parameter(binding, path, visited);
       if (
         binding &&
