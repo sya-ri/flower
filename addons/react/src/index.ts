@@ -1,4 +1,6 @@
 import ts from "typescript";
+import type { GraphNode } from "flower-code-analysis";
+import { reactProps, type ReactTarget } from "./props.ts";
 import {
   createTypeScriptAdapter,
   walk,
@@ -157,6 +159,82 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
   }
 
   /**
+   * Memo and ref wrappers preserve the supplied component's source body and prop identity.
+   */
+  function component(node: ts.Node, seen = new Set<ts.Node>()): GraphNode | undefined {
+    if (seen.has(node)) return;
+    seen.add(node);
+    const direct = c.target(node);
+    if (direct) return direct;
+    if (
+      ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isNonNullExpression(node)
+    )
+      return component(node.expression, seen);
+    if (
+      ts.isCallExpression(node) &&
+      ["memo", "forwardRef"].includes(api(node.expression) ?? "") &&
+      node.arguments[0]
+    )
+      return component(node.arguments[0], seen);
+    const declaration = c.declaration(node);
+    if (
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      immutable(declaration) &&
+      declaration.initializer
+    )
+      return component(declaration.initializer, seen);
+  }
+
+  /**
+   * Hook-returned callables retain external runtime identity and supplied reducer implementations.
+   */
+  function callable(
+    node: ts.Node,
+    resolve: (node: ts.Node) => ReactTarget[] | undefined,
+  ): ReactTarget[] | undefined {
+    const result = returned(node);
+    if (!result) return;
+    const [factory, initializer] = result;
+    if (["useCallback", "useEffectEvent", "cache"].includes(factory))
+      return initializer.arguments[0] ? resolve(initializer.arguments[0]) : undefined;
+    const location = c.location(initializer);
+    const boundary = c.addNode("external", `react::${factory} returned function`, initializer, {
+      id: `react-return:${location.file}:${location.line}:${location.column}:${factory}`,
+      runtime: "library",
+      layer: "library",
+      properties: {
+        sourceRole: "reference",
+        libraryModule: "react",
+        libraryExport: factory,
+        returnedFunction: true,
+        implementationCaptured: false,
+      },
+    });
+    const reducer = ["useReducer", "useActionState"].includes(factory)
+      ? initializer.arguments[0]
+      : factory === "useOptimistic"
+        ? initializer.arguments[1]
+        : undefined;
+    if (reducer)
+      for (const value of resolve(reducer) ?? [])
+        if (!value.origin)
+          c.addEdge(
+            boundary,
+            value.target,
+            reducer,
+            "callback",
+            "inferred",
+            "react-hook-return-callback",
+          );
+    return [{ target: boundary }];
+  }
+
+  const props = reactProps(c, component, callable);
+
+  /**
    * Preserve potential callback execution and distinguish missing application targets from known hooks.
    */
   function callback(
@@ -166,9 +244,8 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
     required = true,
   ) {
     if (!argument) return;
-    const target = c.target(argument);
-    if (target) c.addEdge(c.owner(call), target, argument, "callback", "inferred", evidence);
-    else if (required)
+    if (props.connect(call, argument, evidence)) return;
+    if (required)
       c.fragment.unresolved.push({
         from: c.owner(call).id,
         ...c.location(argument),
@@ -183,6 +260,7 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
      * Record React provenance and callbacks before generic unresolved-call extraction.
      */
     prepare() {
+      props.prepare();
       for (const file of c.files) {
         let count = 0;
         walk(file, (node) => {
@@ -191,6 +269,18 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
           if (name) {
             recognized.add(node);
             count++;
+            const boundary = c.addNode("external", `react::${name}`, node, {
+              id: `library:${c.source(node).projectId}:react:${name}`,
+              runtime: "library",
+              layer: "library",
+              properties: {
+                sourceRole: "reference",
+                libraryModule: "react",
+                libraryExport: name,
+                implementationCaptured: false,
+              },
+            });
+            c.addEdge(c.owner(node), boundary, node, "library", "resolved", "react-api");
             for (const index of callbacks[name] ?? [])
               callback(node, node.arguments[index], "react-hook-callback");
             if (name === "useState" || name === "createElement")
@@ -202,6 +292,7 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
           recognized.add(node);
           count++;
           const [factory, initializer] = result;
+          props.connect(node, node.expression, "react-returned-function");
           if (
             ["useReducer", "useActionState", "useCallback", "useEffectEvent", "cache"].includes(
               factory,
@@ -227,7 +318,7 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
      * Suppress generic gaps only for calls whose React origin was established during preparation.
      */
     call(node) {
-      return recognized.has(node);
+      return recognized.has(node) || props.call(node);
     },
   };
 }

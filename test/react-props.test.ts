@@ -1,0 +1,136 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
+import { resolve } from "node:path";
+import { analyze, trace } from "../src/index.ts";
+import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
+import { reactRules } from "../addons/react/src/index.ts";
+import { jsxRules, jsxExtensions } from "../addons/jsx/src/index.ts";
+import { sourceWorkspace } from "./helpers.ts";
+
+test("React callback props cross memo, ref wrappers, aliases, and nested component forwarding", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": `import{memo,forwardRef,useCallback,useState}from'react';function persist(){return 1}function Field({onChange:commit}){return <button onClick={()=>commit()}/>}const MemoField=memo(Field);const Wrapped=forwardRef(({onSave},ref)=><MemoField onChange={onSave}/>);function Setter({onChange}){return <button onClick={()=>onChange(1)}/>}export function Screen(){const save=useCallback(()=>persist(),[]);const [value,setValue]=useState(0);return <><Wrapped onSave={save}/><Setter onChange={setValue}/></>}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  const screen = snapshot.nodes.find((node) => node.label === "Screen")!;
+  const path = trace(snapshot, screen.id, "down");
+  assert.ok(snapshot.nodes.some((node) => node.label === "persist" && path.nodes.has(node.id)));
+  assert.ok(
+    snapshot.nodes.some(
+      (node) =>
+        node.properties?.libraryExport === "useState" &&
+        node.properties.returnedFunction === true &&
+        path.nodes.has(node.id),
+    ),
+  );
+  assert.ok(snapshot.edges.some((edge) => edge.evidence === "react-wrapped-component"));
+  assert.ok(
+    snapshot.edges.some(
+      (edge) => edge.evidence === "react-prop-callback" && edge.confidence === "inferred",
+    ),
+  );
+  assert.ok(
+    !snapshot.unresolved.some((item) => ["commit", "onChange", "onSave"].includes(item.expression)),
+  );
+});
+
+test("prop defaults and explicit override order resolve while opaque spreads and mutable aliases remain unknown", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": `function save(){return 1}function Default({onSave=save}){onSave();return null}function Good({onSave}){onSave();return null}function Bad({onSave}){onSave();return null}function Mutable({onSave}){onSave();return null}export function Screen(opaque){let handler=save;return <><Default/><Good {...opaque} onSave={save}/><Bad onSave={save} {...opaque}/><Mutable onSave={handler}/></>}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  for (const label of ["Default", "Good"]) {
+    const node = snapshot.nodes.find((node) => node.label === label)!;
+    assert.ok(!snapshot.unresolved.some((item) => item.from === node.id), label);
+  }
+  for (const label of ["Bad", "Mutable"]) {
+    const node = snapshot.nodes.find((node) => node.label === label)!;
+    assert.ok(
+      snapshot.unresolved.some((item) => item.from === node.id && item.expression === "onSave"),
+      label,
+    );
+    assert.ok(
+      !snapshot.edges.some(
+        (edge) => edge.from === node.id && edge.evidence === "react-prop-callback",
+      ),
+    );
+  }
+});
+
+test("destructured aliases, rest props, and reducer dispatch retain the actual application callback", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": `import{useReducer}from'react';function persist(){return 1}function reducer(state,action){persist();return state}function Leaf(props:{onSave:()=>void}){const {onSave:save}=props;save();return null}function Middle({label,...rest}){return <Leaf {...rest}/>}export function Screen(){const [state,dispatch]=useReducer(reducer,0);return <Middle label='one' onSave={dispatch}/>}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  const leaf = snapshot.nodes.find((node) => node.label === "Leaf")!;
+  const bindings = snapshot.nodes.filter(
+    (node) => node.properties?.callbackBinding === true && node.properties.callOwnerId === leaf.id,
+  );
+  assert.ok(bindings.length);
+  const path = trace(
+    snapshot,
+    bindings.map((node) => node.id),
+    "down",
+  );
+  assert.ok(snapshot.nodes.some((node) => node.label === "reducer" && path.nodes.has(node.id)));
+  assert.ok(snapshot.nodes.some((node) => node.label === "persist" && path.nodes.has(node.id)));
+  assert.ok(!snapshot.unresolved.some((item) => item.from === leaf.id));
+});
+
+test("React executable overlays replace generic gaps at hook and prop call sites", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": `import{useState,useCallback}from'react';function persist(){return 1}function Child({onSave}){return <button onClick={()=>onSave()}/>}export function Screen(){const [value,setValue]=useState(0);const save=useCallback(()=>persist(),[]);setValue(1);save();return <Child onSave={save}/>}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([], jsxExtensions)],
+    config: {
+      addons: ["jsx", "react"].map((id) => ({
+        id,
+        command: [process.execPath, resolve(`addons/${id}/dist/cli.js`)],
+        extensions: [".ts", ".tsx"],
+      })),
+    },
+    allowAddons: true,
+  });
+  assert.equal(snapshot.unresolved.length, 0);
+  const screen = snapshot.nodes.find((node) => node.label === "Screen")!;
+  const path = trace(snapshot, screen.id, "down");
+  assert.ok(snapshot.nodes.some((node) => node.label === "persist" && path.nodes.has(node.id)));
+  assert.ok(snapshot.edges.some((edge) => edge.evidence === "react-returned-function"));
+  assert.ok(snapshot.edges.some((edge) => edge.evidence === "react-prop-callback"));
+});
+
+test("shared components and memoized prop callbacks do not connect unrelated screen APIs", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": `import{useCallback}from'react';function apiA(){return 1}function apiB(){return 2}function Child({onSave}){const action=useCallback(onSave,[]);return <button onClick={()=>action()}/>}export function ScreenA(){const save=()=>apiA();return <Child onSave={save}/>}export function ScreenB(){const save=()=>apiB();return <Child onSave={save}/>}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  const a = snapshot.nodes.find((node) => node.label === "ScreenA")!;
+  const b = snapshot.nodes.find((node) => node.label === "ScreenB")!;
+  const apiA = snapshot.nodes.find((node) => node.label === "apiA")!;
+  const apiB = snapshot.nodes.find((node) => node.label === "apiB")!;
+  const downA = trace(snapshot, a.id, "down");
+  const downB = trace(snapshot, b.id, "down");
+  assert.ok(downA.nodes.has(apiA.id));
+  assert.ok(!downA.nodes.has(apiB.id));
+  assert.ok(downB.nodes.has(apiB.id));
+  assert.ok(!downB.nodes.has(apiA.id));
+  const up = trace(snapshot, apiA.id, "up");
+  assert.ok(up.nodes.has(a.id));
+  assert.ok(!up.nodes.has(b.id));
+  assert.equal(snapshot.unresolved.length, 0);
+});

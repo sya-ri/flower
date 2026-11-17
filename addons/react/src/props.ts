@@ -1,0 +1,364 @@
+import ts from "typescript";
+import type { GraphNode } from "flower-code-analysis";
+import { walk, expressionLabel, type TypeScriptContext } from "@flower-code-analysis/typescript";
+
+/**
+ * A callable retains the captured JSX caller that supplied it through component forwarding.
+ */
+export interface ReactTarget {
+  /**
+   * Source implementation or an explicitly modeled React runtime callable.
+   */
+  target: GraphNode;
+
+  /**
+   * Outermost captured JSX usage supplying the callback value.
+   */
+  origin?: ts.JsxOpeningElement | ts.JsxSelfClosingElement;
+}
+
+/**
+ * Match callback props to captured component usages, retaining uncertainty for opaque overrides.
+ */
+export function reactProps(
+  c: TypeScriptContext,
+  component: (node: ts.Node) => GraphNode | undefined,
+  returned: (
+    node: ts.Node,
+    resolve: (node: ts.Node) => ReactTarget[] | undefined,
+  ) => ReactTarget[] | undefined,
+) {
+  const uses = new Map<string, (ts.JsxOpeningElement | ts.JsxSelfClosingElement)[]>();
+  const implementations = new Map<string, ts.SignatureDeclaration>();
+  const resolvedProps = new Map<string, ReactTarget[]>();
+
+  /**
+   * Accept immutable aliases without following reassigned local function values.
+   */
+  const immutable = (node: ts.VariableDeclaration) =>
+    ts.isVariableDeclarationList(node.parent) && !!(node.parent.flags & ts.NodeFlags.Const);
+
+  /**
+   * Static property identities do not evaluate computed expressions or call target code.
+   */
+  const name = (node: ts.PropertyName | ts.BindingName) =>
+    ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isNumericLiteral(node)
+      ? node.text
+      : ts.isComputedPropertyName(node) && ts.isStringLiteralLike(node.expression)
+        ? node.expression.text
+        : undefined;
+
+  /**
+   * Ordinary SDK method calls belong to the language analyzer, not prop invocation modeling.
+   */
+  function inputValue(node: ts.Node, seen = new Set<ts.Node>()): boolean {
+    if (seen.has(node)) return false;
+    seen.add(node);
+    if (
+      ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isNonNullExpression(node) ||
+      ts.isPropertyAccessExpression(node) ||
+      ts.isElementAccessExpression(node)
+    )
+      return inputValue(node.expression, seen);
+    const declaration = c.binding(node);
+    if (
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      immutable(declaration) &&
+      declaration.initializer
+    )
+      return inputValue(declaration.initializer, seen);
+    const container =
+      declaration && ts.isBindingElement(declaration) ? declaration.parent.parent : declaration;
+    if (
+      container &&
+      ts.isVariableDeclaration(container) &&
+      immutable(container) &&
+      container.initializer
+    )
+      return inputValue(container.initializer, seen);
+    if (container && ts.isParameter(container)) {
+      const owner = c.target(container.parent);
+      return (
+        !!owner && uses.has(owner.id) && implementations.get(owner.id)?.parameters[0] === container
+      );
+    }
+    return false;
+  }
+
+  /**
+   * Follow a component's captured callers; every possible usage must supply a known callback.
+   */
+  function prop(id: string, key: string, seen: Set<string>): ReactTarget[] | undefined {
+    const identity = `${id}:${key}`;
+    const cached = resolvedProps.get(identity);
+    if (cached) return cached;
+    if (seen.has(identity)) return;
+    const visited = new Set([...seen, identity]);
+    const callers = uses.get(id);
+    if (!callers?.length) return;
+    const parameter = implementations.get(id)?.parameters[0];
+    const fallback =
+      parameter && ts.isObjectBindingPattern(parameter.name)
+        ? parameter.name.elements.find(
+            (item) => !item.dotDotDotToken && name(item.propertyName ?? item.name) === key,
+          )?.initializer
+        : undefined;
+    const results = callers.map((caller) => {
+      /**
+       * Forwarded values keep their supplying caller rather than merging component instances.
+       */
+      const bind = (values: ReactTarget[] | undefined) =>
+        values?.map((value) => ({ ...value, origin: value.origin ?? caller }));
+      for (const attribute of [...caller.attributes.properties].reverse()) {
+        if (ts.isJsxAttribute(attribute) && attribute.name.getText() === key) {
+          const value = attribute.initializer;
+          return value && ts.isJsxExpression(value) && value.expression
+            ? bind(targets(value.expression, visited))
+            : undefined;
+        }
+        if (ts.isJsxSpreadAttribute(attribute)) {
+          const result = object(attribute.expression, key, visited);
+          if (result !== null) return bind(result);
+        }
+      }
+      return fallback ? bind(targets(fallback, visited)) : undefined;
+    });
+    if (results.some((result) => result === undefined)) return;
+    const resolved = [
+      ...new Map(
+        results
+          .flatMap((result) => result!)
+          .map((value) => [
+            `${value.target.id}:${value.origin && c.location(value.origin).file}:${value.origin?.getStart()}`,
+            value,
+          ]),
+      ).values(),
+    ];
+    resolvedProps.set(identity, resolved);
+    return resolved;
+  }
+
+  /**
+   * Recover object members in assignment order, including props forwarded by a source component.
+   * Null means absent; undefined means an override could supply an unknown value.
+   */
+  function object(node: ts.Node, key: string, seen: Set<string>): ReactTarget[] | null | undefined {
+    const identity = `object:${c.location(node).file}:${node.getStart()}:${key}`;
+    if (seen.has(identity)) return;
+    const visited = new Set([...seen, identity]);
+    if (
+      ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isNonNullExpression(node)
+    )
+      return object(node.expression, key, visited);
+    if (ts.isObjectLiteralExpression(node)) {
+      for (const property of [...node.properties].reverse()) {
+        if (ts.isSpreadAssignment(property)) {
+          const result = object(property.expression, key, visited);
+          if (result !== null) return result;
+        } else {
+          const propertyName = name(property.name);
+          if (propertyName === undefined) return;
+          if (propertyName !== key) continue;
+          return targets(
+            ts.isPropertyAssignment(property)
+              ? property.initializer
+              : ts.isShorthandPropertyAssignment(property)
+                ? property.name
+                : property,
+            visited,
+          );
+        }
+      }
+      return null;
+    }
+    const declaration = c.binding(node);
+    if (
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      immutable(declaration) &&
+      declaration.initializer
+    )
+      return object(declaration.initializer, key, visited);
+    if (declaration && ts.isParameter(declaration)) {
+      const owner = c.target(declaration.parent);
+      if (owner && implementations.get(owner.id)?.parameters[0] === declaration)
+        return prop(owner.id, key, visited);
+    }
+    if (
+      declaration &&
+      ts.isBindingElement(declaration) &&
+      declaration.dotDotDotToken &&
+      ts.isObjectBindingPattern(declaration.parent) &&
+      ts.isParameter(declaration.parent.parent)
+    ) {
+      if (
+        declaration.parent.elements.some(
+          (item) => !item.dotDotDotToken && name(item.propertyName ?? item.name) === key,
+        )
+      )
+        return null;
+      const owner = c.target(declaration.parent.parent.parent);
+      if (owner) return prop(owner.id, key, visited);
+    }
+  }
+
+  /**
+   * Resolve source functions, supported React callable returns, and callback forwarding chains.
+   */
+  function targets(node: ts.Node, seen: Set<string>): ReactTarget[] | undefined {
+    const identity = `value:${c.location(node).file}:${node.getStart()}`;
+    if (seen.has(identity)) return;
+    const visited = new Set([...seen, identity]);
+    const target = c.target(node);
+    if (target) return [{ target }];
+    if (
+      ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isNonNullExpression(node)
+    )
+      return targets(node.expression, visited);
+    const hook = returned(node, (value) => targets(value, visited));
+    if (hook) return hook;
+    const library = c.libraryTarget(node);
+    if (library) return [{ target: library }];
+    if (ts.isPropertyAccessExpression(node))
+      return object(node.expression, node.name.text, visited) ?? undefined;
+    const declaration = c.binding(node);
+    if (
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      immutable(declaration) &&
+      declaration.initializer
+    )
+      return targets(declaration.initializer, visited);
+    if (
+      declaration &&
+      ts.isBindingElement(declaration) &&
+      !declaration.dotDotDotToken &&
+      ts.isObjectBindingPattern(declaration.parent)
+    ) {
+      const key = name(declaration.propertyName ?? declaration.name);
+      if (key === undefined) return;
+      if (ts.isParameter(declaration.parent.parent)) {
+        const owner = c.target(declaration.parent.parent.parent);
+        if (owner) return prop(owner.id, key, visited);
+      } else if (
+        ts.isVariableDeclaration(declaration.parent.parent) &&
+        immutable(declaration.parent.parent) &&
+        declaration.parent.parent.initializer
+      )
+        return object(declaration.parent.parent.initializer, key, visited) ?? undefined;
+    }
+  }
+
+  return {
+    /**
+     * Contextual bindings keep shared component callbacks from joining unrelated screen callers.
+     */
+    connect(call: ts.CallExpression, value: ts.Node, evidence: string): boolean {
+      const resolved = targets(value, new Set());
+      if (!resolved?.length) return false;
+      const owner = c.owner(call);
+      const location = c.location(value);
+      const occurrence = call.expression === value ? call : value;
+      let input: GraphNode | undefined;
+      for (const flow of resolved) {
+        if (!flow.origin) {
+          c.addEdge(owner, flow.target, occurrence, "callback", "inferred", evidence);
+          continue;
+        }
+        input ??= c.addNode("function", `${expressionLabel(value)} callback input`, value, {
+          id: `react-input:${owner.id}:${location.file}:${location.line}:${location.column}`,
+          properties: {
+            display: "detail",
+            sourceRole: "reference",
+            callbackInput: true,
+            callOwnerId: owner.id,
+          },
+        });
+        c.addEdge(owner, input, occurrence, "reference", "inferred", "react-callback-input");
+        const origin = c.location(flow.origin);
+        const binding = c.addNode("function", `${expressionLabel(value)} bound callback`, value, {
+          id: `react-binding:${input.id}:${origin.file}:${origin.line}:${origin.column}:${flow.target.id}`,
+          properties: {
+            display: "detail",
+            sourceRole: "reference",
+            callbackBinding: true,
+            inputId: input.id,
+            callOwnerId: owner.id,
+            bindingFile: origin.file,
+            bindingLine: origin.line,
+          },
+        });
+        c.addEdge(
+          c.owner(flow.origin),
+          binding,
+          flow.origin,
+          "reference",
+          "inferred",
+          "react-prop-binding",
+        );
+        c.addEdge(binding, flow.target, occurrence, "callback", "inferred", evidence);
+      }
+      return true;
+    },
+    /**
+     * Record component identities and JSX uses before resolving any callback invocation.
+     */
+    prepare() {
+      for (const file of c.files)
+        walk(file, (node) => {
+          if (
+            ts.isFunctionDeclaration(node) ||
+            ts.isFunctionExpression(node) ||
+            ts.isArrowFunction(node) ||
+            ts.isMethodDeclaration(node)
+          ) {
+            const target = c.target(node);
+            if (target) implementations.set(target.id, node);
+          }
+          if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+            const target = component(node.tagName);
+            if (!target) return;
+            const callers = uses.get(target.id) ?? [];
+            callers.push(node);
+            uses.set(target.id, callers);
+            if (!c.target(node.tagName))
+              c.addEdge(
+                c.owner(node),
+                target,
+                node,
+                "reference",
+                "inferred",
+                "react-wrapped-component",
+              );
+          }
+        });
+    },
+    /**
+     * Complete captured prop bindings contribute inferred application callback edges.
+     */
+    call(node: ts.CallExpression): boolean {
+      if (c.target(node.expression) || !inputValue(node.expression)) return false;
+      if (!this.connect(node, node.expression, "react-prop-callback")) return false;
+      for (const argument of node.arguments) {
+        const target = c.target(argument);
+        if (target)
+          c.addEdge(
+            c.owner(node),
+            target,
+            argument,
+            "reference",
+            "inferred",
+            "react-prop-argument",
+          );
+      }
+      return true;
+    },
+  };
+}

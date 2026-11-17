@@ -36,6 +36,8 @@ TypeScript uses each source scope's `tsconfig` compiler libraries, including exp
 
 Declared external imports and Node built-ins appear as library boundary nodes with `implementationCaptured: false`. These edges identify a dependency, not its internal behavior. Workspace packages, missing relative imports, computed members, and opaque factory returns remain unresolved. Middleware registration also retains source callbacks as separate inferred paths. Framework overlays take precedence when they can extract a more specific API or storage relationship.
 
+Callable SDK values can retain their selected declaration owner and an immutable factory's source occurrence. An application callback field does not become a library implementation just because its type comes from a dependency. Such inputs still need source value-flow evidence.
+
 Commands run without a shell. Because configuration can name executables, execution requires `--allow-addons`. Inspect the configured commands before enabling them. The core never executes analyzed application code or build configuration.
 
 ## Available packages
@@ -76,6 +78,10 @@ The Cloudflare executable selects its own public Worker runtime declarations. Co
 Select dependency declarations explicitly with `flower-npm-types --package hono --package @tanstack/react-router`. The add-on follows installed declaration references, records package versions, and keeps missing selections visible as `DEPENDENCY_TYPES_MISSING`. It never installs packages or imports their implementations. `--dependency-root /path/to/installed/workspace` selects an existing dependency cache; verify the recorded versions against the target's lockfile. Composed adapters can use `npmDeclarations(...).declarations` as declaration providers. These signatures establish typed dependency boundaries, not implementation coverage.
 
 ## Boundary extraction
+
+React follows callback props across captured JSX usages, immutable aliases, prop defaults, ordered spreads, and `memo` / `forwardRef` wrappers. Unknown overrides and reassigned aliases remain unresolved. Bindings are attached to their supplying caller, so shared components do not connect unrelated screens to each other's APIs. Hook-returned setters and dispatch functions keep explicit React boundaries and known reducer references.
+
+Shared component definitions reference formal callback inputs. Contextual function nodes expose `callbackBinding`, `inputId`, `callOwnerId`, `bindingFile`, and `bindingLine` properties. To inspect a shared function's callback dependencies, trace its contextual bindings by `callOwnerId`; a definition-level traversal alone does not select a caller's prop value.
 
 Relative HTTP URLs prefer matching routes owned by the caller's service. Explicit target services and candidate scopes remain authoritative; duplicate routes within a service stay ambiguous.
 

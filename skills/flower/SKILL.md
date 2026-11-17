@@ -48,6 +48,8 @@ Run the language add-on before framework overlays, using the same source files a
 
 With separate executables, run `cloudflare` before `hono` so configured bound HTTP transports are available when client calls are analyzed. Composed TypeScript rules share preparation evidence. Include `react` for hook and state-update paths independently of `jsx` syntax analysis.
 
+React callback props keep their captured JSX caller context. When investigating a shared function, include nodes with `callbackBinding: true` and a matching `callOwnerId`; trace those bindings to inspect the supplied callbacks. Formal callback input nodes alone do not select a caller's value. SDK callback types are not proof that a callback's implementation belongs to that SDK.
+
 Match the Python interpreter to the syntax used by the target. `FLOWER_PYTHON` can select an interpreter explicitly. No target imports, build scripts, or application code need to execute for static analysis.
 
 ## Collect and query evidence
