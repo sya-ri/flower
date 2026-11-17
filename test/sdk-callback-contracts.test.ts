@@ -8,6 +8,42 @@ import { betterAuthRules } from "../addons/better-auth/src/index.ts";
 import { milkdownRules } from "../addons/milkdown/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
+test("provider registry arrays retain mapped SDK members and appended source implementations", async (t) => {
+  const provider = await sourceWorkspace({
+    "index.d.ts": `declare module 'better-auth'{export interface OAuthProvider{getUserInfo():unknown}export interface Plugin{init(context:{socialProviders:OAuthProvider[]}):{context:{socialProviders:OAuthProvider[]}}}export function betterAuth(options:{plugins:Plugin[]}):unknown}`,
+  });
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "application",
+      dependencies: { "better-auth": "1.0.0" },
+    }),
+    "main.ts": `import{betterAuth}from'better-auth';import type{Plugin}from'better-auth';const extra={getUserInfo(){return null}};const first:Plugin={init(ctx){return{context:{socialProviders:[...ctx.socialProviders.map(provider=>provider),extra]}}}};const second:Plugin={init(ctx){return{context:{socialProviders:ctx.socialProviders.map(provider=>{provider.getUserInfo();return provider})}}}};betterAuth({plugins:[first,second]})`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [betterAuthRules],
+        undefined,
+        [],
+        [{ name: "better-auth", root: provider, files: ["index.d.ts"] }],
+      ),
+    ],
+  });
+  assert.ok(!snapshot.unresolved.some((item) => item.expression === "provider.getUserInfo"));
+  const target = snapshot.nodes.find(
+    (node) => node.kind === "function" && node.label === "getUserInfo",
+  )!;
+  assert.ok(
+    snapshot.edges.some(
+      (edge) => edge.to === target.id && edge.evidence === "typescript-source-value",
+    ),
+  );
+});
+
 test("mutated provider inputs and mixed application invocations preserve registry uncertainty", async (t) => {
   const provider = await sourceWorkspace({
     "index.d.ts": `declare module 'better-auth'{export interface OAuthProvider{getUserInfo():unknown}export interface Plugin{init(context:{socialProviders:OAuthProvider[]}):{context:{socialProviders:OAuthProvider[]}}}export function betterAuth(options:{plugins:Plugin[]}):unknown}`,

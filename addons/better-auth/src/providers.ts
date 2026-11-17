@@ -250,14 +250,56 @@ export function authProviders(
                     known = false;
                     continue;
                   }
-                  for (const registry of registries) {
-                    if (registry.absent) continue;
-                    const mapping = registryMap(registry.node, parameter);
+                  /**
+                   * Literal registry arrays can combine mapped SDK elements with captured custom providers.
+                   */
+                  function registry(node: ts.Node, seen = new Set<ts.Node>()): void {
+                    if (!parameter || !initializer) {
+                      known = false;
+                      return;
+                    }
+                    if (seen.has(node)) {
+                      known = false;
+                      return;
+                    }
+                    const visited = new Set([...seen, node]);
+                    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node))
+                      return registry(node.expression, visited);
+                    if (
+                      ts.isPropertyAccessExpression(node) &&
+                      node.name.text === "socialProviders" &&
+                      c.binding(node.expression) === parameter
+                    )
+                      return;
+                    if (ts.isArrayLiteralExpression(node)) {
+                      for (const element of node.elements) {
+                        if (ts.isSpreadElement(element)) {
+                          registry(element.expression, visited);
+                          continue;
+                        }
+                        const supplied = c.values(element);
+                        if (!supplied) {
+                          known = false;
+                          continue;
+                        }
+                        for (const value of supplied) {
+                          if (
+                            ts.isObjectLiteralExpression(value.node) ||
+                            (ts.isCallExpression(value.node) &&
+                              c.libraryTarget(value.node.expression))
+                          )
+                            candidates.push(value.node);
+                          else known = false;
+                        }
+                      }
+                      return;
+                    }
+                    const mapping = registryMap(node, parameter);
                     const mapper = mapping?.arguments[0] && callback(mapping.arguments[0]);
                     const provider = mapper?.parameters[0];
                     if (!mapper || !provider) {
                       known = false;
-                      continue;
+                      return;
                     }
                     if (!known || c.callSites(initializer).length || mutated(mapper, provider))
                       blocked.add(provider);
@@ -270,6 +312,7 @@ export function authProviders(
                       else known = false;
                     }
                   }
+                  for (const value of registries) if (!value.absent) registry(value.node);
                 }
               }
             }
