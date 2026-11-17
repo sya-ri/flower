@@ -1,7 +1,7 @@
 import ts from "typescript";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import { portable } from "flower-code-analysis";
+import { portable, configurationInput } from "flower-code-analysis";
 import type { TypeScriptContext } from "@flower-code-analysis/typescript";
 
 /**
@@ -112,6 +112,11 @@ export function cloudflareConfigurations(
         break;
       }
       const parsed = ts.parseConfigFileTextToJson(filename, text);
+      const input = configurationInput(c.workspace.root, filename, text);
+      if (input) {
+        c.fragment.inputs ??= [];
+        c.fragment.inputs.push(input);
+      }
       deployment = { root: portable(path) || ".", name: "", bindings: new Map() };
       if (parsed.error || !record(parsed.config) || typeof parsed.config.name !== "string") {
         c.fragment.diagnostics.push({

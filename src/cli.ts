@@ -7,6 +7,7 @@ import { parseConfig, loadConfig } from "./workspace.ts";
 import { parseSnapshot } from "./model.ts";
 import { inspect, trace, unresolvedSummary } from "./graph.ts";
 import { renderReport } from "./report.ts";
+import { checkFreshness } from "./provenance.ts";
 
 /**
  * CLI output remains JSON; human-facing visualization is a separate standalone artifact.
@@ -17,6 +18,7 @@ const help = `FLOWer
   flower render <snapshot.json> [--out flower.html]
   flower trace <snapshot.json> <node-id> [--direction up|down|both]
   flower inspect <snapshot.json> [--node node-id | --unresolved]
+  flower freshness <snapshot.json> [root] [--config flower.config.json]
 
 Analyzers and protocol resolvers are optional add-ons; see docs/addons.md.
 --details embeds analyzed source. Default reports and JSON contain locations only.
@@ -101,7 +103,9 @@ async function main(args: string[]) {
           ? ["direction"]
           : command === "inspect"
             ? ["node", "unresolved"]
-            : [];
+            : command === "freshness"
+              ? ["config"]
+              : [];
   for (const flag of flags.keys())
     if (!allowed.includes(flag)) throw new Error(`--${flag} is not valid for ${command}`);
   if (command === "analyze") {
@@ -141,9 +145,20 @@ async function main(args: string[]) {
     );
     return;
   }
-  if (!["render", "trace", "inspect"].includes(command) || !positionals[0])
+  if (!["render", "trace", "inspect", "freshness"].includes(command) || !positionals[0])
     throw new Error(`Unknown or incomplete command: ${command}\n${help}`);
   const snapshot = parseSnapshot(JSON.parse(await readFile(positionals[0], "utf8")));
+  if (command === "freshness") {
+    if (positionals.length > 2)
+      throw new Error("freshness accepts a snapshot and optional source root");
+    const path = flags.get("config");
+    const config =
+      typeof path === "string" ? parseConfig(JSON.parse(await readFile(path, "utf8"))) : undefined;
+    const result = await checkFreshness(snapshot, positionals[1] ?? process.cwd(), config);
+    console.log(JSON.stringify(result, null, 2));
+    process.exitCode = result.status === "changed" ? 2 : result.status === "unavailable" ? 3 : 0;
+    return;
+  }
   if (command === "render") {
     if (positionals.length !== 1) throw new Error("render accepts one snapshot file");
     console.log(

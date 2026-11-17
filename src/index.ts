@@ -16,3 +16,4 @@ export type { ResolverConfig } from "./workspace.ts";
 export { portable, within } from "./workspace.ts";
 export { runProcess } from "./addon.ts";
 export { emptyFragment } from "./analysis-types.ts";
+export { checkFreshness, fingerprint, inputDigest, configurationInput } from "./provenance.ts";

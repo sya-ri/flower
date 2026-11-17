@@ -88,6 +88,10 @@ export interface BoundaryRequest extends SourceLocation {
  */
 export interface AnalysisFragment {
   /**
+   * Optional fingerprints of declarative inputs read by this analyzer without adding source coverage.
+   */
+  inputs?: import("./model.ts").CapturedInput[];
+  /**
    * New definitions contributed by this analyzer; do not repeat earlier nodes.
    */
   nodes: GraphNode[];
@@ -122,6 +126,10 @@ export interface AnalysisFragment {
  * Later languages implement this interface and participate in the same linking pass.
  */
 export interface LanguageAdapter {
+  /**
+   * Optional implementation version included in reproducibility metadata.
+   */
+  version?: string;
   /**
    * Coordinator key used to select or disable this analyzer.
    */

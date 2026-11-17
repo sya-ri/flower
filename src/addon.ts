@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { parseConfig, type AddonConfig } from "./workspace.ts";
 import { parseSnapshot } from "./model.ts";
 import type { AnalysisContext, AnalysisFragment, LanguageAdapter } from "./analysis-types.ts";
+import { validCapturedInput } from "./provenance-model.ts";
 
 /**
  * A bounded, versioned stdin/stdout protocol also supports non-JavaScript parsers.
@@ -94,6 +95,11 @@ export function parseFragment(response: unknown, context: AnalysisContext): Anal
   )
     throw new Error("Unsupported analyzer protocolVersion (expected 1)");
   const fragment = envelope.analysis;
+  if (
+    fragment.inputs !== undefined &&
+    (!Array.isArray(fragment.inputs) || !fragment.inputs.every(validCapturedInput))
+  )
+    throw new Error("Invalid analyzer input fingerprints");
   if (
     ![
       fragment.nodes,

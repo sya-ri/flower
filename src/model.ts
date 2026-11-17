@@ -1,8 +1,15 @@
+import { validProvenance, type SnapshotProvenance } from "./provenance-model.ts";
+export type { CapturedInput, SnapshotProvenance } from "./provenance-model.ts";
+
 /**
  * Language adapters exchange source evidence through this versioned format.
  * Paths are relative to the analyzed root; layout and AST objects stay outside it.
  */
 export interface Snapshot {
+  /**
+   * Optional source/configuration identity for reproduction and freshness checks.
+   */
+  provenance?: SnapshotProvenance;
   /**
    * Snapshot format version checked before consuming saved analysis.
    */
@@ -486,6 +493,8 @@ export function parseSnapshot(value: unknown): Snapshot {
     (item.endLine === undefined || (natural(item.endLine) && item.endLine >= item.line));
   if (!record(value) || value.schemaVersion !== 1 || !text(value.project))
     throw new Error("Unsupported FLOWer snapshot (schemaVersion must be 1)");
+  if (value.provenance !== undefined && !validProvenance(value.provenance))
+    throw new Error("Invalid snapshot provenance");
   for (const key of ["projects", "services", "nodes", "edges", "diagnostics", "unresolved"])
     if (!Array.isArray(value[key])) throw new Error(`Invalid snapshot: ${key}`);
   const projects = value.projects as unknown[];

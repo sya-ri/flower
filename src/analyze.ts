@@ -5,6 +5,8 @@ import { configuredResolvers } from "./addon-runtime.ts";
 import { linkRequests, type RequestResolver } from "./link.ts";
 import { parseSnapshot, type Snapshot } from "./model.ts";
 import type { BoundaryRequest, LanguageAdapter } from "./analysis-types.ts";
+import { captureProvenance, mergeCapturedInputs, verifyCapturedInputs } from "./provenance.ts";
+import { validCapturedInput } from "./provenance-model.ts";
 
 /**
  * Applications may supply in-process adapters or trust explicit executable add-ons.
@@ -64,6 +66,16 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     adapters.flatMap((adapter) => [...adapter.extensions]),
   );
   const snapshot: Snapshot = {
+    provenance: await captureProvenance(
+      workspace,
+      config,
+      {
+        extensions: [...new Set(adapters.flatMap((adapter) => [...adapter.extensions]))].sort(),
+        exclude: [...hints.flatMap((hint) => hint?.exclude ?? []), ...(config.exclude ?? [])],
+        includeFiles: config.includeFiles ?? [],
+      },
+      adapters,
+    ),
     schemaVersion: 1,
     project: workspace.name,
     projects: workspace.projects,
@@ -92,6 +104,11 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
       previous: { nodes: [...snapshot.nodes], edges: [...snapshot.edges] },
     });
     snapshot.nodes.push(...fragment.nodes);
+    if (fragment.inputs) {
+      if (!Array.isArray(fragment.inputs) || !fragment.inputs.every(validCapturedInput))
+        throw new Error("Invalid analyzer input fingerprints");
+      mergeCapturedInputs(snapshot.provenance!, fragment.inputs);
+    }
     snapshot.edges.push(...fragment.edges);
     snapshot.diagnostics.push(...fragment.diagnostics);
     snapshot.unresolved.push(...fragment.unresolved);
@@ -200,5 +217,6 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
         .filter((file) => analyzed.has(file.path))
         .map((file) => [file.path, file.text]),
     );
+  await verifyCapturedInputs(workspace.root, snapshot.provenance!);
   return parseSnapshot(snapshot);
 }

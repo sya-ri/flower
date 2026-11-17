@@ -7,7 +7,7 @@ import { reflectionRules } from "./reflection.ts";
 import { collectionRules } from "./collections.ts";
 import { completeFactoryReturns } from "./rules.ts";
 import { readFile } from "node:fs/promises";
-import { listWorkspacePaths } from "flower-code-analysis";
+import { listWorkspacePaths, configurationInput } from "flower-code-analysis";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import {
   edgeId,
@@ -449,6 +449,30 @@ export function createTypeScriptAdapter(
      */
     async analyze(workspace) {
       const fragment = emptyFragment();
+      /**
+       * Compiler configuration and package metadata affect interpretation without counting as source coverage.
+       */
+      const readConfiguration = (filename: string): string | undefined => {
+        const contents = ts.sys.readFile(filename);
+        const input = filename.replaceAll("\\", "/").split("/").includes("node_modules")
+          ? undefined
+          : configurationInput(workspace.root, filename, contents);
+        if (input) {
+          fragment.inputs ??= [];
+          if (!fragment.inputs.some((value) => value.file === input.file))
+            fragment.inputs.push(input);
+        }
+        return contents;
+      };
+      for (const root of new Set([".", ...workspace.projects.map((project) => project.root)]))
+        readConfiguration(resolve(workspace.root, root, "package.json"));
+      for (const filename of [
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        "package-lock.json",
+        "yarn.lock",
+      ])
+        readConfiguration(resolve(workspace.root, filename));
       const sourceByPath = new Map(workspace.files.map((file) => [resolve(file.absolute), file]));
       const modules = await workspaceModules(workspace, sourceByPath);
       const localModule = modules.resolve;
@@ -477,7 +501,7 @@ export function createTypeScriptAdapter(
       for (const [configPath, inputs] of scopes) {
         let options: ts.CompilerOptions = defaults;
         if (configPath) {
-          const config = ts.readConfigFile(configPath, ts.sys.readFile);
+          const config = ts.readConfigFile(configPath, readConfiguration);
           if (config.error)
             fragment.diagnostics.push({
               code: "TSCONFIG",
@@ -487,7 +511,7 @@ export function createTypeScriptAdapter(
           else {
             const result = ts.parseJsonConfigFileContent(
               config.config,
-              ts.sys,
+              { ...ts.sys, readFile: readConfiguration },
               dirname(configPath),
             );
             options = { ...defaults, ...result.options };
@@ -563,7 +587,7 @@ export function createTypeScriptAdapter(
               if (cached) return cached;
             }
             const text =
-              input?.text ?? (standardLibrary(fileName) ? ts.sys.readFile(fileName) : undefined);
+              input?.text ?? (standardLibrary(fileName) ? readConfiguration(fileName) : undefined);
             if (text === undefined) return;
             const file = ts.createSourceFile(fileName, text, languageVersion, true);
             if (!input) declarationSyntax.set(syntaxKey, file);
