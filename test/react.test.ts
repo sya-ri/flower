@@ -91,6 +91,46 @@ test("React event methods require selected React declaration ownership", async (
   );
 });
 
+test("React Aria event operations require their exact declaration contract", async (t) => {
+  const root = await sourceWorkspace({
+    "node_modules/@react-types/shared/package.json": JSON.stringify({
+      name: "@react-types/shared",
+      types: "index.d.ts",
+    }),
+    "node_modules/@react-types/shared/index.d.ts": `export type BaseEvent<T>=T&{continuePropagation():void;onSave:()=>void};export type KeyboardEvent=BaseEvent<{key:string}>;export interface Inputs{continuePropagation():void}`,
+    "main.ts": `import type{KeyboardEvent,Inputs}from'@react-types/shared';export function onKey(event:KeyboardEvent){event.continuePropagation();event.onSave()}export function application(event:Inputs){event.continuePropagation()}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [reactRules],
+        undefined,
+        [],
+        [
+          {
+            name: "@react-types/shared",
+            root: resolve(root, "node_modules/@react-types/shared"),
+            files: ["index.d.ts"],
+          },
+        ],
+      ),
+    ],
+  });
+  assert.equal(
+    snapshot.unresolved.filter((item) => item.expression === "event.continuePropagation").length,
+    1,
+  );
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "event.onSave"));
+  assert.ok(
+    snapshot.nodes.some(
+      (node) =>
+        node.properties?.libraryModule === "@react-types/shared" &&
+        node.properties.libraryExport === "BaseEvent.continuePropagation",
+    ),
+  );
+});
+
 test("custom hooks retain captured useCallback return bodies", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `import{useCallback}from'react';function persist(){}function useSave(){return useCallback(()=>persist(),[])}export function Screen(){const save=useSave();save()}`,

@@ -123,6 +123,23 @@ test("factory member alternatives retain all captured implementations and callba
   );
 });
 
+test("forwarded undefined activates parameter defaults while explicit null preserves absence", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `function save(){}function invoke(callback=save){callback?.()}function forward(callback){invoke(callback)}export function omitted(){forward(undefined)}export function explicitNull(){forward(null)}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  assert.equal(snapshot.unresolved.length, 0);
+  for (const name of ["omitted", "explicitNull"]) {
+    const source = snapshot.nodes.find((node) => node.label === name)!;
+    const path = trace(snapshot, source.id, "down");
+    assert.equal(
+      snapshot.nodes.some((node) => node.label === "save" && path.nodes.has(node.id)),
+      name === "omitted",
+    );
+  }
+});
+
 test("source factories and shorthand members retain captured callable bodies", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `function save(){}function factory(){return{save}}const actions:{save:()=>void}=factory();export function run(){actions.save()}function opaque(operation){operation()}export function unknown(options){opaque(options.save)}export function mutable(){let callback=save;callback()}`,

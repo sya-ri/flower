@@ -215,6 +215,11 @@ export interface TypeScriptRule {
    * Contribute framework-derived static strings without executing the analyzed application.
    */
   value?(node: ts.Node): string | undefined;
+
+  /**
+   * Contribute framework-proven values to source flow without introducing framework names here.
+   */
+  resolveValue?(node: ts.Node, path: readonly string[]): SourceValue[] | undefined;
 }
 
 /**
@@ -1149,6 +1154,7 @@ export function createTypeScriptAdapter(
        * Evaluate supported static strings and templates without executing expressions.
        */
       const valueRules: NonNullable<TypeScriptRule["value"]>[] = [];
+      const resolvedValueRules: NonNullable<TypeScriptRule["resolveValue"]>[] = [];
       const resolvingRuleValues = new Set<ts.Node>();
       /**
        * Combine source literals with exact-occurrence value facts and framework evaluators.
@@ -1413,9 +1419,26 @@ export function createTypeScriptAdapter(
         addNode,
         addEdge,
       };
-      const flows = sourceValues(context);
+      const flows = sourceValues(context, (node, path) => {
+        const candidates = resolvedValueRules
+          .map((rule) => rule(node, path))
+          .filter((value) => value !== undefined);
+        if (!candidates.length) return;
+        const signatures = candidates.map((values) =>
+          JSON.stringify(
+            values
+              .map((value) => [
+                value.target?.id ?? `${location(value.node).file}:${value.node.getStart()}`,
+                value.origin && `${location(value.origin).file}:${value.origin.getStart()}`,
+              ])
+              .sort(),
+          ),
+        );
+        return new Set(signatures).size === 1 ? candidates[0] : undefined;
+      });
       const rules = ruleFactories.map((factory) => factory(context));
       for (const rule of rules) if (rule.value) valueRules.push(rule.value);
+      for (const rule of rules) if (rule.resolveValue) resolvedValueRules.push(rule.resolveValue);
       for (const rule of rules) rule.prepare?.();
       flows.prepare();
       for (const file of parsed.values()) {
@@ -1478,8 +1501,7 @@ export function createTypeScriptAdapter(
             const memberFlow =
               called &&
               ts.isCallExpression(node) &&
-              (ts.isPropertyAccessExpression(node.expression) ||
-                ts.isElementAccessExpression(node.expression)) &&
+              flows.memberAlternatives(node.expression) &&
               new Set(
                 (context.values(node.expression) ?? [])
                   .map((value) => (value.target ?? target(value.node))?.id)

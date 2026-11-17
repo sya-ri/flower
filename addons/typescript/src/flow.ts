@@ -24,12 +24,17 @@ export interface SourceValue {
   /**
    * Outermost captured call supplying this function input.
    */
-  origin?: ts.CallExpression | ts.NewExpression;
+  origin?: ts.CallExpression | ts.NewExpression | ts.JsxOpeningElement | ts.JsxSelfClosingElement;
 
   /**
    * Captured omission or explicit nullish value, without an invented callable implementation.
    */
   absent?: boolean;
+
+  /**
+   * Explicit null does not activate JavaScript parameter defaults.
+   */
+  absentNull?: boolean;
 
   /**
    * Remaining receiver depth at a nullish container; a leaf guard cannot protect its parent.
@@ -45,11 +50,49 @@ export interface SourceValue {
 /**
  * Follow source inputs, object members, and factory returns without executing application code.
  */
-export function sourceValues(c: TypeScriptContext) {
+export function sourceValues(
+  c: TypeScriptContext,
+  frameworkValues: (node: ts.Node, path: readonly string[]) => SourceValue[] | undefined,
+) {
   const callers = new Map<string, (ts.CallExpression | ts.NewExpression)[]>();
   const functions = new Map<string, ts.FunctionLikeDeclaration>();
   const indirect: (ts.CallExpression | ts.NewExpression)[] = [];
   const resolving = new Map<string, number>();
+
+  /**
+   * A compiler member shared by source alternatives needs value flow instead of one representative.
+   */
+  function memberAlternatives(node: ts.Node): boolean {
+    if (!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node)) return false;
+    let receiver: ts.Node = node.expression;
+    const seen = new Set<ts.Node>();
+    while (!seen.has(receiver)) {
+      seen.add(receiver);
+      if (ts.isConditionalExpression(receiver)) return true;
+      if (ts.isCallExpression(receiver) && c.target(receiver.expression)) return true;
+      if (
+        ts.isParenthesizedExpression(receiver) ||
+        ts.isAsExpression(receiver) ||
+        ts.isNonNullExpression(receiver) ||
+        ts.isAwaitExpression(receiver)
+      ) {
+        receiver = receiver.expression;
+        continue;
+      }
+      const binding = c.binding(receiver);
+      if (binding && ts.isVariableDeclaration(binding) && binding.initializer) {
+        receiver = binding.initializer;
+        continue;
+      }
+      break;
+    }
+    const type = c.type(node.expression);
+    if (type?.isUnion()) return true;
+    const name = ts.isPropertyAccessExpression(node)
+      ? node.name.text
+      : node.argumentExpression && c.value(node.argumentExpression);
+    return name !== undefined && (type?.getProperty(name)?.declarations?.length ?? 0) > 1;
+  }
 
   /**
    * Value-flow aliases require immutable local bindings.
@@ -171,10 +214,20 @@ export function sourceValues(c: TypeScriptContext) {
         supplied && !(type && type.flags & ts.TypeFlags.Undefined) ? supplied : node.initializer;
       if (!value)
         return [{ node: supplied ?? node, absent: true, absentPath: path.length, origin: call }];
-      return (
-        value &&
-        resolve(value, path, seen)?.map((item) => ({ ...item, origin: item.origin ?? call }))
-      );
+      const suppliedValues = resolve(value, path, seen);
+      const defaults = suppliedValues?.map((item) => {
+        const values =
+          item.absent &&
+          !item.absentNull &&
+          (item.absentPath ?? 0) === path.length &&
+          node.initializer
+            ? resolve(node.initializer, path, seen)
+            : [item];
+        return values?.map((value) => ({ ...value, origin: item.origin ?? value.origin ?? call }));
+      });
+      return defaults && defaults.every((value) => value !== undefined)
+        ? defaults.flatMap((value) => value!)
+        : undefined;
     });
     return values.every((value) => value !== undefined)
       ? values.flatMap((value) => value!)
@@ -240,16 +293,25 @@ export function sourceValues(c: TypeScriptContext) {
     resolving.set(occurrence, path.length);
     try {
       const visited = new Set([...seen, identity]);
+      const framework = frameworkValues(node, path);
+      if (framework !== undefined) return framework;
       const resolvedMember = path.length ? c.memberTarget(node, path) : undefined;
       if (resolvedMember) return [{ node, target: resolvedMember, type: c.memberType(node, path) }];
       const type = c.type(node);
       if (type && type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))
-        return [{ node, absent: true, absentPath: path.length }];
+        return [
+          {
+            node,
+            absent: true,
+            absentNull:
+              node.kind === ts.SyntaxKind.NullKeyword || !!(type.flags & ts.TypeFlags.Null),
+            absentPath: path.length,
+          },
+        ];
       if (!path.length) {
-        const target =
-          !ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node)
-            ? (c.target(node) ?? c.libraryTarget(node))
-            : c.libraryTarget(node);
+        const target = !memberAlternatives(node)
+          ? (c.target(node) ?? c.libraryTarget(node))
+          : c.libraryTarget(node);
         if (target) return [{ node, target, type: c.type(node) }];
       }
       if (
@@ -543,12 +605,7 @@ export function sourceValues(c: TypeScriptContext) {
       }
       if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
         const target = c.target(node.expression);
-        if (
-          target &&
-          (ts.isPropertyAccessExpression(node.expression) ||
-            ts.isElementAccessExpression(node.expression))
-        )
-          indirect.push(node);
+        if (target && memberAlternatives(node.expression)) indirect.push(node);
         if (!target) {
           indirect.push(node);
           return;
@@ -561,6 +618,7 @@ export function sourceValues(c: TypeScriptContext) {
   return {
     resolve,
     connect,
+    memberAlternatives,
     /**
      * Runtime contracts must account for source invocations of the same callback body.
      */

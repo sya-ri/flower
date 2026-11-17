@@ -268,6 +268,27 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
   return {
     id: "react",
     /**
+     * Hook-returned function values retain their implementations when forwarded through source code.
+     */
+    resolveValue(node, path) {
+      if (path.length) return;
+      const declaration = c.binding(node);
+      const tuple =
+        declaration &&
+        ts.isBindingElement(declaration) &&
+        ts.isArrayBindingPattern(declaration.parent);
+      if (
+        !(
+          ts.isCallExpression(node) &&
+          ["useCallback", "useEffectEvent", "cache"].includes(api(node.expression) ?? "")
+        ) &&
+        !tuple
+      )
+        return;
+      const values = callable(node, (value) => props.resolve(value));
+      return values?.map((value) => ({ node, target: value.target, origin: value.origin }));
+    },
+    /**
      * Record React provenance and callbacks before generic unresolved-call extraction.
      */
     prepare() {
@@ -338,24 +359,37 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
         return true;
       if (recognized.has(node) || refs.call(node) || props.call(node)) return true;
       const declaration = c.declaration(node.expression);
-      if (
-        !declaration ||
-        !ts.isMethodSignature(declaration) ||
-        !ts.isIdentifier(declaration.name) ||
-        !eventMethods.has(declaration.name.text) ||
-        !ts.isInterfaceDeclaration(declaration.parent) ||
-        declaration.parent.name.text !== "BaseSyntheticEvent" ||
-        c.declarationProvider(declaration)?.name !== "@types/react"
-      )
+      if (!declaration || !ts.isMethodSignature(declaration) || !ts.isIdentifier(declaration.name))
         return false;
-      const exported = `SyntheticEvent.${declaration.name.text}`;
-      const boundary = c.addNode("external", `react::${exported}`, node, {
-        id: `library:${c.source(node).projectId}:react:${exported}`,
+      const provider = c.declarationProvider(declaration)?.name;
+      const synthetic =
+        eventMethods.has(declaration.name.text) &&
+        ts.isInterfaceDeclaration(declaration.parent) &&
+        declaration.parent.name.text === "BaseSyntheticEvent" &&
+        provider === "@types/react";
+      let container: ts.Node | undefined = declaration.parent;
+      while (
+        container &&
+        !ts.isTypeAliasDeclaration(container) &&
+        !ts.isInterfaceDeclaration(container)
+      )
+        container = container.parent;
+      const aria =
+        provider === "@react-types/shared" &&
+        ["continuePropagation", "stopPropagation"].includes(declaration.name.text) &&
+        !!container &&
+        ((ts.isTypeAliasDeclaration(container) && container.name.text === "BaseEvent") ||
+          (ts.isInterfaceDeclaration(container) && container.name.text === "PressEvent"));
+      if (!synthetic && !aria) return false;
+      const module = synthetic ? "react" : "@react-types/shared";
+      const exported = `${synthetic ? "SyntheticEvent" : (container as ts.TypeAliasDeclaration | ts.InterfaceDeclaration).name.text}.${declaration.name.text}`;
+      const boundary = c.addNode("external", `${module}::${exported}`, node, {
+        id: `library:${c.source(node).projectId}:${module}:${exported}`,
         runtime: "library",
         layer: "library",
         properties: {
           sourceRole: "reference",
-          libraryModule: "react",
+          libraryModule: module,
           libraryExport: exported,
           implementationCaptured: false,
         },

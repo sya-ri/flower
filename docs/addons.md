@@ -83,6 +83,8 @@ Select dependency declarations explicitly with `flower-npm-types --package hono 
 
 ## Boundary extraction
 
+Composed TypeScript rules can expose source-backed function values with `resolveValue(node, path)`. The language adapter preserves their targets and supplying callers through ordinary source helpers. Hono uses this for registered middleware's `Next` function, and React uses it for hook-returned callbacks. Conflicting rule results do not establish a value.
+
 The optional Better Auth add-on recognizes documented `createAuthMiddleware` context operations. The Milkdown add-on recognizes previous-schema and node-view position callbacks. These rules require both a verified registration API and selected SDK declarations; SDK-shaped application props and arbitrary configured render functions remain unresolved. See the [Better Auth hook contract](https://better-auth.com/docs/concepts/hooks) and [Milkdown utility contracts](https://milkdown.dev/docs/api/utils).
 
 Their standalone executables select the framework's installed declaration packages automatically. Use `--dependency-root /path/to/dependency-cache` when analyzing a separate clean checkout. Runtime dependency files and package scripts are not executed. Callback bodies also invoked by application code retain `mixed-runtime-callback-input` gaps until both input sources can be established.

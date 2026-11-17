@@ -614,8 +614,8 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
   /**
    * Explicit runtime edges also replace generic gaps when Hono runs in a separate executable.
    */
-  function boundary(node: ts.CallExpression, name: string, evidence: string): true {
-    const target = c.addNode("external", `hono::${name}`, node, {
+  function runtimeValue(node: ts.Node, name: string) {
+    return c.addNode("external", `hono::${name}`, node, {
       id: `library:${c.source(node).projectId}:hono:${name}`,
       runtime: "library",
       layer: "library",
@@ -626,6 +626,13 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
         implementationCaptured: false,
       },
     });
+  }
+
+  /**
+   * Calling a runtime value records execution separately from obtaining the value itself.
+   */
+  function boundary(node: ts.CallExpression, name: string, evidence: string): true {
+    const target = runtimeValue(node, name);
     c.addEdge(c.owner(node), target, node, "library", "resolved", evidence);
     return true;
   }
@@ -633,6 +640,15 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
   return {
     id: "hono",
     value: pathValue,
+    /**
+     * Registered middleware's Next value survives source wrappers and callback forwarding.
+     */
+    resolveValue(node, path) {
+      if (path.length) return;
+      const declaration = c.binding(node);
+      if (declaration && nextCallbacks.has(declaration) && !c.callSites(declaration.parent).length)
+        return [{ node, target: runtimeValue(node, "Next") }];
+    },
     /**
      * Register static routes and inherited handlers before extracting calls.
      */
