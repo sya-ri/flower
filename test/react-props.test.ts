@@ -291,6 +291,29 @@ test("source hooks consume JSX-supplied action objects without crossing screen c
   assert.equal(snapshot.unresolved.length, 0);
 });
 
+test("positional hook inputs retain JSX action objects and callback arguments", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": `function saveA(){}function saveB(){}function useActions(id,actions,complete){actions.save();complete?.()}function Shared({actions,onComplete}){useActions('one',actions,onComplete);return null}export function ScreenA(){return <Shared actions={{save:saveA}} onComplete={saveA}/>}export function ScreenB(){return <Shared actions={{save:saveB}} onComplete={saveB}/>} `,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  for (const suffix of ["A", "B"]) {
+    const screen = snapshot.nodes.find((node) => node.label === `Screen${suffix}`)!;
+    const path = trace(snapshot, screen.id, "down");
+    assert.ok(
+      snapshot.nodes.some((node) => node.label === `save${suffix}` && path.nodes.has(node.id)),
+    );
+    assert.ok(
+      !snapshot.nodes.some(
+        (node) => node.label === `save${suffix === "A" ? "B" : "A"}` && path.nodes.has(node.id),
+      ),
+    );
+  }
+  assert.equal(snapshot.unresolved.length, 0);
+});
+
 test("lazy imports retain named mappings and captured rejection fallback components", async (t) => {
   const root = await sourceWorkspace({
     "child.tsx": `export default function Child({onSave}){onSave();return null}export function Named({onSave}){onSave();return null}`,

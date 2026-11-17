@@ -150,7 +150,9 @@ export function reactProps(
     if (container && ts.isParameter(container)) {
       const owner = c.target(container.parent);
       return (
-        !!owner && uses.has(owner.id) && implementations.get(owner.id)?.parameters[0] === container
+        !!owner &&
+        uses.has(owner.id) &&
+        !!implementations.get(owner.id)?.parameters.includes(container)
       );
     }
     return false;
@@ -159,22 +161,29 @@ export function reactProps(
   /**
    * Follow a component's captured callers; every possible usage must supply a known callback.
    */
-  function prop(id: string, path: readonly string[], seen: Set<string>): ReactTarget[] | undefined {
+  function prop(
+    id: string,
+    path: readonly string[],
+    seen: Set<string>,
+    index = 0,
+  ): ReactTarget[] | undefined {
     const [key, ...tail] = path;
-    const identity = `${id}:${JSON.stringify(path)}`;
+    const identity = `${id}:${index}:${JSON.stringify(path)}`;
     const cached = resolvedProps.get(identity);
     if (cached) return cached;
     if (seen.has(identity)) return;
     const visited = new Set([...seen, identity]);
     const callers = uses.get(id);
     if (!callers?.length) return;
-    const parameter = implementations.get(id)?.parameters[0];
+    const parameter = implementations.get(id)?.parameters[index];
     const fallback =
       parameter && ts.isObjectBindingPattern(parameter.name)
         ? parameter.name.elements.find(
             (item) => !item.dotDotDotToken && name(item.propertyName ?? item.name) === key,
           )?.initializer
-        : undefined;
+        : path.length
+          ? undefined
+          : parameter?.initializer;
     const results = callers.map((caller) => {
       /**
        * Forwarded values keep their supplying caller rather than merging component instances.
@@ -184,13 +193,20 @@ export function reactProps(
       const pending: ReactTarget[] = [];
       if (ts.isCallExpression(caller)) {
         if (caller.arguments.some(ts.isSpreadElement)) return;
-        const argument = caller.arguments[0];
+        const argument = caller.arguments[index];
+        if (!path.length)
+          return argument
+            ? bind(field(argument, [], visited, fallback))
+            : fallback
+              ? bind(field(fallback, [], visited))
+              : bind([absent(caller)]);
         const values = argument ? object(argument, path, visited) : null;
         if (values === undefined) return;
         if (values === null)
           return fallback ? bind(field(fallback, tail, visited)) : bind([absent(caller, path)]);
         return bind(values.map((value) => ({ ...value, missing: false })));
       }
+      if (index !== 0 || !path.length) return;
       for (const attribute of [...caller.attributes.properties].reverse()) {
         if (ts.isJsxAttribute(attribute) && attribute.name.getText() === key) {
           const value = attribute.initializer;
@@ -294,8 +310,10 @@ export function reactProps(
       return object(declaration.initializer, path, visited);
     if (declaration && ts.isParameter(declaration)) {
       const owner = c.target(declaration.parent);
-      if (owner && implementations.get(owner.id)?.parameters[0] === declaration)
-        return prop(owner.id, path, visited);
+      const index = owner
+        ? implementations.get(owner.id)?.parameters.indexOf(declaration)
+        : undefined;
+      if (owner && index !== undefined && index >= 0) return prop(owner.id, path, visited, index);
     }
     if (
       declaration &&
@@ -308,8 +326,11 @@ export function reactProps(
       const container = declaration.parent.parent;
       if (ts.isParameter(container)) {
         const owner = c.target(container.parent);
-        if (owner && implementations.get(owner.id)?.parameters[0] === container)
-          return prop(owner.id, [member, ...path], visited);
+        const index = owner
+          ? implementations.get(owner.id)?.parameters.indexOf(container)
+          : undefined;
+        if (owner && index !== undefined && index >= 0)
+          return prop(owner.id, [member, ...path], visited, index);
       } else if (
         ts.isVariableDeclaration(container) &&
         immutable(container) &&
@@ -406,6 +427,10 @@ export function reactProps(
         implementations.get(owner.id)?.parameters[1] === declaration
       )
         return prop(owner.id, ["ref"], visited);
+      const index = owner
+        ? implementations.get(owner.id)?.parameters.indexOf(declaration)
+        : undefined;
+      if (owner && index !== undefined && index >= 0) return prop(owner.id, [], visited, index);
     }
     if (
       declaration &&
@@ -417,7 +442,11 @@ export function reactProps(
       if (key === undefined) return;
       if (ts.isParameter(declaration.parent.parent)) {
         const owner = c.target(declaration.parent.parent.parent);
-        if (owner) return prop(owner.id, [key], visited);
+        const index = owner
+          ? implementations.get(owner.id)?.parameters.indexOf(declaration.parent.parent)
+          : undefined;
+        if (owner && index !== undefined && index >= 0)
+          return prop(owner.id, [key], visited, index);
       } else if (
         ts.isVariableDeclaration(declaration.parent.parent) &&
         immutable(declaration.parent.parent) &&
