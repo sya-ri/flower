@@ -326,6 +326,18 @@ importers:
         specifier: workspace:*
         version: link:../..
 
+  addons/react:
+    dependencies:
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
   addons/react-query:
     dependencies:
       '@flower-code-analysis/typescript':

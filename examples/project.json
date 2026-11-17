@@ -76,6 +76,10 @@
       "extensions": [".tsx", ".jsx", ".ts", ".js"]
     },
     {
+      "name": "react",
+      "extensions": [".ts", ".tsx", ".js", ".jsx"]
+    },
+    {
       "name": "tanstack",
       "extensions": [".ts", ".tsx"]
     },

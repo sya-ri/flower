@@ -1,4 +1,5 @@
 import { jsxRules } from "../addons/jsx/src/index.ts";
+import { reactRules } from "../addons/react/src/index.ts";
 import { honoRules } from "../addons/hono/src/index.ts";
 import { expressRules } from "../addons/express/src/index.ts";
 import { tanstackRules } from "../addons/tanstack/src/index.ts";
@@ -11,6 +12,7 @@ import { sqlRules } from "../addons/sql/src/index.ts";
  */
 export const webRules = [
   jsxRules,
+  reactRules,
   honoRules,
   expressRules,
   tanstackRules,

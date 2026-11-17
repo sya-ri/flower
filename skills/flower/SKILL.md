@@ -24,6 +24,7 @@ The core has no built-in language or framework analyzers. Select optional add-on
 | JavaScript / TypeScript symbols and source scopes  | `typescript`    |
 | Python symbols and syntax metrics                  | `python`        |
 | JSX / TSX component and callback references        | `jsx`           |
+| React hooks, state updates, and callback paths     | `react`         |
 | FastAPI routes, prefixes, and dependency injection | `fastapi`       |
 | SQLModel tables and model operations               | `sqlmodel`      |
 | SQLAlchemy tables and query references             | `sqlalchemy`    |

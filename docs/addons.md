@@ -16,6 +16,7 @@ Install the required add-ons and put their executables on PATH. From a source ch
       "discovery": true
     },
     { "id": "jsx", "command": ["flower-jsx"], "extensions": [".ts", ".tsx", ".js", ".jsx"] },
+    { "id": "react", "command": ["flower-react"], "extensions": [".ts", ".tsx", ".js", ".jsx"] },
     { "id": "hono", "command": ["flower-hono"], "extensions": [".ts", ".tsx"] },
     { "id": "drizzle", "command": ["flower-drizzle"], "extensions": [".ts"] },
     { "id": "fetch", "command": ["flower-fetch"], "extensions": [".ts", ".tsx", ".js"] }
@@ -40,6 +41,7 @@ Commands run without a shell. Because configuration can name executables, execut
 | `typescript`  | TypeScript / JavaScript functions, methods, import references, function callbacks, syntax metrics, and package scopes |
 | `python`      | Python AST symbols, source scopes, and syntax metrics                                                                 |
 | `jsx`         | JSX / TSX component and callback references                                                                           |
+| `react`       | Imported React hooks, immutable state setters, reducers, effects, and returned callback references                    |
 | `fastapi`     | FastAPI routers, route prefixes, handlers, and injected dependencies                                                  |
 | `sqlmodel`    | SQLModel table declarations and model reads / writes                                                                  |
 | `sqlalchemy`  | SQLAlchemy table declarations and query model references                                                              |
@@ -59,6 +61,8 @@ Commands run without a shell. Because configuration can name executables, execut
 Select a Python interpreter that supports the target's syntax. The `python` add-on uses the interpreter on PATH or `FLOWER_PYTHON` and runs it with isolated `-I -S` options.
 
 ## Boundary extraction
+
+React semantics are independent of JSX syntax. Select `react` for hook and state-update provenance and `jsx` for component references. React callback edges remain inferred; opaque application callbacks stay unresolved. `REACT_FRAMEWORK_CALLS` diagnostics count recognized operations without treating React's implementation as captured application source.
 
 The fetch add-on follows static Request and URL inputs, const aliases, object spreads, and method overrides in source order. An opaque Request or unknown options object does not imply GET. Source-defined fetch functions and constructors take precedence over platform names. Runtime mutation and dynamically computed addresses still require other evidence.
 

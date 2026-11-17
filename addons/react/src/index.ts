@@ -1,0 +1,244 @@
+import ts from "typescript";
+import {
+  createTypeScriptAdapter,
+  walk,
+  expressionLabel,
+  type TypeScriptContext,
+  type TypeScriptRule,
+} from "@flower-code-analysis/typescript";
+
+/**
+ * Follow imported React APIs and immutable hook returns without interpreting component execution.
+ * Unknown callback targets remain explicit gaps rather than inferred implementations.
+ */
+export function reactRules(c: TypeScriptContext): TypeScriptRule {
+  const recognized = new Set<ts.CallExpression>();
+  const apis = new Set([
+    "use",
+    "useState",
+    "useReducer",
+    "useContext",
+    "useRef",
+    "useEffect",
+    "useLayoutEffect",
+    "useInsertionEffect",
+    "useMemo",
+    "useCallback",
+    "useImperativeHandle",
+    "useDebugValue",
+    "useDeferredValue",
+    "useId",
+    "useTransition",
+    "useSyncExternalStore",
+    "useOptimistic",
+    "useActionState",
+    "useEffectEvent",
+    "createContext",
+    "createRef",
+    "createElement",
+    "cloneElement",
+    "isValidElement",
+    "memo",
+    "forwardRef",
+    "lazy",
+    "startTransition",
+    "cache",
+  ]);
+  const callbacks: Record<string, number[]> = {
+    useEffect: [0],
+    useLayoutEffect: [0],
+    useInsertionEffect: [0],
+    useMemo: [0],
+    useCallback: [0],
+    useImperativeHandle: [1],
+    useReducer: [0, 2],
+    useOptimistic: [1],
+    useActionState: [0],
+    useEffectEvent: [0],
+    useSyncExternalStore: [0, 1, 2],
+    memo: [0, 1],
+    forwardRef: [0],
+    lazy: [0],
+    startTransition: [0],
+    cache: [0],
+  };
+
+  /**
+   * Accept aliases only when their binding cannot be reassigned.
+   */
+  function immutable(node: ts.VariableDeclaration): boolean {
+    return ts.isVariableDeclarationList(node.parent) && !!(node.parent.flags & ts.NodeFlags.Const);
+  }
+
+  /**
+   * Identify named imports, namespace members, and constant aliases by their React origin.
+   */
+  function api(node: ts.Node, seen = new Set<ts.Node>()): string | undefined {
+    if (seen.has(node)) return;
+    seen.add(node);
+    if (
+      ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isNonNullExpression(node)
+    )
+      return api(node.expression, seen);
+    const imported = c.imported(node);
+    if (imported?.module === "react" && apis.has(imported.name)) return imported.name;
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const root = c.imported(node.expression);
+      const name = ts.isPropertyAccessExpression(node)
+        ? node.name.text
+        : node.argumentExpression && ts.isStringLiteralLike(node.argumentExpression)
+          ? node.argumentExpression.text
+          : undefined;
+      if (
+        root?.module === "react" &&
+        ["*", "default"].includes(root.name) &&
+        name &&
+        apis.has(name)
+      )
+        return name;
+    }
+    const declaration = c.declaration(node);
+    if (
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      immutable(declaration) &&
+      declaration.initializer
+    )
+      return api(declaration.initializer, seen);
+  }
+
+  /**
+   * Recover a hook's returned function through constant aliases and exact tuple positions.
+   */
+  function returned(
+    node: ts.Node,
+    seen = new Set<ts.Node>(),
+  ): [string, ts.CallExpression] | undefined {
+    if (seen.has(node)) return;
+    seen.add(node);
+    const declaration = c.declaration(node);
+    if (!declaration) return;
+    if (
+      ts.isVariableDeclaration(declaration) &&
+      immutable(declaration) &&
+      declaration.initializer
+    ) {
+      if (ts.isCallExpression(declaration.initializer)) {
+        const name = api(declaration.initializer.expression);
+        if (name && ["useCallback", "useEffectEvent", "cache"].includes(name))
+          return [name, declaration.initializer];
+      }
+      return returned(declaration.initializer, seen);
+    }
+    if (
+      !ts.isBindingElement(declaration) ||
+      declaration.dotDotDotToken ||
+      !ts.isArrayBindingPattern(declaration.parent)
+    )
+      return;
+    const binding = declaration.parent;
+    const variable = binding.parent;
+    if (
+      !ts.isVariableDeclaration(variable) ||
+      !immutable(variable) ||
+      !variable.initializer ||
+      !ts.isCallExpression(variable.initializer)
+    )
+      return;
+    const name = api(variable.initializer.expression);
+    if (
+      binding.elements.indexOf(declaration) === 1 &&
+      name &&
+      ["useState", "useReducer", "useOptimistic", "useActionState", "useTransition"].includes(name)
+    )
+      return [name, variable.initializer];
+  }
+
+  /**
+   * Preserve potential callback execution and distinguish missing application targets from known hooks.
+   */
+  function callback(
+    call: ts.CallExpression,
+    argument: ts.Expression | undefined,
+    evidence: string,
+    required = true,
+  ) {
+    if (!argument) return;
+    const target = c.target(argument);
+    if (target) c.addEdge(c.owner(call), target, argument, "callback", "inferred", evidence);
+    else if (required)
+      c.fragment.unresolved.push({
+        from: c.owner(call).id,
+        ...c.location(argument),
+        expression: expressionLabel(argument).slice(0, 180),
+        reason: "react-callback-target",
+      });
+  }
+
+  return {
+    id: "react",
+    /**
+     * Record React provenance and callbacks before generic unresolved-call extraction.
+     */
+    prepare() {
+      for (const file of c.files) {
+        let count = 0;
+        walk(file, (node) => {
+          if (!ts.isCallExpression(node) || c.target(node.expression)) return;
+          const name = api(node.expression);
+          if (name) {
+            recognized.add(node);
+            count++;
+            for (const index of callbacks[name] ?? [])
+              callback(node, node.arguments[index], "react-hook-callback");
+            if (name === "useState" || name === "createElement")
+              callback(node, node.arguments[0], "react-initializer-reference", false);
+            return;
+          }
+          const result = returned(node.expression);
+          if (!result) return;
+          recognized.add(node);
+          count++;
+          const [factory, initializer] = result;
+          if (
+            ["useReducer", "useActionState", "useCallback", "useEffectEvent", "cache"].includes(
+              factory,
+            )
+          )
+            callback(node, initializer.arguments[0], "react-returned-callback");
+          else if (factory === "useOptimistic")
+            callback(node, initializer.arguments[1], "react-optimistic-reducer");
+          else if (factory === "useTransition")
+            callback(node, node.arguments[0], "react-transition-callback");
+          else if (factory === "useState")
+            callback(node, node.arguments[0], "react-state-updater", false);
+        });
+        if (count)
+          c.fragment.diagnostics.push({
+            code: "REACT_FRAMEWORK_CALLS",
+            file: c.source(file).path,
+            message: `${count} calls have explicit React import or immutable hook-return provenance; callback evidence is retained separately.`,
+          });
+      }
+    },
+    /**
+     * Suppress generic gaps only for calls whose React origin was established during preparation.
+     */
+    call(node) {
+      return recognized.has(node);
+    },
+  };
+}
+
+/**
+ * Analyze React semantics independently of JSX syntax and routing frameworks.
+ */
+export const reactAdapter = {
+  ...createTypeScriptAdapter(
+    [reactRules],
+    [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"],
+  ),
+  id: "react",
+};
