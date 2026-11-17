@@ -362,6 +362,71 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
   };
 
   /**
+   * Consume portable transport facts without depending on a platform-specific analyzer.
+   */
+  function transport(node: ts.CallExpression): GraphNode | undefined {
+    let options: ts.Node | undefined = node.arguments[1];
+    while (options && (ts.isParenthesizedExpression(options) || ts.isAsExpression(options)))
+      options = options.expression;
+    if (!options || !ts.isObjectLiteralExpression(options)) return;
+    let fetch: ts.Node | undefined;
+    for (const property of options.properties) {
+      if (ts.isSpreadAssignment(property)) {
+        fetch = undefined;
+        continue;
+      }
+      const name =
+        ts.isIdentifier(property.name) ||
+        ts.isStringLiteralLike(property.name) ||
+        ts.isNumericLiteral(property.name)
+          ? property.name.text
+          : ts.isComputedPropertyName(property.name) &&
+              ts.isStringLiteralLike(property.name.expression)
+            ? property.name.expression.text
+            : undefined;
+      if (name === undefined) fetch = undefined;
+      else if (name === "fetch")
+        fetch = ts.isPropertyAssignment(property)
+          ? property.initializer
+          : ts.isShorthandPropertyAssignment(property)
+            ? property.name
+            : undefined;
+    }
+    const seen = new Set<ts.Node>();
+    while (fetch && !seen.has(fetch)) {
+      seen.add(fetch);
+      if (
+        ts.isParenthesizedExpression(fetch) ||
+        ts.isAsExpression(fetch) ||
+        ts.isNonNullExpression(fetch)
+      ) {
+        fetch = fetch.expression;
+        continue;
+      }
+      const declaration = c.declaration(fetch);
+      if (
+        declaration &&
+        ts.isVariableDeclaration(declaration) &&
+        ts.isVariableDeclarationList(declaration.parent) &&
+        declaration.parent.flags & ts.NodeFlags.Const &&
+        declaration.initializer
+      ) {
+        fetch = declaration.initializer;
+        continue;
+      }
+      const location = c.location(fetch);
+      return [...(c.workspace.previous?.nodes ?? []), ...c.fragment.nodes].find(
+        (candidate) =>
+          candidate.properties?.sourceRole === "transport" &&
+          candidate.properties.transportProtocol === "http" &&
+          candidate.file === location.file &&
+          candidate.line === location.line &&
+          candidate.column === location.column,
+      );
+    }
+  }
+
+  /**
    * Resolve supported Hono clients and factories to their static URL prefixes.
    */
   const rpcClient = (
@@ -378,6 +443,11 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
          * Source-declared app instances admitted by this client's exported route type.
          */
         roots?: string[];
+
+        /**
+         * Portable transport provenance; null retains conflicting factory return targets.
+         */
+        transport?: GraphNode | null;
       }
     | undefined => {
     if (seen.has(node)) return;
@@ -390,6 +460,7 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
         return {
           base: c.value(node.arguments[0]) ?? "",
           roots: node.typeArguments?.[0] ? typeRouters(node.typeArguments[0]) : undefined,
+          transport: transport(node),
         };
       const returned = factoryReturns(c.declaration(node.expression)).map((expression) =>
         rpcClient(expression, visited),
@@ -400,6 +471,14 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
           roots: returned.every((item) => item!.roots !== undefined)
             ? [...new Set(returned.flatMap((item) => item!.roots!))]
             : undefined,
+          transport: returned.every(
+            (item) =>
+              JSON.stringify(item!.transport?.properties) ===
+                JSON.stringify(returned[0]!.transport?.properties) &&
+              (item!.transport === null) === (returned[0]!.transport === null),
+          )
+            ? returned[0]!.transport
+            : null,
         };
     }
     const decl = c.declaration(node);
@@ -597,19 +676,29 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
         }
         const client = rpcClient(cursor);
         if (client) {
+          const service = client.transport?.properties?.targetServiceId;
+          const blocked =
+            client.transport === null ||
+            (!!client.transport &&
+              (client.transport.serviceId !== c.source(node).serviceId ||
+                typeof service !== "string" ||
+                !c.workspace.services.some((item) => item.id === service)));
           c.fragment.requests.push({
             from: c.owner(node).id,
             protocol: "http",
             method: method.slice(1).toUpperCase(),
             address: `${client.base.replace(/\/$/, "")}${joinPath(...segments)}`,
             serviceId: c.source(node).serviceId,
-            ...(client.roots
-              ? {
-                  candidateTargetIds: [...scopedRoutes.values()]
-                    .filter((route) => client.roots!.some((key) => route.roots.has(key)))
-                    .map((route) => route.node.id),
-                }
-              : {}),
+            ...(typeof service === "string" ? { targetServiceId: service } : {}),
+            ...(blocked
+              ? { candidateTargetIds: [] }
+              : client.roots
+                ? {
+                    candidateTargetIds: [...scopedRoutes.values()]
+                      .filter((route) => client.roots!.some((key) => route.roots.has(key)))
+                      .map((route) => route.node.id),
+                  }
+                : {}),
             evidence: client.roots ? "hono-rpc-type" : "hono-rpc",
             ...c.location(node),
           });

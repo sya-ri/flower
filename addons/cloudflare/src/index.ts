@@ -1,6 +1,10 @@
 import ts from "typescript";
 import { type GraphNode } from "flower-code-analysis";
-import { type TypeScriptContext, type TypeScriptRule } from "@flower-code-analysis/typescript";
+import {
+  walk,
+  type TypeScriptContext,
+  type TypeScriptRule,
+} from "@flower-code-analysis/typescript";
 import { addFetchRequest, requestExpression } from "@flower-code-analysis/fetch/request";
 import { cloudflareConfigurations, type CloudflareBinding } from "./config.ts";
 
@@ -55,6 +59,7 @@ export function cloudflareRules(c: TypeScriptContext): TypeScriptRule {
   const configurations = cloudflareConfigurations(c);
   const deployments = [...new Set(configurations.values())];
   const entries = new Map<string, CloudflareEntry[]>();
+  const boundTransports = new Set<ts.CallExpression>();
   const reserved = new Set([
     "constructor",
     "dup",
@@ -168,6 +173,25 @@ export function cloudflareRules(c: TypeScriptContext): TypeScriptRule {
     });
   }
 
+  /**
+   * Select HTTP services from caller-owned configuration before considering legacy binding hints.
+   */
+  function fetchServices(receiver: BindingReference, node: ts.Node) {
+    const owner = configurations.get(node.getSourceFile());
+    const target = receiver.target;
+    return target && !target.environment
+      ? c.workspace.services.filter(
+          (service) =>
+            deployments.some(
+              (deployment) =>
+                deployment.name === target.service && deployment.root === service.root,
+            ) || service.name === target.service,
+        )
+      : !owner
+        ? c.workspace.services.filter((service) => service.bindings.includes(receiver.name))
+        : [];
+  }
+
   return {
     id: "cloudflare",
     /**
@@ -250,17 +274,59 @@ export function cloudflareRules(c: TypeScriptContext): TypeScriptRule {
           }
         }
       }
+      for (const file of c.files)
+        walk(file, (node) => {
+          if (
+            !ts.isCallExpression(node) ||
+            node.arguments.length !== 1 ||
+            !ts.isPropertyAccessExpression(node.expression) ||
+            node.expression.name.text !== "bind" ||
+            c.target(node.expression)
+          )
+            return;
+          const fetch = node.expression.expression;
+          if (!ts.isPropertyAccessExpression(fetch) || fetch.name.text !== "fetch") return;
+          const receiver = binding(fetch.expression, node);
+          const context = binding(node.arguments[0], node);
+          if (
+            !receiver ||
+            !context ||
+            receiver.name !== context.name ||
+            receiver.stub ||
+            receiver.target?.kind === "durable"
+          )
+            return;
+          const services = fetchServices(receiver, node);
+          const transport = c.addNode("function", `${receiver.name}.fetch (bound)`, node, {
+            runtime: "cloudflare",
+            properties: {
+              display: "detail",
+              sourceRole: "transport",
+              transportProtocol: "http",
+              ...(services.length === 1 ? { targetServiceId: services[0].id } : {}),
+            },
+          });
+          c.addEdge(
+            c.owner(node),
+            transport,
+            node,
+            "reference",
+            "inferred",
+            "cloudflare-bound-transport",
+          );
+          boundTransports.add(node);
+        });
     },
     /**
      * Caller configuration outranks global binding-name hints and URL-based guesses.
      */
     call(node) {
+      if (boundTransports.has(node)) return true;
       const expression = node.expression;
       if (!ts.isPropertyAccessExpression(expression) || c.target(expression)) return;
       const receiver = binding(expression.expression, node);
       if (!receiver) return;
       const method = expression.name.text;
-      const owner = configurations.get(node.getSourceFile());
       const target = receiver.target;
       if (target?.kind === "durable" && !receiver.stub) {
         if (["get", "getByName", "idFromName", "idFromString", "newUniqueId"].includes(method))
@@ -294,18 +360,7 @@ export function cloudflareRules(c: TypeScriptContext): TypeScriptRule {
         return true;
       }
       if (method === "fetch" && target?.kind !== "durable") {
-        const services =
-          target && !target.environment
-            ? c.workspace.services.filter(
-                (service) =>
-                  deployments.some(
-                    (deployment) =>
-                      deployment.name === target.service && deployment.root === service.root,
-                  ) || service.name === target.service,
-              )
-            : !owner
-              ? c.workspace.services.filter((service) => service.bindings.includes(receiver.name))
-              : [];
+        const services = fetchServices(receiver, node);
         return addFetchRequest(
           c,
           node,

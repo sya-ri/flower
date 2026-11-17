@@ -62,6 +62,10 @@ Select a Python interpreter that supports the target's syntax. The `python` add-
 
 ## Boundary extraction
 
+Relative HTTP URLs prefer matching routes owned by the caller's service. Explicit target services and candidate scopes remain authoritative; duplicate routes within a service stay ambiguous.
+
+Function-valued transports can carry portable facts in a detail-only node: `sourceRole: "transport"`, `transportProtocol: "http"`, and an optional `targetServiceId`. The source span identifies creation of the transport value. Cloudflare contributes these facts for configured service fetch methods bound to the same receiver; Hono consumes them from the selected client `fetch` option. Unselected services, overwritten options, and conflicting factory returns retain an unresolved scope. Run the Cloudflare executable before Hono when using separate analyzers. Composed TypeScript rules share preparation facts automatically.
+
 Drizzle recognizes schema and SQL builder operations through imported factories or immutable aliases. SQL fragments produce inferred structural table references; they do not establish query execution. Batch and transaction scopes retain callbacks, while opaque transaction targets remain unresolved.
 
 React semantics are independent of JSX syntax. Select `react` for hook and state-update provenance and `jsx` for component references. React callback edges remain inferred; opaque application callbacks stay unresolved. `REACT_FRAMEWORK_CALLS` diagnostics count recognized operations without treating React's implementation as captured application source.

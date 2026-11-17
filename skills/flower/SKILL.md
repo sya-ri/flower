@@ -43,6 +43,8 @@ The core has no built-in language or framework analyzers. Select optional add-on
 
 Run the language add-on before framework overlays, using the same source files and checkout. Run protocol resolvers after all analyzers. Executable commands belong in `addons` or `resolvers` in a temporary FLOWer configuration. Use trusted, installed executables; `--allow-addons` authorizes those commands to run. See the [add-on contract](https://github.com/sya-ri/flower/blob/main/docs/addons.md) when writing a configuration or another analyzer.
 
+With separate executables, run `cloudflare` before `hono` so configured bound HTTP transports are available when client calls are analyzed. Composed TypeScript rules share preparation evidence. Include `react` for hook and state-update paths independently of `jsx` syntax analysis.
+
 Match the Python interpreter to the syntax used by the target. `FLOWER_PYTHON` can select an interpreter explicitly. No target imports, build scripts, or application code need to execute for static analysis.
 
 ## Collect and query evidence
