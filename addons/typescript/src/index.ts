@@ -3,7 +3,7 @@ import { workspaceModules } from "./modules.ts";
 import { libraryBoundary } from "./libraries.ts";
 import { readFile } from "node:fs/promises";
 import { listWorkspacePaths } from "flower-code-analysis";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import {
   edgeId,
   nodeId,
@@ -276,7 +276,10 @@ function metrics(node: ts.Node, file: ts.SourceFile) {
 export function createTypeScriptAdapter(
   ruleFactories: TypeScriptRuleFactory[] = [],
   extensions: readonly string[] = [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"],
+  compilerLibraries: readonly string[] = [],
 ): LanguageAdapter {
+  if (compilerLibraries.some((name) => !/^lib\.[a-z0-9.]+\.d\.ts$/.test(name)))
+    throw new Error("Compiler libraries must name bundled TypeScript declaration files");
   return {
     id: "typescript",
     /**
@@ -379,7 +382,13 @@ export function createTypeScriptAdapter(
         const identity = JSON.stringify(options);
         let program = programs.get(identity);
         if (!program) {
-          const compilerOptions = { ...options, noResolve: true, noEmit: true, types: [] };
+          const compilerOptions = {
+            ...options,
+            noResolve: true,
+            noEmit: true,
+            types: [],
+            lib: [...new Set([...(options.lib ?? defaults.lib ?? []), ...compilerLibraries])],
+          };
           const host = ts.createCompilerHost(compilerOptions, true);
           host.getSourceFile = (fileName, languageVersion) => {
             const input = sourceByPath.get(resolve(fileName));
@@ -911,6 +920,40 @@ export function createTypeScriptAdapter(
                   ["call", "apply", "bind", "construct"].includes(node.expression.name.text));
               if (callee && standardLibrary(callee.getSourceFile().fileName) && !dynamic) {
                 standardCalls++;
+                const library = basename(callee.getSourceFile().fileName);
+                if (compilerLibraries.includes(library)) {
+                  const parent = callee.parent;
+                  const container =
+                    "name" in parent && parent.name && ts.isIdentifier(parent.name as ts.Node)
+                      ? (parent.name as ts.Identifier).text
+                      : "";
+                  const name =
+                    "name" in callee && callee.name && ts.isIdentifier(callee.name as ts.Node)
+                      ? (callee.name as ts.Identifier).text
+                      : expressionLabel(node.expression);
+                  const exported = container ? `${container}.${name}` : name;
+                  const input = source(node);
+                  const boundary = addNode("external", `${library}::${exported}`, node, {
+                    id: `library:${input.projectId}:${library}:${exported}`,
+                    runtime: "library",
+                    layer: "library",
+                    properties: {
+                      sourceRole: "reference",
+                      libraryModule: library,
+                      libraryExport: exported,
+                      implementationCaptured: false,
+                      standardLibrary: true,
+                    },
+                  });
+                  addEdge(
+                    owner(node),
+                    boundary,
+                    node,
+                    "library",
+                    "resolved",
+                    "typescript-platform-library",
+                  );
+                }
                 return;
               }
               const from = functionOwner(node);

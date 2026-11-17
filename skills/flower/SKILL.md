@@ -19,27 +19,28 @@ For a linked Git worktree, use the absolute Git common directory to locate the o
 
 The core has no built-in language or framework analyzers. Select optional add-ons from the target's manifests and imports:
 
-| Evidence needed                                    | Add-on          |
-| -------------------------------------------------- | --------------- |
-| JavaScript / TypeScript symbols and source scopes  | `typescript`    |
-| Python symbols and syntax metrics                  | `python`        |
-| JSX / TSX component and callback references        | `jsx`           |
-| React hooks, state updates, and callback paths     | `react`         |
-| FastAPI routes, prefixes, and dependency injection | `fastapi`       |
-| SQLModel tables and model operations               | `sqlmodel`      |
-| SQLAlchemy tables and query references             | `sqlalchemy`    |
-| Python HTTP clients                                | `python-http`   |
-| Literal SQL in Python                              | `python-sql`    |
-| Hono routes, middleware, and typed RPC             | `hono`          |
-| Express routes and middleware                      | `express`       |
-| TanStack Router screens and server handlers        | `tanstack`      |
-| TanStack Query option factories and callbacks      | `react-query`   |
-| Generated Hey API HTTP operations                  | `hey-api`       |
-| Platform fetch calls                               | `fetch`         |
-| Cloudflare service bindings and RPC                | `cloudflare`    |
-| Drizzle schemas and table references               | `drizzle`       |
-| Literal SQL references                             | `sql`           |
-| HTTP destination matching after analysis           | `http` resolver |
+| Evidence needed                                       | Add-on          |
+| ----------------------------------------------------- | --------------- |
+| JavaScript / TypeScript symbols and source scopes     | `typescript`    |
+| Python symbols and syntax metrics                     | `python`        |
+| JSX / TSX component and callback references           | `jsx`           |
+| React hooks, state updates, and callback paths        | `react`         |
+| FastAPI routes, prefixes, and dependency injection    | `fastapi`       |
+| SQLModel tables and model operations                  | `sqlmodel`      |
+| SQLAlchemy tables and query references                | `sqlalchemy`    |
+| Python HTTP clients                                   | `python-http`   |
+| Literal SQL in Python                                 | `python-sql`    |
+| Hono routes, middleware, and typed RPC                | `hono`          |
+| Express routes and middleware                         | `express`       |
+| TanStack Router screens and server handlers           | `tanstack`      |
+| TanStack Query option factories and callbacks         | `react-query`   |
+| Generated Hey API HTTP operations                     | `hey-api`       |
+| Platform fetch calls                                  | `fetch`         |
+| Shared Web runtime values and standard API boundaries | `web-platform`  |
+| Cloudflare service bindings and RPC                   | `cloudflare`    |
+| Drizzle schemas and table references                  | `drizzle`       |
+| Literal SQL references                                | `sql`           |
+| HTTP destination matching after analysis              | `http` resolver |
 
 Run the language add-on before framework overlays, using the same source files and checkout. Run protocol resolvers after all analyzers. Executable commands belong in `addons` or `resolvers` in a temporary FLOWer configuration. Use trusted, installed executables; `--allow-addons` authorizes those commands to run. See the [add-on contract](https://github.com/sya-ri/flower/blob/main/docs/addons.md) when writing a configuration or another analyzer.
 

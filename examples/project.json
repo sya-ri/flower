@@ -94,6 +94,10 @@
     {
       "name": "react-query",
       "extensions": [".ts", ".tsx"]
+    },
+    {
+      "name": "web-platform",
+      "extensions": [".ts", ".tsx", ".js", ".jsx"]
     }
   ],
   "resolvers": [
