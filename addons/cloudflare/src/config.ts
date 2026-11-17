@@ -46,6 +46,11 @@ export interface CloudflareDeployment {
    * Duplicate binding names remain ambiguous instead of selecting an arbitrary target.
    */
   bindings: Map<string, CloudflareBinding | null>;
+
+  /**
+   * Public literal variables from the selected deployment; secret values are never read.
+   */
+  vars?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -118,6 +123,12 @@ export function cloudflareConfigurations(
       }
       const config = parsed.config;
       deployment.name = config.name as string;
+      if (record(config.vars))
+        deployment.vars = new Map(
+          Object.entries(config.vars).filter(
+            (entry): entry is [string, string] => typeof entry[1] === "string",
+          ),
+        );
       if (typeof config.main === "string") {
         const main = resolve(directory, config.main);
         deployment.main = c.files.find((file) => resolve(file.fileName) === main);

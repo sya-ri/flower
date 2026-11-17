@@ -7,6 +7,9 @@ import {
 } from "@flower-code-analysis/typescript";
 import { addFetchRequest, requestExpression } from "@flower-code-analysis/fetch/request";
 import { cloudflareConfigurations, type CloudflareBinding } from "./config.ts";
+import { cloudflareEnvironment } from "./environment.ts";
+import { connectHandlers } from "@flower-code-analysis/typescript/rules";
+export { cloudflareEnvironment } from "./environment.ts";
 export { cloudflareDeclarations, cloudflareBindingDeclarations } from "./declarations.ts";
 
 /**
@@ -58,6 +61,20 @@ interface BindingReference {
  */
 export function cloudflareRules(c: TypeScriptContext): TypeScriptRule {
   const configurations = cloudflareConfigurations(c);
+  const environmentSources = cloudflareEnvironment(c, configurations);
+  let valuesPublished = false;
+
+  /**
+   * Captured runtime inputs can select only matching, public deployment constants.
+   */
+  function configuredValue(node: ts.Node): string | undefined {
+    if (!ts.isPropertyAccessExpression(node)) return;
+    const sources = environmentSources(node.expression);
+    const values = sources?.map((source) => source.vars?.get(node.name.text));
+    return values?.length && values.every((value) => value !== undefined && value === values[0])
+      ? values[0]
+      : undefined;
+  }
   const deployments = [...new Set(configurations.values())];
   const entries = new Map<string, CloudflareEntry[]>();
   const boundTransports = new Set<ts.CallExpression>();
@@ -196,11 +213,56 @@ export function cloudflareRules(c: TypeScriptContext): TypeScriptRule {
   return {
     id: "cloudflare",
     /**
+     * Only configured public strings with runtime environment provenance become static values.
+     */
+    value: configuredValue,
+    /**
      * Exported platform prototype methods expose APIs whose implementations retain source identity.
      */
     prepare() {
       for (const deployment of deployments) {
         if (!deployment.main) continue;
+        for (const statement of deployment.main.statements) {
+          if (!ts.isExportAssignment(statement) || statement.isExportEquals) continue;
+          let value: ts.Expression = statement.expression;
+          while (
+            ts.isSatisfiesExpression(value) ||
+            ts.isAsExpression(value) ||
+            ts.isParenthesizedExpression(value)
+          )
+            value = value.expression;
+          const handlers = c.values(value, ["fetch"]);
+          const captured = handlers?.filter(
+            (handler) =>
+              !handler.absent && (handler.target ?? c.target(handler.node))?.kind === "function",
+          );
+          const sdk = ts.isCallExpression(value) ? c.dependency(value.expression) : undefined;
+          if (!captured?.length && !sdk) continue;
+          const api = c.addNode("api", `${deployment.name}.fetch`, statement, {
+            id: `cloudflare-http-dispatch:${deployment.root}:${deployment.name}`,
+            runtime: "cloudflare",
+            layer: "service",
+            endpoint: { protocol: "http", method: "ANY", path: "*" },
+            properties: {
+              sourceRole: "reference",
+              display: "detail",
+              httpDispatchBoundary: true,
+              endpointSelectionKnown: false,
+              deployment: deployment.name,
+            },
+          });
+          if (captured?.length)
+            for (const handler of captured)
+              c.addEdge(
+                api,
+                (handler.target ?? c.target(handler.node))!,
+                statement,
+                "call",
+                "resolved",
+                "cloudflare-http-dispatch",
+              );
+          else connectHandlers(c, api, [value], "cloudflare-http-dispatch");
+        }
         const exports = new Map<string, ts.ClassLikeDeclaration>();
         for (const statement of deployment.main.statements) {
           if (
@@ -322,6 +384,26 @@ export function cloudflareRules(c: TypeScriptContext): TypeScriptRule {
      * Caller configuration outranks global binding-name hints and URL-based guesses.
      */
     call(node) {
+      if (!valuesPublished) {
+        valuesPublished = true;
+        for (const file of c.files)
+          walk(file, (value) => {
+            if (!ts.isPropertyAccessExpression(value)) return;
+            const text = configuredValue(value);
+            if (text === undefined) return;
+            const location = c.location(value);
+            c.addNode("function", "Cloudflare public variable", value, {
+              id: `cloudflare-value:${location.file}:${location.line}:${location.column}`,
+              properties: {
+                sourceRole: "reference",
+                display: "detail",
+                valueType: "string",
+                stringValue: text,
+                runtimeProvidedInput: true,
+              },
+            });
+          });
+      }
       if (boundTransports.has(node)) return true;
       const expression = node.expression;
       if (

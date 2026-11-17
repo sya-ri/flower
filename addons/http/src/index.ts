@@ -60,16 +60,26 @@ export function createHttpResolver(externalOrigins: string[] = []): RequestResol
           services = [...new Set(mappings.map((mapping) => mapping.service.id))];
         for (const mapping of mappings)
           paths.push(url.pathname.slice(mapping.base.pathname.replace(/\/$/, "").length) || "/");
-        if (!services.length)
+        if (!services.length) {
+          const resources = snapshot.nodes.filter(
+            (node) =>
+              node.kind === "store" &&
+              node.properties?.httpOrigin === url.origin &&
+              (request.candidateTargetIds === undefined ||
+                request.candidateTargetIds.includes(node.id)),
+          );
+          if (resources.length === 1) return { targets: [resources[0].id] };
+          if (resources.length > 1) return { targets: [], reason: "ambiguous-http-resource" };
           return external.has(url.origin)
             ? { targets: [], reason: "external-origin", external: true }
             : { targets: [], reason: "unmapped-origin" };
+        }
       } else if (!request.address.startsWith("/"))
         return { targets: [], reason: "dynamic-address" };
-      if (paths.some((path) => path === "/{param}" || path === "/:param"))
-        return { targets: [], reason: "dynamic-address" };
+      const dynamic = paths.some((path) => path === "/{param}" || path === "/:param");
       const matches = snapshot.nodes.filter(
         (node) =>
+          !dynamic &&
           node.endpoint?.protocol === "http" &&
           (request.candidateTargetIds === undefined ||
             request.candidateTargetIds.includes(node.id)) &&
@@ -86,6 +96,21 @@ export function createHttpResolver(externalOrigins: string[] = []): RequestResol
       const local = relative ? matches.filter((node) => node.serviceId === request.serviceId) : [];
       const candidates = local.length ? local : matches;
       if (candidates.length === 1) return { targets: [candidates[0].id] };
+      if (!candidates.length) {
+        const dispatchers = snapshot.nodes.filter(
+          (node) =>
+            node.endpoint?.protocol === "http" &&
+            node.endpoint.path === "*" &&
+            node.properties?.httpDispatchBoundary === true &&
+            (request.candidateTargetIds === undefined ||
+              request.candidateTargetIds.includes(node.id)) &&
+            (services.length
+              ? services.includes(node.serviceId)
+              : relative && node.serviceId === request.serviceId),
+        );
+        if (dispatchers.length === 1) return { targets: [dispatchers[0].id] };
+      }
+      if (dynamic) return { targets: [], reason: "dynamic-address" };
       return {
         targets: [],
         reason:

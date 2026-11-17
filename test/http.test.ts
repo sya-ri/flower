@@ -5,6 +5,89 @@ import type { BoundaryRequest } from "../src/analysis-types.ts";
 import type { GraphNode } from "../src/model.ts";
 import { fixture } from "./helpers.ts";
 
+test("declared resource origins resolve to storage without reclassifying them as application workers", () => {
+  const snapshot = fixture();
+  const store: GraphNode = {
+    ...snapshot.nodes[0],
+    id: "assets",
+    kind: "store",
+    properties: { httpOrigin: "https://assets.example", objectExistenceKnown: false },
+  };
+  snapshot.nodes.push(store);
+  const request: BoundaryRequest = {
+    from: snapshot.nodes[0].id,
+    protocol: "http",
+    method: "GET",
+    address: "https://assets.example/image.webp",
+    serviceId: snapshot.services[0].id,
+    file: "main.ts",
+    line: 1,
+    evidence: "test",
+  };
+  assert.deepEqual(httpResolver.resolve(request, snapshot).targets, ["assets"]);
+  assert.deepEqual(
+    httpResolver.resolve({ ...request, candidateTargetIds: [] }, snapshot).targets,
+    [],
+  );
+  assert.equal(
+    httpResolver.resolve({ ...request, address: "https://unknown.example/image.webp" }, snapshot)
+      .reason,
+    "unmapped-origin",
+  );
+});
+
+test("configured service dispatchers identify the receiver without claiming an exact endpoint", () => {
+  const snapshot = fixture();
+  snapshot.services[0].addresses = { http: ["https://app.example"] };
+  const dispatcher: GraphNode = {
+    ...snapshot.nodes[0],
+    id: "dispatch",
+    kind: "api",
+    endpoint: { protocol: "http", method: "ANY", path: "*" },
+    properties: { httpDispatchBoundary: true, endpointSelectionKnown: false },
+  };
+  const route: GraphNode = {
+    ...dispatcher,
+    id: "route",
+    endpoint: { protocol: "http", method: "GET", path: "/known" },
+    properties: {},
+  };
+  snapshot.nodes.push(dispatcher, route);
+  const request: BoundaryRequest = {
+    from: snapshot.nodes[0].id,
+    protocol: "http",
+    method: "GET",
+    address: "https://app.example/known",
+    serviceId: snapshot.services[0].id,
+    file: "main.ts",
+    line: 1,
+    evidence: "test",
+  };
+  assert.deepEqual(httpResolver.resolve(request, snapshot).targets, ["route"]);
+  assert.deepEqual(
+    httpResolver.resolve({ ...request, address: "https://app.example/{param}" }, snapshot).targets,
+    ["dispatch"],
+  );
+  assert.deepEqual(httpResolver.resolve({ ...request, address: "/{param}" }, snapshot).targets, [
+    "dispatch",
+  ]);
+  assert.deepEqual(
+    httpResolver.resolve({ ...request, address: "{dynamic}" }, snapshot).targets,
+    [],
+  );
+  assert.deepEqual(
+    httpResolver.resolve(
+      { ...request, address: "https://app.example/{param}", candidateTargetIds: ["route"] },
+      snapshot,
+    ).targets,
+    [],
+  );
+  assert.equal(
+    httpResolver.resolve({ ...request, address: "https://other.example/path" }, snapshot).reason,
+    "unmapped-origin",
+  );
+});
+
 test("relative HTTP URLs prefer caller-owned routes while explicit scopes and ambiguity remain intact", () => {
   const snapshot = fixture();
   snapshot.services.push({
