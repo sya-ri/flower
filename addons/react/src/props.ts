@@ -91,8 +91,9 @@ export function reactProps(
   /**
    * Follow a component's captured callers; every possible usage must supply a known callback.
    */
-  function prop(id: string, key: string, seen: Set<string>): ReactTarget[] | undefined {
-    const identity = `${id}:${key}`;
+  function prop(id: string, path: readonly string[], seen: Set<string>): ReactTarget[] | undefined {
+    const [key, ...tail] = path;
+    const identity = `${id}:${JSON.stringify(path)}`;
     const cached = resolvedProps.get(identity);
     if (cached) return cached;
     if (seen.has(identity)) return;
@@ -116,15 +117,25 @@ export function reactProps(
         if (ts.isJsxAttribute(attribute) && attribute.name.getText() === key) {
           const value = attribute.initializer;
           return value && ts.isJsxExpression(value) && value.expression
-            ? bind(targets(value.expression, visited))
+            ? bind(
+                tail.length
+                  ? (object(value.expression, tail, visited) ?? undefined)
+                  : targets(value.expression, visited),
+              )
             : undefined;
         }
         if (ts.isJsxSpreadAttribute(attribute)) {
-          const result = object(attribute.expression, key, visited);
+          const result = object(attribute.expression, path, visited);
           if (result !== null) return bind(result);
         }
       }
-      return fallback ? bind(targets(fallback, visited)) : undefined;
+      return fallback
+        ? bind(
+            tail.length
+              ? (object(fallback, tail, visited) ?? undefined)
+              : targets(fallback, visited),
+          )
+        : undefined;
     });
     if (results.some((result) => result === undefined)) return;
     const resolved = [
@@ -145,8 +156,13 @@ export function reactProps(
    * Recover object members in assignment order, including props forwarded by a source component.
    * Null means absent; undefined means an override could supply an unknown value.
    */
-  function object(node: ts.Node, key: string, seen: Set<string>): ReactTarget[] | null | undefined {
-    const identity = `object:${c.location(node).file}:${node.getStart()}:${key}`;
+  function object(
+    node: ts.Node,
+    path: readonly string[],
+    seen: Set<string>,
+  ): ReactTarget[] | null | undefined {
+    const [key, ...tail] = path;
+    const identity = `object:${c.location(node).file}:${node.getStart()}:${JSON.stringify(path)}`;
     if (seen.has(identity)) return;
     const visited = new Set([...seen, identity]);
     if (
@@ -154,24 +170,24 @@ export function reactProps(
       ts.isAsExpression(node) ||
       ts.isNonNullExpression(node)
     )
-      return object(node.expression, key, visited);
+      return object(node.expression, path, visited);
+    if (ts.isPropertyAccessExpression(node))
+      return object(node.expression, [node.name.text, ...path], visited);
     if (ts.isObjectLiteralExpression(node)) {
       for (const property of [...node.properties].reverse()) {
         if (ts.isSpreadAssignment(property)) {
-          const result = object(property.expression, key, visited);
+          const result = object(property.expression, path, visited);
           if (result !== null) return result;
         } else {
           const propertyName = name(property.name);
           if (propertyName === undefined) return;
           if (propertyName !== key) continue;
-          return targets(
-            ts.isPropertyAssignment(property)
-              ? property.initializer
-              : ts.isShorthandPropertyAssignment(property)
-                ? property.name
-                : property,
-            visited,
-          );
+          const value = ts.isPropertyAssignment(property)
+            ? property.initializer
+            : ts.isShorthandPropertyAssignment(property)
+              ? property.name
+              : property;
+          return tail.length ? object(value, tail, visited) : targets(value, visited);
         }
       }
       return null;
@@ -183,11 +199,31 @@ export function reactProps(
       immutable(declaration) &&
       declaration.initializer
     )
-      return object(declaration.initializer, key, visited);
+      return object(declaration.initializer, path, visited);
     if (declaration && ts.isParameter(declaration)) {
       const owner = c.target(declaration.parent);
       if (owner && implementations.get(owner.id)?.parameters[0] === declaration)
-        return prop(owner.id, key, visited);
+        return prop(owner.id, path, visited);
+    }
+    if (
+      declaration &&
+      ts.isBindingElement(declaration) &&
+      !declaration.dotDotDotToken &&
+      ts.isObjectBindingPattern(declaration.parent)
+    ) {
+      const member = name(declaration.propertyName ?? declaration.name);
+      if (member === undefined) return;
+      const container = declaration.parent.parent;
+      if (ts.isParameter(container)) {
+        const owner = c.target(container.parent);
+        if (owner && implementations.get(owner.id)?.parameters[0] === container)
+          return prop(owner.id, [member, ...path], visited);
+      } else if (
+        ts.isVariableDeclaration(container) &&
+        immutable(container) &&
+        container.initializer
+      )
+        return object(container.initializer, [member, ...path], visited);
     }
     if (
       declaration &&
@@ -203,7 +239,7 @@ export function reactProps(
       )
         return null;
       const owner = c.target(declaration.parent.parent.parent);
-      if (owner) return prop(owner.id, key, visited);
+      if (owner) return prop(owner.id, path, visited);
     }
   }
 
@@ -227,7 +263,7 @@ export function reactProps(
     const library = c.libraryTarget(node);
     if (library) return [{ target: library }];
     if (ts.isPropertyAccessExpression(node))
-      return object(node.expression, node.name.text, visited) ?? undefined;
+      return object(node.expression, [node.name.text], visited) ?? undefined;
     const declaration = c.binding(node);
     if (
       declaration &&
@@ -246,13 +282,13 @@ export function reactProps(
       if (key === undefined) return;
       if (ts.isParameter(declaration.parent.parent)) {
         const owner = c.target(declaration.parent.parent.parent);
-        if (owner) return prop(owner.id, key, visited);
+        if (owner) return prop(owner.id, [key], visited);
       } else if (
         ts.isVariableDeclaration(declaration.parent.parent) &&
         immutable(declaration.parent.parent) &&
         declaration.parent.parent.initializer
       )
-        return object(declaration.parent.parent.initializer, key, visited) ?? undefined;
+        return object(declaration.parent.parent.initializer, [key], visited) ?? undefined;
     }
   }
 

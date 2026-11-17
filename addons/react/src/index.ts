@@ -8,6 +8,7 @@ import {
   type TypeScriptContext,
   type TypeScriptRule,
 } from "@flower-code-analysis/typescript";
+import { factoryReturns } from "@flower-code-analysis/typescript/rules";
 
 /**
  * Follow imported React APIs and immutable hook returns without interpreting component execution.
@@ -127,8 +128,16 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
   ): [string, ts.CallExpression] | undefined {
     if (seen.has(node)) return;
     seen.add(node);
+    if (ts.isCallExpression(node)) {
+      const name = api(node.expression);
+      if (name && ["useCallback", "useEffectEvent", "cache"].includes(name)) return [name, node];
+    }
     const declaration = c.declaration(node);
-    if (!declaration) return;
+    if (!declaration) {
+      const values = c.values(node);
+      if (values?.length === 1 && values[0].node !== node) return returned(values[0].node, seen);
+      return;
+    }
     if (
       ts.isVariableDeclaration(declaration) &&
       immutable(declaration) &&
@@ -185,6 +194,21 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
       node.arguments[0]
     )
       return component(node.arguments[0], seen);
+    if (ts.isCallExpression(node) && api(node.expression) === "lazy" && node.arguments[0]) {
+      const loader = c.declaration(node.arguments[0]) ?? node.arguments[0];
+      if (
+        ts.isArrowFunction(loader) ||
+        ts.isFunctionExpression(loader) ||
+        ts.isFunctionDeclaration(loader)
+      ) {
+        const returned = factoryReturns(loader);
+        const targets = returned.map((value) =>
+          ts.isCallExpression(value) ? c.moduleExport(value, "default") : undefined,
+        );
+        if (targets.length && targets.every((target) => target && target.id === targets[0]?.id))
+          return targets[0];
+      }
+    }
     const declaration = c.declaration(node);
     if (
       declaration &&

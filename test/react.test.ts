@@ -90,3 +90,18 @@ test("React event methods require selected React declaration ownership", async (
     1,
   );
 });
+
+test("custom hooks retain captured useCallback return bodies", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `import{useCallback}from'react';function persist(){}function useSave(){return useCallback(()=>persist(),[])}export function Screen(){const save=useSave();save()}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([reactRules])] });
+  const screen = snapshot.nodes.find((node) => node.label === "Screen")!;
+  assert.ok(
+    snapshot.nodes.some(
+      (node) => node.label === "persist" && trace(snapshot, screen.id, "down").nodes.has(node.id),
+    ),
+  );
+  assert.equal(snapshot.unresolved.length, 0);
+});

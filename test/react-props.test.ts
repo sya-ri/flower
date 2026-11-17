@@ -134,3 +134,47 @@ test("shared components and memoized prop callbacks do not connect unrelated scr
   assert.ok(!up.nodes.has(b.id));
   assert.equal(snapshot.unresolved.length, 0);
 });
+
+test("nested action objects retain caller context through prop destructuring and ordered spreads", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": `function saveA(){fetch('/a')}function saveB(){fetch('/b')}const actionsA={save:saveA};const base={save:saveA};const actionsB={...base,save:saveB};function Editor({actions}){const{save}=actions;save();actions.save();return null}export function ScreenA(){return <Editor actions={actionsA}/>}export function ScreenB(){return <Editor actions={actionsB}/>}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  for (const name of ["A", "B"]) {
+    const screen = snapshot.nodes.find((node) => node.label === `Screen${name}`)!;
+    const path = trace(snapshot, screen.id, "down");
+    assert.ok(
+      snapshot.nodes.some((node) => node.label === `save${name}` && path.nodes.has(node.id)),
+    );
+    assert.ok(
+      !snapshot.nodes.some(
+        (node) => node.label === `save${name === "A" ? "B" : "A"}` && path.nodes.has(node.id),
+      ),
+    );
+  }
+  assert.ok(
+    !snapshot.unresolved.some((item) => ["save", "actions.save"].includes(item.expression)),
+  );
+});
+
+test("lazy component props resolve only through captured literal module exports", async (t) => {
+  const root = await sourceWorkspace({
+    "child.tsx": `export default function Child({onSave}){return <button onClick={()=>onSave()}/>}`,
+    "main.tsx": `import{lazy}from'react';const Child=lazy(()=>import('./child.tsx'));function save(){}export function Screen(){return <Child onSave={save}/>}const Opaque=lazy(()=>import(moduleName));export function Unknown(){return <Opaque onSave={save}/>} `,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  const screen = snapshot.nodes.find((node) => node.label === "Screen")!;
+  assert.ok(
+    snapshot.nodes.some(
+      (node) => node.label === "save" && trace(snapshot, screen.id, "down").nodes.has(node.id),
+    ),
+  );
+  assert.ok(!snapshot.unresolved.some((item) => item.expression === "onSave"));
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "ImportKeyword"));
+});
