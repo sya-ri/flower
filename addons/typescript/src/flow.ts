@@ -1,6 +1,7 @@
 import ts from "typescript";
 import type { GraphNode } from "flower-code-analysis";
 import { walk, expressionLabel, type TypeScriptContext } from "./index.ts";
+import { sourceMutations } from "./mutations.ts";
 
 /**
  * A literal runtime guard selects a property value without trusting a type assertion.
@@ -83,12 +84,15 @@ export function sourceValues(
   const functions = new Map<string, ts.FunctionLikeDeclaration>();
   const indirect: (ts.CallExpression | ts.NewExpression)[] = [];
   const resolving = new Map<string, number>();
+  const mutations = sourceMutations(c);
+  const discriminantCache = new Map<ts.Node, SourceDiscriminant[]>();
 
   /**
    * A compiler member shared by source alternatives needs value flow instead of one representative.
    */
   function memberAlternatives(node: ts.Node): boolean {
     if (!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node)) return false;
+    if (memberWrites(node)) return true;
     let receiver: ts.Node = node.expression;
     const seen = new Set<ts.Node>();
     while (!seen.has(receiver)) {
@@ -120,6 +124,16 @@ export function sourceValues(
   }
 
   /**
+   * A captured member assignment takes precedence over a compiler's initial method representative.
+   */
+  function memberWrites(node: ts.Node): boolean {
+    return (
+      (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
+      mutations.at(node).length > 0
+    );
+  }
+
+  /**
    * Value-flow aliases require immutable local bindings.
    */
   const immutable = (node: ts.VariableDeclaration) =>
@@ -139,6 +153,8 @@ export function sourceValues(
    * Runtime comparisons constrain captured object alternatives at the actual read occurrence.
    */
   function discriminants(node: ts.Node): SourceDiscriminant[] {
+    const cached = discriminantCache.get(node);
+    if (cached) return cached;
     const constraints: SourceDiscriminant[] = [];
     /**
      * Binding identity keeps equally spelled locals and unrelated object members separate.
@@ -189,6 +205,8 @@ export function sourceValues(
           !ts.isStringLiteralLike(literal)
         )
           continue;
+        const changed = mutations.at(member);
+        if (changed.some((write) => !write.path.length)) continue;
         constraints.push({
           key: member.name.text,
           value: literal.text,
@@ -230,6 +248,7 @@ export function sourceValues(
             condition(statement.expression, false);
         }
     }
+    discriminantCache.set(node, constraints);
     return constraints;
   }
 
@@ -521,7 +540,7 @@ export function sourceValues(
       }
       if (ts.isPropertyAccessExpression(node)) {
         const values = resolve(node.expression, [node.name.text, ...path], visited);
-        const target = !path.length && c.target(node);
+        const target = !path.length && !memberWrites(node) && c.target(node);
         return values ?? (target ? [{ node, target }] : undefined);
       }
       if (ts.isElementAccessExpression(node)) {
@@ -531,8 +550,24 @@ export function sourceValues(
       if (ts.isObjectLiteralExpression(node))
         return path.length ? member(node, path, visited) : [{ node }];
       const binding = c.binding(node);
-      if (binding && ts.isVariableDeclaration(binding) && immutable(binding) && binding.initializer)
-        return narrowed(node, binding.initializer, path, visited, awaited);
+      if (
+        binding &&
+        ts.isVariableDeclaration(binding) &&
+        immutable(binding) &&
+        binding.initializer
+      ) {
+        const root = mutations.receiver(node);
+        const assigned =
+          root?.binding === binding && !root.path.length ? mutations.at(node, path) : [];
+        const initial = narrowed(node, binding.initializer, path, visited, awaited);
+        if (!assigned.length) return initial;
+        const later = assigned.map(
+          (write) => write.value && resolve(write.value, write.path, visited, awaited),
+        );
+        return initial && later.every((value) => value !== undefined)
+          ? [...initial, ...later.flatMap((value) => value!)]
+          : undefined;
+      }
       if (binding && ts.isParameter(binding)) return parameter(binding, path, visited);
       if (
         binding &&
@@ -790,7 +825,7 @@ export function sourceValues(
         if (target) functions.set(target.id, node);
       }
       if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-        const target = c.target(node.expression);
+        const target = !memberWrites(node.expression) ? c.target(node.expression) : undefined;
         if (target && memberAlternatives(node.expression)) indirect.push(node);
         if (!target) {
           indirect.push(node);
@@ -805,6 +840,7 @@ export function sourceValues(
     resolve,
     connect,
     memberAlternatives,
+    memberWrites,
     /**
      * Runtime contracts must account for source invocations of the same callback body.
      */

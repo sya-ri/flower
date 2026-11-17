@@ -5,6 +5,37 @@ import { analyze, trace } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
+test("captured object assignments retain lifecycle callbacks and opaque overrides", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `function save(){}function replacement(){}const state:{current:{status:'idle'}|{status:'ready',save:()=>void}}={current:{status:'idle'}};export function register(){state.current={status:'ready',save}}export function dispatch(){const current=state.current;if(current.status==='ready')current.save()}const changing={current:{save}};const alias=changing.current;export function change(){alias.save=replacement}export function forwarded(){changing.current.save()}const unsafe={current:{save}};export function overwrite(input){unsafe.current=input}export function unknown(){unsafe.current.save()}const computed={save};export function assign(key,input){computed[key]=input}export function dynamic(){computed.save()}const deleted={save};export function remove(){delete deleted.save}export function absent(){deleted.save()}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  for (const label of ["dispatch", "forwarded"]) {
+    const owner = snapshot.nodes.find((node) => node.label === label)!;
+    assert.ok(!snapshot.unresolved.some((item) => item.from === owner.id), label);
+    assert.ok(
+      snapshot.nodes.some(
+        (node) => node.label === "save" && trace(snapshot, owner.id, "down").nodes.has(node.id),
+      ),
+    );
+  }
+  const forwarded = snapshot.nodes.find((node) => node.label === "forwarded")!;
+  assert.ok(
+    snapshot.nodes.some(
+      (node) =>
+        node.label === "replacement" && trace(snapshot, forwarded.id, "down").nodes.has(node.id),
+    ),
+  );
+  for (const label of ["unknown", "dynamic", "absent"]) {
+    const owner = snapshot.nodes.find((node) => node.label === label)!;
+    assert.ok(
+      snapshot.unresolved.some((item) => item.from === owner.id),
+      label,
+    );
+  }
+});
+
 test("runtime discriminants select source alternatives while unknown objects retain their gaps", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `function save(){}function choice(flag){return flag?{status:'ready',save}:{status:'idle'}}function invoke(input){input.save()}export function selected(flag){const value=choice(flag);if(value.status==='ready')invoke(value)}export function early(flag){const value=choice(flag);if(value.status!=='ready'||!flag)return;value.save()}export function unknown(input){const value=input;if(value.status==='ready')value.save()}export function unrelated(flag,other){const value=choice(flag);if(other.status==='ready')value.save()}export function unguarded(flag){const value=choice(flag);value.save()}export function gated(flag:boolean){const callback=flag&&save;const output=callback?callback():undefined;return output}function required(callback=save){callback()}export function defaults(flag:boolean){required(flag&&save)}`,

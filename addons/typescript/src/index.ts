@@ -1504,15 +1504,16 @@ export function createTypeScriptAdapter(
                 ? context.values(node.expression)
                 : undefined;
             const requiresMemberFlow =
-              memberValues?.length &&
-              (memberValues.some(
-                (value) => value.absent || !(value.target ?? target(value.node)),
-              ) ||
-                new Set(
-                  memberValues
-                    .map((value) => (value.target ?? target(value.node))?.id)
-                    .filter(Boolean),
-                ).size > 1);
+              flows.memberWrites(node.expression) ||
+              (memberValues?.length &&
+                (memberValues.some(
+                  (value) => value.absent || !(value.target ?? target(value.node)),
+                ) ||
+                  new Set(
+                    memberValues
+                      .map((value) => (value.target ?? target(value.node))?.id)
+                      .filter(Boolean),
+                  ).size > 1));
             if (requiresMemberFlow && ts.isCallExpression(node)) {
               if (flows.connect(node)) handled = true;
               called = undefined;
