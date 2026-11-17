@@ -3,6 +3,8 @@ packages:
   - addons/*
 
 minimumReleaseAgeExclude:
+  - "@typescript-eslint/utils@8.73.0"
+  - "@typescript-eslint/typescript-estree@8.73.0"
   - eslint-plugin-jsdoc@65.4.8 || 65.4.9
   - "@oxfmt/binding-android-arm-eabi@0.79.0"
   - "@oxfmt/binding-android-arm64@0.79.0"
