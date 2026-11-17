@@ -440,6 +440,11 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
         base: string;
 
         /**
+         * URL generation requires a known client base, independently of route type evidence.
+         */
+        baseKnown: boolean;
+
+        /**
          * Source-declared app instances admitted by this client's exported route type.
          */
         roots?: string[];
@@ -459,6 +464,7 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
       if (imported?.module === "hono/client" && imported.name === "hc")
         return {
           base: c.value(node.arguments[0]) ?? "",
+          baseKnown: c.value(node.arguments[0]) !== undefined,
           roots: node.typeArguments?.[0] ? typeRouters(node.typeArguments[0]) : undefined,
           transport: transport(node),
         };
@@ -468,6 +474,7 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
       if (returned.length && returned.every((item) => item && item.base === returned[0]?.base))
         return {
           base: returned[0]!.base,
+          baseKnown: returned.every((item) => item!.baseKnown),
           roots: returned.every((item) => item!.roots !== undefined)
             ? [...new Set(returned.flatMap((item) => item!.roots!))]
             : undefined,
@@ -485,6 +492,67 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
     if (decl && ts.isVariableDeclaration(decl) && decl.initializer)
       return rpcClient(decl.initializer, visited);
   };
+  /**
+   * Endpoint aliases retain their accumulated RPC path instead of becoming independent clients.
+   */
+  function endpoint(
+    node: ts.Node,
+    seen = new Set<ts.Node>(),
+  ):
+    | {
+        /**
+         * Captured client configuration and route scope shared by endpoint aliases.
+         */
+        client: NonNullable<ReturnType<typeof rpcClient>>;
+        /**
+         * Ordered literal path segments accumulated before the RPC method.
+         */
+        segments: string[];
+      }
+    | undefined {
+    if (seen.has(node)) return;
+    const visited = new Set([...seen, node]);
+    const declaration = c.binding(node);
+    if (
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      ts.isVariableDeclarationList(declaration.parent) &&
+      !(declaration.parent.flags & ts.NodeFlags.Const)
+    )
+      return;
+    const client = rpcClient(node);
+    if (client) return { client, segments: [] };
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const base = endpoint(node.expression, visited);
+      const key = ts.isPropertyAccessExpression(node)
+        ? node.name.text
+        : (c.value(node.argumentExpression) ?? ":param");
+      return base && { client: base.client, segments: [...base.segments, key] };
+    }
+    if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer)
+      return endpoint(declaration.initializer, visited);
+    if (
+      ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isNonNullExpression(node)
+    )
+      return endpoint(node.expression, visited);
+  }
+
+  /**
+   * A client path helper generates a URL without dispatching an HTTP request.
+   */
+  function pathValue(node: ts.Node): string | undefined {
+    if (
+      !ts.isCallExpression(node) ||
+      !ts.isPropertyAccessExpression(node.expression) ||
+      node.expression.name.text !== "$path"
+    )
+      return;
+    const route = endpoint(node.expression.expression);
+    if (route?.client.baseKnown)
+      return `${route.client.base.replace(/\/$/, "")}${joinPath(...route.segments)}`;
+  }
   /**
    * Public response protocols require selected Hono declarations or an awaited captured RPC call.
    */
@@ -564,6 +632,7 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
 
   return {
     id: "hono",
+    value: pathValue,
     /**
      * Register static routes and inherited handlers before extracting calls.
      */
@@ -705,7 +774,38 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
         return boundary(node, "createMiddleware", "hono-helper");
 
       const method = ts.isPropertyAccessExpression(expression) ? expression.name.text : "";
+      if (method === "$path" && ts.isPropertyAccessExpression(expression)) {
+        const address = pathValue(node);
+        if (address !== undefined) {
+          const location = c.location(node);
+          const value = c.addNode("external", "hono/client::$path", node, {
+            id: `hono-address:${location.file}:${location.line}:${location.column}`,
+            runtime: "library",
+            layer: "library",
+            properties: {
+              sourceRole: "reference",
+              display: "detail",
+              libraryModule: "hono/client",
+              libraryExport: "$path",
+              implementationCaptured: false,
+              valueType: "string",
+              stringValue: address,
+            },
+          });
+          c.addEdge(c.owner(node), value, node, "reference", "resolved", "hono-rpc-address");
+          return true;
+        }
+      }
       const callbackDeclaration = c.declaration(expression);
+      if (
+        callbackDeclaration &&
+        ts.isMethodSignature(callbackDeclaration) &&
+        ts.isInterfaceDeclaration(callbackDeclaration.parent) &&
+        callbackDeclaration.parent.name.text === "ExecutionContext" &&
+        c.declarationProvider(callbackDeclaration)?.name === "hono" &&
+        ["waitUntil", "passThroughOnException"].includes(method)
+      )
+        return boundary(node, `ExecutionContext.${method}`, "hono-execution-context");
       if (callbackDeclaration && nextCallbacks.has(callbackDeclaration))
         return boundary(node, "Next", "hono-next");
 
@@ -758,18 +858,9 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
         /^\$(get|post|put|patch|delete|head|options)$/.test(method) &&
         ts.isPropertyAccessExpression(expression)
       ) {
-        const segments: string[] = [];
-        let cursor: ts.Expression = expression.expression;
-        while (ts.isPropertyAccessExpression(cursor) || ts.isElementAccessExpression(cursor)) {
-          segments.unshift(
-            ts.isPropertyAccessExpression(cursor)
-              ? cursor.name.text
-              : (c.value(cursor.argumentExpression) ?? ":param"),
-          );
-          cursor = cursor.expression;
-        }
-        const client = rpcClient(cursor);
-        if (client) {
+        const route = endpoint(expression.expression);
+        if (route) {
+          const { client, segments } = route;
           const service = client.transport?.properties?.targetServiceId;
           const blocked =
             client.transport === null ||

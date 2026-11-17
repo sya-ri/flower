@@ -89,6 +89,8 @@ Shared component definitions reference formal callback inputs. Contextual functi
 
 Relative HTTP URLs prefer matching routes owned by the caller's service. Explicit target services and candidate scopes remain authoritative; duplicate routes within a service stay ambiguous.
 
+Hono endpoint aliases retain their RPC path. `$path()` contributes a static URL value and a reference edge; a later `fetch` contributes the actual HTTP request. Static string facts use `valueType: "string"` and `stringValue` on an exact source occurrence, so independently executed analyzers can consume the same evidence. Reassigned aliases and conflicting values remain unknown.
+
 Function-valued transports can carry portable facts in a detail-only node: `sourceRole: "transport"`, `transportProtocol: "http"`, and an optional `targetServiceId`. The source span identifies creation of the transport value. Cloudflare contributes these facts for configured service fetch methods bound to the same receiver; Hono consumes them from the selected client `fetch` option. Unselected services, overwritten options, and conflicting factory returns retain an unresolved scope. Run the Cloudflare executable before Hono when using separate analyzers. Composed TypeScript rules share preparation facts automatically.
 
 Drizzle recognizes schema and SQL builder operations through imported factories or immutable aliases. SQL fragments produce inferred structural table references; they do not establish query execution. Batch and transaction scopes retain callbacks, while opaque transaction targets remain unresolved.
