@@ -686,12 +686,6 @@ function buildList(nodes: GraphNode[]) {
           ?.focus();
       } else selectGroup(group.id);
     });
-    groupButton.addEventListener("pointerenter", () => {
-      if (!pinned) highlight(group.id, true);
-    });
-    groupButton.addEventListener("pointerleave", () => {
-      if (!pinned) highlight(null, true);
-    });
     groupButton.addEventListener("focus", () => {
       if (!pinned) highlight(group.id);
     });
@@ -1132,11 +1126,11 @@ element("graph").addEventListener("pointerleave", () => {
   if (!pinned) highlight(null, true);
 });
 
-graph.on("mouseover", "node", (event) => {
+graph.on("mouseover", "node[kind != 'group'][kind != 'summary'][kind != 'layer']", (event) => {
   element("graph").style.cursor = "pointer";
   if (!pinned) highlight(event.target.id(), true, true);
 });
-graph.on("mouseout", "node", () => {
+graph.on("mouseout", "node[kind != 'group'][kind != 'summary'][kind != 'layer']", () => {
   element("graph").style.cursor = "default";
   if (!pinned) highlight(null, true);
 });

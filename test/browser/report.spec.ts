@@ -29,6 +29,11 @@ let snapshot: Snapshot;
  */
 let hoverFixture: Snapshot;
 
+/**
+ * Collapsed deployment summaries must remain still until explicitly selected.
+ */
+let overviewFixture: Snapshot;
+
 test.beforeAll(async () => {
   root = await sourceWorkspace({
     "web/package.json": '{"name":"web","dependencies":{"react":"*"}}',
@@ -124,6 +129,7 @@ test.beforeAll(async () => {
     layer: "ui",
   });
   await writeFile(join(root, "large.html"), renderReport(large, assets));
+  overviewFixture = large;
   hoverFixture = structuredClone(large);
   hoverFixture.projects = [
     large.projects[0],
@@ -148,6 +154,21 @@ test.beforeAll(async () => {
       node.projectId = `backend-${index}`;
       node.serviceId = node.projectId;
     }
+  hoverFixture.nodes = hoverFixture.nodes.filter(
+    (node) =>
+      node.projectId !== "client" || ["client-0", "handler-client-0", "isolated"].includes(node.id),
+  );
+  const hoverIds = new Set(hoverFixture.nodes.map((node) => node.id));
+  hoverFixture.edges = hoverFixture.edges.filter(
+    (edge) => hoverIds.has(edge.from) && hoverIds.has(edge.to) && edge.from !== "handler-client-0",
+  );
+  for (const node of hoverFixture.nodes.filter((node) => node.kind === "api"))
+    hoverFixture.edges.push({
+      ...edge,
+      id: `hover-${node.id}`,
+      from: "handler-client-0",
+      to: node.id,
+    });
   await writeFile(join(root, "hover.html"), renderReport(hoverFixture, assets));
 });
 
@@ -379,6 +400,64 @@ test("large reports drill into lanes, search across scopes, and optionally hide 
   expect(errors).toEqual([]);
 });
 
+test("group frames and collapsed summaries ignore hover and remain clickable", async ({ page }) => {
+  for (const [file, data, overview] of [
+    ["large.html", overviewFixture, true],
+    ["hover.html", hoverFixture, false],
+  ] as const) {
+    await page.goto(pathToFileURL(join(root, file)).href);
+    await expect(page.locator("html")).toHaveAttribute("data-ready", "true");
+    const graph = page.locator("#graph");
+    const camera = (await graph.getAttribute("data-viewport"))!;
+    const viewport = JSON.parse(camera) as {
+      /**
+       * Canvas scale used to locate the frame independently of its children.
+       */
+      zoom: number;
+
+      /**
+       * Canvas translation applied to model-space frame coordinates.
+       */
+      pan: Position;
+    };
+    const area = (await graph.boundingBox())!;
+    const groups = viewGroups(data, "service");
+    const view = projectView(data, groups, {
+      overview,
+      expanded: null,
+      showFunctions: false,
+      hideDisconnected: false,
+    });
+    const layout = layoutGraph(
+      view.groups,
+      view.nodes,
+      view.edges,
+      area.width,
+      data.layers,
+      overview,
+    );
+    const client = groups.find((group) => group.label === "Client")!;
+    const point = layout.positions.get(overview ? client.id : "client-0")!;
+    const x = area.x + point.x * viewport.zoom + viewport.pan.x;
+    const y = area.y + (point.y - (overview ? 0 : 40)) * viewport.zoom + viewport.pan.y;
+    await page.mouse.move(x, y);
+    await page.waitForTimeout(350);
+    await expect(graph).toHaveAttribute("data-active", "");
+    await expect(graph).toHaveAttribute("data-hover-layout", "false");
+    await expect(graph).toHaveAttribute("data-viewport", camera);
+    await page.locator("#graph-list button[data-group]").filter({ hasText: "Client" }).hover();
+    await page.waitForTimeout(350);
+    await expect(graph).toHaveAttribute("data-active", "");
+    await expect(graph).toHaveAttribute("data-hover-layout", "false");
+    await expect(graph).toHaveAttribute("data-viewport", camera);
+    await page.mouse.click(x, y);
+    await expect(page.locator("#details")).toBeVisible();
+    await expect(page.locator("#detail-title")).toHaveText("Client");
+    await expect(graph).toHaveAttribute("data-selected", client.id);
+    await expect(graph).toHaveAttribute("data-hover-layout", "false");
+  }
+});
+
 test("hover brings offscreen dependencies into view, keeps the pointer anchor, and restores the map", async ({
   page,
 }) => {
@@ -400,7 +479,7 @@ test("hover brings offscreen dependencies into view, keeps the pointer anchor, a
   const area = (await graph.boundingBox())!;
   const groups = viewGroups(hoverFixture, "service");
   const view = projectView(hoverFixture, groups, {
-    overview: true,
+    overview: false,
     expanded: null,
     showFunctions: false,
     hideDisconnected: false,
@@ -411,10 +490,9 @@ test("hover brings offscreen dependencies into view, keeps the pointer anchor, a
     view.edges,
     area.width,
     hoverFixture.layers,
-    true,
+    false,
   );
-  const client = groups.find((group) => group.label === "Client")!;
-  const point = layout.positions.get(client.id)!;
+  const point = layout.positions.get("client-0")!;
   await page.mouse.move(
     area.x + point.x * viewport.zoom + viewport.pan.x,
     area.y + point.y * viewport.zoom + viewport.pan.y,
@@ -437,7 +515,7 @@ test("reduced motion and interrupted hovers leave no queued movement", async ({ 
   await page.goto(pathToFileURL(join(root, "hover.html")).href);
   const graph = page.locator("#graph");
   const camera = (await graph.getAttribute("data-viewport"))!;
-  const client = page.locator("#graph-list button[data-group]").filter({ hasText: "Client" });
+  const client = page.locator('#graph-list button[data-node="client-0"]');
   await client.hover();
   await expect(graph).toHaveAttribute("data-hover-layout", "true");
   await expect(graph).toHaveAttribute("data-hover-motion", "idle");
@@ -446,10 +524,7 @@ test("reduced motion and interrupted hovers leave no queued movement", async ({ 
   await expect(graph).toHaveAttribute("data-viewport", camera);
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await client.hover();
-  await page
-    .locator("#graph-list button[data-group]")
-    .filter({ hasText: /^.*Backend 0$/ })
-    .hover();
+  await page.locator('#graph-list button[data-node="backend-0"]').hover();
   await page.mouse.move(700, 30);
   await expect(graph).toHaveAttribute("data-hover-layout", "false");
   await expect(graph).toHaveAttribute("data-hover-motion", "idle");
