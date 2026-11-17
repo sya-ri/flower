@@ -4,6 +4,7 @@ import { libraryBoundary, libraryCallbacks } from "./libraries.ts";
 import { libraryValueTarget } from "./values.ts";
 import { sourceValues, type SourceValue } from "./flow.ts";
 import { reflectionRules } from "./reflection.ts";
+import { collectionRules } from "./collections.ts";
 import { completeFactoryReturns } from "./rules.ts";
 import { readFile } from "node:fs/promises";
 import { listWorkspacePaths } from "flower-code-analysis";
@@ -1437,7 +1438,11 @@ export function createTypeScriptAdapter(
         );
         return new Set(signatures).size === 1 ? candidates[0] : undefined;
       });
-      const rules = [reflectionRules(context), ...ruleFactories.map((factory) => factory(context))];
+      const rules = [
+        reflectionRules(context),
+        collectionRules(context),
+        ...ruleFactories.map((factory) => factory(context)),
+      ];
       for (const rule of rules) if (rule.value) valueRules.push(rule.value);
       for (const rule of rules) if (rule.resolveValue) resolvedValueRules.push(rule.resolveValue);
       for (const rule of rules) rule.prepare?.();
