@@ -153,7 +153,7 @@ test("framework add-ons overlay existing symbols without duplicating language pa
   const root = await mkdtemp(join(tmpdir(), "flower-overlay-"));
   t.after(async () => {
     assert.ok(root.startsWith(resolve(tmpdir())));
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
   await writeFile(join(root, "main.ts"), "export function onStart() {}\n");
   const script = `let data='';for await(const chunk of process.stdin)data+=chunk;const input=JSON.parse(data),file=input.files[0],target=input.previous.nodes.find(n=>n.label==='onStart');const node={id:'lifecycle',kind:'entrypoint',label:'start',runtime:'native',layer:'local',language:'typescript',file:file.path,line:1,projectId:file.projectId,serviceId:file.serviceId};console.log(JSON.stringify({protocolVersion:1,analysis:{nodes:[node],edges:[{id:'registration',from:node.id,to:target.id,kind:'lifecycle',confidence:'resolved',evidence:'overlay-test',file:file.path,line:1}],requests:[],unresolved:[],diagnostics:[],analyzedFiles:[file.path]}}));`;

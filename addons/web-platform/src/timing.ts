@@ -14,6 +14,20 @@ function standard(c: TypeScriptContext, node: ts.Node): boolean {
 }
 
 /**
+ * Exact declaration owners exclude unrelated standard APIs whose signatures merely mention a platform type.
+ */
+function owner(c: TypeScriptContext, node: ts.Node): string | undefined {
+  let declaration: ts.Node | undefined = c.declaration(node)?.parent;
+  if (declaration && ts.isTypeLiteralNode(declaration)) declaration = declaration.parent;
+  return declaration &&
+    "name" in declaration &&
+    declaration.name &&
+    ts.isIdentifier(declaration.name as ts.Node)
+    ? (declaration.name as ts.Identifier).text
+    : undefined;
+}
+
+/**
  * Resolve finite numeric source expressions; unsupported arithmetic and dynamic values stay unknown.
  */
 function milliseconds(
@@ -69,8 +83,7 @@ export function webPlatformTimingRules(c: TypeScriptContext): TypeScriptRule {
         expression.name.text === "timeout" &&
         standard(c, expression)
       ) {
-        const declaration = c.declaration(expression);
-        if (declaration?.parent.getText().includes("AbortSignal")) {
+        if (owner(c, expression) === "AbortSignal") {
           input = node.arguments[0];
           kind = "relative-timeout";
         }
@@ -85,7 +98,7 @@ export function webPlatformTimingRules(c: TypeScriptContext): TypeScriptRule {
         ts.isPropertyAccessExpression(expression) &&
         expression.name.text === "now" &&
         standard(c, expression) &&
-        c.declaration(expression)?.parent.getText().includes("DateConstructor") &&
+        owner(c, expression) === "DateConstructor" &&
         ts.isBinaryExpression(node.parent) &&
         node.parent.left === node &&
         node.parent.operatorToken.kind === ts.SyntaxKind.PlusToken

@@ -1,7 +1,33 @@
 import ts from "typescript";
 import type { TypeScriptContext } from "@flower-code-analysis/typescript";
 import { requestExpression } from "@flower-code-analysis/fetch/request";
-import type { CloudflareDeployment } from "./config.ts";
+import type { CloudflareDeployment, CloudflareResource } from "./config.ts";
+
+/**
+ * A storage witness retains deployment scope even when a bucket is forwarded into a shared helper.
+ */
+interface StorageReference {
+  /**
+   * Configuration owning the original runtime input.
+   */
+  deployment: CloudflareDeployment;
+  /**
+   * Physical resource metadata selected by that configuration.
+   */
+  configured: CloudflareResource;
+  /**
+   * Original caller-local binding name.
+   */
+  binding: string;
+  /**
+   * Source forwarding and generated declarations remain inferred.
+   */
+  confidence: "resolved" | "inferred";
+  /**
+   * Rule establishing this storage identity.
+   */
+  evidence: string;
+}
 
 /**
  * Persistent storage operations require configured ownership plus runtime or selected generated binding provenance.
@@ -14,10 +40,53 @@ export function cloudflareStorage(
   /**
    * Generated binding properties are an inferred origin; similarly named application types are insufficient.
    */
-  function resource(input: ts.Expression, seen = new Set<ts.Node>()) {
+  function resource(input: ts.Expression, seen = new Set<ts.Node>()): StorageReference | undefined {
     if (seen.has(input)) return;
     const node = requestExpression(c, input);
-    if (!ts.isPropertyAccessExpression(node)) return;
+    if (!ts.isPropertyAccessExpression(node)) {
+      const binding = c.binding(node);
+      if (!binding || !ts.isParameter(binding) || binding.dotDotDotToken) return;
+      let reassigned = false;
+      for (const file of c.files) {
+        /**
+         * Reassigning a forwarded parameter invalidates the captured input's identity.
+         */
+        const visit = (value: ts.Node): void => {
+          if (
+            ts.isBinaryExpression(value) &&
+            value.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+            value.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+            c.binding(value.left) === binding
+          )
+            reassigned = true;
+          ts.forEachChild(value, visit);
+        };
+        visit(file);
+      }
+      if (reassigned) return;
+      const index = binding.parent.parameters.indexOf(binding);
+      const calls = c.callSites(binding.parent);
+      const selected = calls.map((call) =>
+        call.arguments?.[index] && !call.arguments.some(ts.isSpreadElement)
+          ? resource(call.arguments[index], new Set([...seen, input, node]))
+          : undefined,
+      );
+      if (
+        !selected.length ||
+        selected.some(
+          (item) =>
+            !item ||
+            item.configured.identity !== selected[0]?.configured.identity ||
+            item.deployment.root !== selected[0]?.deployment.root,
+        )
+      )
+        return;
+      return {
+        ...selected[0]!,
+        confidence: "inferred" as const,
+        evidence: "cloudflare-forwarded-storage-binding",
+      };
+    }
     const deployment = configurations.get(input.getSourceFile());
     if (!deployment) return;
     const binding = node.name.text;

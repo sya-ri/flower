@@ -10,6 +10,29 @@ import {
 } from "../addons/cloudflare/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
+test("forwarded buckets retain configured identity without trusting reassigned or uncalled typed parameters", async (t) => {
+  const root = await sourceWorkspace({
+    "wrangler.jsonc": JSON.stringify({
+      name: "worker",
+      main: "main.ts",
+      r2_buckets: [{ binding: "FILES", bucket_name: "uploads" }],
+    }),
+    "main.ts":
+      "function save(bucket:R2Bucket){return bucket.put('key','value')}function changed(bucket:R2Bucket){bucket=other;return bucket.get('key')}export function opaque(bucket:R2Bucket){return bucket.get('key')}export default{fetch(request,bindings){save(bindings.FILES);return changed(bindings.FILES)}}",
+  });
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([cloudflareRules], undefined, [], cloudflareDeclarations)],
+  });
+  const stores = new Set(
+    snapshot.nodes.filter((node) => node.properties?.resourceKind === "r2").map((node) => node.id),
+  );
+  const edges = snapshot.edges.filter((edge) => stores.has(edge.to));
+  assert.equal(edges.length, 1);
+  assert.equal(edges[0].kind, "write");
+  assert.equal(edges[0].evidence, "cloudflare-forwarded-storage-binding");
+});
+
 test("R2 operations retain configured bucket scope, aliases, and caller evidence while application receivers stay unknown", async (t) => {
   const root = await sourceWorkspace({
     "one/wrangler.jsonc": JSON.stringify({

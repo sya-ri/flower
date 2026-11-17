@@ -29,7 +29,7 @@ The Web platform add-on records standard `AbortSignal.timeout`, timer delays, an
 
 SQL add-ons distinguish read sources and write destinations, quoted text, supported CTE scopes, and upserts. They do not implement every SQL dialect. `databaseScope` separates source receivers; `databaseIdentityKnown: false` explicitly avoids claiming physical database identity. Equivalent sessions may remain separate resources.
 
-Cloudflare R2 operations require configured ownership plus runtime or selected generated-binding provenance. The latter remains inferred. Bucket identities are scoped by deployment root. Duplicate bindings and captured binding writes do not select an arbitrary resource. Named deployment environments require explicit selection. Multipart acquisition is a possible write; individual part operations are not reconstructed.
+Cloudflare R2 operations require configured ownership plus runtime or selected generated-binding provenance. The latter remains inferred. Captured helper calls can retain a forwarded bucket when all supplied origins agree; reassigned or opaque inputs remain uncertain. Bucket identities are scoped by deployment root. Duplicate bindings and captured binding writes do not select an arbitrary resource. Named deployment environments require explicit selection. Multipart acquisition is a possible write; individual part operations are not reconstructed.
 
 ## Freshness and reproduction
 
