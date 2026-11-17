@@ -324,64 +324,85 @@ export function cloudflareRules(c: TypeScriptContext): TypeScriptRule {
     call(node) {
       if (boundTransports.has(node)) return true;
       const expression = node.expression;
-      if (!ts.isPropertyAccessExpression(expression) || c.target(expression)) return;
+      if (
+        (!ts.isPropertyAccessExpression(expression) && !ts.isElementAccessExpression(expression)) ||
+        c.target(expression)
+      )
+        return;
       const receiver = binding(expression.expression, node);
       if (!receiver) return;
-      const method = expression.name.text;
-      const target = receiver.target;
-      if (target?.kind === "durable" && !receiver.stub) {
-        if (["get", "getByName", "idFromName", "idFromString", "newUniqueId"].includes(method))
+      const key = ts.isElementAccessExpression(expression)
+        ? expression.argumentExpression
+        : undefined;
+      const literal = key && c.value(key);
+      const type = key && c.type(key);
+      const members = type?.isUnion() ? type.types : type ? [type] : [];
+      const methods = ts.isPropertyAccessExpression(expression)
+        ? [expression.name.text]
+        : literal !== undefined
+          ? [literal]
+          : members.length && members.every((member) => member.isStringLiteral())
+            ? members.map((member) => (member as ts.StringLiteralType).value)
+            : [];
+      if (!methods.length || methods.length > 16) return;
+      return methods
+        .map((method) => {
+          const target = receiver.target;
+          if (target?.kind === "durable" && !receiver.stub) {
+            if (["get", "getByName", "idFromName", "idFromString", "newUniqueId"].includes(method))
+              return true;
+            return;
+          }
+          const candidates =
+            target && !target.environment
+              ? (entries.get(method) ?? []).filter(
+                  (entry) =>
+                    entry.deployment === target.service &&
+                    entry.entrypoint === target.entrypoint &&
+                    entry.kind === target.kind,
+                )
+              : [];
+          if (candidates.length === 1) {
+            c.addEdge(
+              c.owner(node),
+              candidates[0].node,
+              node,
+              method === "fetch" ? "http" : "rpc",
+              "inferred",
+              receiver.stub
+                ? method === "fetch"
+                  ? "durable-object-fetch"
+                  : "durable-object-rpc"
+                : method === "fetch"
+                  ? "service-binding-fetch"
+                  : "service-binding-rpc",
+            );
+            return true;
+          }
+          if (method === "fetch" && target?.kind !== "durable") {
+            const services = fetchServices(receiver, node);
+            return addFetchRequest(
+              c,
+              node,
+              "service-binding-fetch",
+              services.length === 1 ? services[0].id : undefined,
+              services.length === 1 ? undefined : [],
+            );
+          }
+          unresolved(
+            node,
+            `${receiver.name}.${method}`,
+            target?.environment
+              ? "cloudflare-environment-not-selected"
+              : target === null
+                ? "ambiguous-cloudflare-binding"
+                : candidates.length > 1
+                  ? "ambiguous-cloudflare-entrypoint"
+                  : "cloudflare-entrypoint-not-found",
+          );
           return true;
-        return;
-      }
-      const candidates =
-        target && !target.environment
-          ? (entries.get(method) ?? []).filter(
-              (entry) =>
-                entry.deployment === target.service &&
-                entry.entrypoint === target.entrypoint &&
-                entry.kind === target.kind,
-            )
-          : [];
-      if (candidates.length === 1) {
-        c.addEdge(
-          c.owner(node),
-          candidates[0].node,
-          node,
-          method === "fetch" ? "http" : "rpc",
-          "inferred",
-          receiver.stub
-            ? method === "fetch"
-              ? "durable-object-fetch"
-              : "durable-object-rpc"
-            : method === "fetch"
-              ? "service-binding-fetch"
-              : "service-binding-rpc",
-        );
-        return true;
-      }
-      if (method === "fetch" && target?.kind !== "durable") {
-        const services = fetchServices(receiver, node);
-        return addFetchRequest(
-          c,
-          node,
-          "service-binding-fetch",
-          services.length === 1 ? services[0].id : undefined,
-          services.length === 1 ? undefined : [],
-        );
-      }
-      unresolved(
-        node,
-        `${receiver.name}.${method}`,
-        target?.environment
-          ? "cloudflare-environment-not-selected"
-          : target === null
-            ? "ambiguous-cloudflare-binding"
-            : candidates.length > 1
-              ? "ambiguous-cloudflare-entrypoint"
-              : "cloudflare-entrypoint-not-found",
-      );
-      return true;
+        })
+        .every(Boolean);
     },
   };
 }

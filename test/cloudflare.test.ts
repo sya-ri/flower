@@ -10,6 +10,32 @@ import { honoRules } from "../addons/hono/src/index.ts";
 import { httpResolver } from "../addons/http/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
+test("finite computed RPC methods retain every configured destination while opaque keys remain unknown", async (t) => {
+  const root = await sourceWorkspace({
+    "caller/wrangler.jsonc": JSON.stringify({
+      name: "caller",
+      main: "main.ts",
+      services: [{ binding: "REMOTE", service: "receiver" }],
+    }),
+    "caller/main.ts": `export function invoke(env,operation:'read'|'write'){return env.REMOTE[operation]()}export function unknown(env,operation:string){return env.REMOTE[operation]()}`,
+    "receiver/wrangler.jsonc": JSON.stringify({ name: "receiver", main: "main.ts" }),
+    "receiver/main.ts": `import{WorkerEntrypoint}from'cloudflare:workers';export default class extends WorkerEntrypoint{read(){return 1}write(){return 2}}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([cloudflareRules])] });
+  const invoke = snapshot.nodes.find((node) => node.label === "invoke")!;
+  const path = trace(snapshot, invoke.id, "down");
+  for (const method of ["read", "write"])
+    assert.ok(
+      snapshot.nodes.some(
+        (node) =>
+          node.kind === "api" && node.endpoint?.method === method && path.nodes.has(node.id),
+      ),
+    );
+  assert.ok(!snapshot.unresolved.some((item) => item.from === invoke.id));
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "env.REMOTE[computed]"));
+});
+
 test("caller-owned bindings connect RPC and Durable Object stubs to exported source methods", async (t) => {
   const root = await sourceWorkspace({
     "portal/wrangler.jsonc": `{"name":"portal","main":"main.ts","services":[{"binding":"REMOTE","service":"one"}],"durable_objects":{"bindings":[{"name":"COUNTERS","class_name":"Counter","script_name":"two"}]}}`,
