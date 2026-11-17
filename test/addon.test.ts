@@ -85,6 +85,7 @@ test("HTTP links by configured origin and never guesses among identical endpoint
   );
   assert.ok(snapshot.edges.some((edge) => edge.from === "event" && edge.to === "api"));
   snapshot.nodes.push({ ...snapshot.nodes.at(-1)!, id: "second-api", serviceId: "s" });
+  snapshot.nodes.push({ ...snapshot.nodes.at(-1)!, id: "third-api", serviceId: "s" });
   linkRequests(
     snapshot,
     [
