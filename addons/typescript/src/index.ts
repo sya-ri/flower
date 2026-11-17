@@ -165,6 +165,26 @@ export interface TypeScriptRule {
 export type TypeScriptRuleFactory = (context: TypeScriptContext) => TypeScriptRule;
 
 /**
+ * Explicitly selected runtime providers supply declarations without loading dependency implementations.
+ */
+export interface TypeScriptDeclarations {
+  /**
+   * Public package identity used for graph boundaries rather than local installation paths.
+   */
+  name: string;
+
+  /**
+   * Installed provider directory bounding every declaration path.
+   */
+  root: string;
+
+  /**
+   * Package-relative declaration files selected by the runtime provider.
+   */
+  files: readonly string[];
+}
+
+/**
  * Walk syntax without relying on regular expressions or executing project code.
  */
 export function walk(node: ts.Node, visit: (node: ts.Node) => void): void {
@@ -277,9 +297,25 @@ export function createTypeScriptAdapter(
   ruleFactories: TypeScriptRuleFactory[] = [],
   extensions: readonly string[] = [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"],
   compilerLibraries: readonly string[] = [],
+  declarationPackages: readonly TypeScriptDeclarations[] = [],
 ): LanguageAdapter {
   if (compilerLibraries.some((name) => !/^lib\.[a-z0-9.]+\.d\.ts$/.test(name)))
     throw new Error("Compiler libraries must name bundled TypeScript declaration files");
+  const declarations = new Map<string, string>();
+  for (const provider of declarationPackages)
+    for (const path of provider.files) {
+      const filename = resolve(provider.root, path);
+      const within = relative(resolve(provider.root), filename);
+      if (
+        isAbsolute(within) ||
+        within === ".." ||
+        within.startsWith("../") ||
+        within.startsWith("..\\") ||
+        !filename.endsWith(".d.ts")
+      )
+        throw new Error("Runtime declarations must stay inside their provider package");
+      declarations.set(filename, provider.name);
+    }
   return {
     id: "typescript",
     /**
@@ -373,6 +409,7 @@ export function createTypeScriptAdapter(
        * Only compiler-supplied libraries augment captured inputs; dependency bodies stay excluded.
        */
       const standardLibrary = (filename: string) => {
+        if (declarations.has(resolve(filename))) return true;
         const path = relative(libraryRoot, filename);
         return !isAbsolute(path) && !path.startsWith("..") && filename.endsWith(".d.ts");
       };
@@ -418,7 +455,7 @@ export function createTypeScriptAdapter(
             );
           };
           program = ts.createProgram(
-            workspace.files.map((file) => file.absolute),
+            [...workspace.files.map((file) => file.absolute), ...declarations.keys()],
             compilerOptions,
             host,
           );
@@ -920,8 +957,9 @@ export function createTypeScriptAdapter(
                   ["call", "apply", "bind", "construct"].includes(node.expression.name.text));
               if (callee && standardLibrary(callee.getSourceFile().fileName) && !dynamic) {
                 standardCalls++;
-                const library = basename(callee.getSourceFile().fileName);
-                if (compilerLibraries.includes(library)) {
+                const provider = declarations.get(resolve(callee.getSourceFile().fileName));
+                const library = provider ?? basename(callee.getSourceFile().fileName);
+                if (provider || compilerLibraries.includes(library)) {
                   const parent = callee.parent;
                   const container =
                     "name" in parent && parent.name && ts.isIdentifier(parent.name as ts.Node)

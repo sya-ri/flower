@@ -37,6 +37,7 @@ The core has no built-in language or framework analyzers. Select optional add-on
 | Generated Hey API HTTP operations                     | `hey-api`       |
 | Platform fetch calls                                  | `fetch`         |
 | Shared Web runtime values and standard API boundaries | `web-platform`  |
+| Node.js globals and typed runtime API boundaries      | `node`          |
 | Cloudflare service bindings and RPC                   | `cloudflare`    |
 | Drizzle schemas and table references                  | `drizzle`       |
 | Literal SQL references                                | `sql`           |

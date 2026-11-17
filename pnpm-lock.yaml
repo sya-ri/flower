@@ -302,6 +302,21 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
+  addons/node:
+    dependencies:
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      '@types/node':
+        specifier: 26.6.6
+        version: 26.6.6
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
   addons/python:
     dependencies:
       flower-code-analysis:

@@ -1,0 +1,26 @@
+{
+  "name": "@flower-code-analysis/node",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FLOWer optional Node.js runtime declarations and API boundaries",
+  "bin": {
+    "flower-node": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@flower-code-analysis/typescript": "workspace:*",
+    "@types/node": "26.6.6",
+    "flower-code-analysis": "workspace:*",
+    "typescript": "5.9.3"
+  }
+}
