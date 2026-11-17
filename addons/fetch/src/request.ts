@@ -1,5 +1,8 @@
 import ts from "typescript";
 import type { TypeScriptContext } from "@flower-code-analysis/typescript";
+import type { GraphNode } from "flower-code-analysis";
+import { httpInput } from "./http-input.ts";
+export { addHttpInput, type HttpInputEvidence } from "./http-input.ts";
 
 /**
  * Captured call arguments bind request values without joining unrelated callers of a shared helper.
@@ -24,6 +27,15 @@ interface MethodOverride {
  * Captured input facts do not imply a method for an opaque Request value.
  */
 interface RequestInput {
+  /**
+   * A configured logical receiver can be established without reading an injected secret address.
+   */
+  target?: GraphNode;
+
+  /**
+   * A verified SDK registration supplies additional runtime inputs alongside captured application callers.
+   */
+  runtimeProvided?: boolean;
   /**
    * Static URL or path, absent when its origin or input cannot be established.
    */
@@ -206,10 +218,35 @@ function requestInput(
   if (!input || seen.has(input)) return {};
   const node = requestExpression(c, input, new Set(), bindings);
   const visited = new Set([...seen, input, node]);
+  const runtime = httpInput(c, node, bindings);
+  if (runtime) {
+    const properties = runtime.properties!;
+    const target =
+      typeof properties.httpTargetId === "string"
+        ? [...(c.workspace.previous?.nodes ?? []), ...c.fragment.nodes].find(
+            (value) => value.id === properties.httpTargetId,
+          )
+        : undefined;
+    if (properties.httpTargetId && !target) return {};
+    return {
+      address: typeof properties.httpAddress === "string" ? properties.httpAddress : undefined,
+      target,
+      method:
+        typeof properties.httpMethod === "string"
+          ? properties.httpMethod
+          : properties.httpInputKind === "url"
+            ? "GET"
+            : undefined,
+      request: properties.httpInputKind === "request",
+      runtimeProvided: true,
+    };
+  }
   if (ts.isNewExpression(node) && platformReference(c, node.expression, "Request")) {
     const inherited = requestInput(c, node.arguments?.[0], visited, bindings);
     const override = methodOverride(c, node.arguments?.[1], new Set(), bindings);
     return {
+      target: inherited.target,
+      runtimeProvided: inherited.runtimeProvided,
       address: inherited.address,
       method: !override.present || override.method === null ? inherited.method : override.method,
       request: true,
@@ -327,6 +364,17 @@ export function addFetchRequest(
       c.addEdge(c.owner(origin), binding, origin, "reference", "inferred", "fetch-request-binding");
       from = binding.id;
     }
+    if (input.target) {
+      c.addEdge(
+        c.fragment.nodes.find((value) => value.id === from) ?? owner,
+        input.target,
+        node,
+        "http",
+        "inferred",
+        `${evidence}-configured-input`,
+      );
+      return;
+    }
     c.fragment.requests.push({
       from,
       protocol: "http",
@@ -354,7 +402,14 @@ export function addFetchRequest(
     const override = methodOverride(c, node.arguments[1], new Set(), bindings);
     const method = !override.present || override.method === null ? input.method : override.method;
     const calls = owner && !seen.has(owner) && dependent(owner, bindings) ? c.callSites(owner) : [];
-    if ((input.address !== undefined && method !== undefined) || !calls.length || !owner) {
+    if (input.runtimeProvided && calls.length) emit(bindings, origin);
+    if (
+      ((input.address !== undefined || input.target) &&
+        method !== undefined &&
+        !input.runtimeProvided) ||
+      !calls.length ||
+      !owner
+    ) {
       emit(bindings, origin);
       return;
     }

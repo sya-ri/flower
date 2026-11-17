@@ -5,8 +5,76 @@ import { analyze } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { fetchRules } from "../addons/fetch/src/index.ts";
 import { honoRules } from "../addons/hono/src/index.ts";
-import { httpResolver } from "../addons/http/src/index.ts";
+import { httpResolver, createHttpResolver } from "../addons/http/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
+import ts from "typescript";
+import { addHttpInput } from "../addons/fetch/src/request.ts";
+
+test("registered HTTP inputs retain SDK and application callers without masking unknown inputs", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `export function transport(input){return fetch(input)}
+export function application(unknown){transport('https://application.example/items');transport(unknown)}
+export function replaced(input){input=opaque();return fetch(input)}
+export function configured(input){return fetch(input,{method:'POST'})}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter([
+        (c) => ({
+          id: "runtime-fixture",
+          prepare() {
+            for (const file of c.files)
+              for (const node of file.statements)
+                if (ts.isFunctionDeclaration(node) && node.name) {
+                  if (["transport", "replaced"].includes(node.name.text))
+                    addHttpInput(c, node.parameters[0].name, {
+                      address: "https://runtime.example/{param}",
+                      inputKind: "url",
+                      module: "runtime-sdk",
+                      exported: "transport",
+                    });
+                  if (node.name.text === "configured") {
+                    const target = c.addNode("external", "Configured integration", node, {
+                      id: "configured-integration",
+                      properties: { requestAddressKnown: false, implementationCaptured: false },
+                    });
+                    addHttpInput(c, node.parameters[0].name, {
+                      targetId: target.id,
+                      inputKind: "url",
+                      module: "analysis-config",
+                      exported: "destination",
+                    });
+                  }
+                }
+          },
+        }),
+        fetchRules,
+      ]),
+    ],
+    resolvers: [createHttpResolver(["https://runtime.example", "https://application.example"])],
+  });
+  const transport = snapshot.nodes.find((node) => node.label === "transport")!;
+  assert.ok(
+    snapshot.edges.some(
+      (edge) =>
+        edge.from === transport.id &&
+        snapshot.nodes.find((node) => node.id === edge.to)?.label.includes("runtime.example"),
+    ),
+  );
+  assert.ok(snapshot.unresolved.some((gap) => gap.reason === "dynamic-address" && gap.line === 1));
+  assert.ok(snapshot.unresolved.some((gap) => gap.reason === "dynamic-address" && gap.line === 3));
+  assert.ok(
+    snapshot.edges.some((edge) => edge.to === "configured-integration" && edge.kind === "http"),
+  );
+  assert.ok(
+    snapshot.nodes.some(
+      (node) =>
+        node.properties?.httpAddress === "https://runtime.example/{param}" &&
+        node.properties.implementationCaptured === false,
+    ),
+  );
+});
 
 test("fetch follows Request and URL aliases, clones, and ordered method overrides", async (t) => {
   const root = await sourceWorkspace({
