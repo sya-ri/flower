@@ -40,6 +40,7 @@ export function sourceValues(c: TypeScriptContext) {
   const callers = new Map<string, (ts.CallExpression | ts.NewExpression)[]>();
   const functions = new Map<string, ts.FunctionLikeDeclaration>();
   const indirect: (ts.CallExpression | ts.NewExpression)[] = [];
+  const resolving = new Set<string>();
 
   /**
    * Value-flow aliases require immutable local bindings.
@@ -75,10 +76,25 @@ export function sourceValues(c: TypeScriptContext) {
       ts.isPropertyAccessExpression(registration.expression) &&
       registration.expression.name.text === "then" &&
       ts.isCallExpression(registration.expression.expression) &&
-      path.length === 1
+      path.length >= 1
     ) {
       const target = c.moduleExport(registration.expression.expression, path[0]);
-      if (target) return [{ node, target }];
+      if (target && path.length === 1) return [{ node, target }];
+      if (target?.runtime === "library") {
+        const exported = [target.properties?.libraryExport, ...path.slice(1)].join(".");
+        const member = c.addNode(
+          "external",
+          `${target.properties?.libraryModule}::${exported}`,
+          node,
+          {
+            id: `library:${c.source(node).projectId}:${target.properties?.libraryModule}:${exported}`,
+            runtime: "library",
+            layer: "library",
+            properties: { ...target.properties, libraryExport: exported },
+          },
+        );
+        return [{ node, target: member }];
+      }
     }
     const owner = c.target(node.parent);
     const implementation = owner && functions.get(owner.id);
@@ -160,82 +176,88 @@ export function sourceValues(c: TypeScriptContext) {
     awaited = false,
   ): SourceValue[] | undefined {
     const identity = `${c.location(node).file}:${node.getStart()}:${node.end}:${node.kind}:${JSON.stringify(path)}`;
-    if (seen.has(identity)) return;
-    const visited = new Set([...seen, identity]);
-    const resolvedMember = path.length ? c.memberTarget(node, path) : undefined;
-    if (resolvedMember) return [{ node, target: resolvedMember }];
-    const type = !path.length && c.type(node);
-    if (type && type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))
-      return [{ node, absent: true }];
-    if (!path.length && (c.target(node) || c.libraryTarget(node))) return [{ node }];
-    if (
-      ts.isParenthesizedExpression(node) ||
-      ts.isAsExpression(node) ||
-      ts.isNonNullExpression(node) ||
-      ts.isSatisfiesExpression(node)
-    )
-      return resolve(node.expression, path, visited, awaited);
-    if (ts.isAwaitExpression(node)) return resolve(node.expression, path, visited, true);
-    if (ts.isConditionalExpression(node)) {
-      const yes = resolve(node.whenTrue, path, visited),
-        no = resolve(node.whenFalse, path, visited);
-      if (yes && no && path.length) {
-        if (!yes.length && no.length)
-          return [...no, { node: node.whenTrue, absent: true, missing: true }];
-        if (!no.length && yes.length)
-          return [...yes, { node: node.whenFalse, absent: true, missing: true }];
-      }
-      return yes && no ? [...yes, ...no] : undefined;
-    }
-    if (ts.isPropertyAccessExpression(node))
-      return resolve(node.expression, [node.name.text, ...path], visited);
-    if (ts.isElementAccessExpression(node)) {
-      const key = node.argumentExpression && c.value(node.argumentExpression);
-      return key === undefined ? undefined : resolve(node.expression, [key, ...path], visited);
-    }
-    if (ts.isObjectLiteralExpression(node))
-      return path.length ? member(node, path, visited) : [{ node }];
-    const binding = c.binding(node);
-    if (binding && ts.isVariableDeclaration(binding) && immutable(binding) && binding.initializer)
-      return resolve(binding.initializer, path, visited, awaited);
-    if (binding && ts.isParameter(binding)) return parameter(binding, path, visited);
-    if (
-      binding &&
-      ts.isBindingElement(binding) &&
-      !binding.dotDotDotToken &&
-      ts.isObjectBindingPattern(binding.parent)
-    ) {
-      const key = name(binding.propertyName ?? binding.name);
-      if (key === undefined) return;
-      const container = binding.parent.parent;
-      if (ts.isParameter(container)) return parameter(container, [key, ...path], visited);
-      if (ts.isVariableDeclaration(container) && immutable(container) && container.initializer)
-        return resolve(container.initializer, [key, ...path], visited);
-    }
-    if (ts.isCallExpression(node)) {
-      const direct = c.target(node.expression);
-      const callees = direct
-        ? [{ node: node.expression, target: direct }]
-        : resolve(node.expression, [], visited);
+    if (seen.has(identity) || resolving.has(identity)) return;
+    resolving.add(identity);
+    try {
+      const visited = new Set([...seen, identity]);
+      const resolvedMember = path.length ? c.memberTarget(node, path) : undefined;
+      if (resolvedMember) return [{ node, target: resolvedMember }];
+      const type = !path.length && c.type(node);
+      if (type && type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))
+        return [{ node, absent: true }];
+      if (!path.length && (c.target(node) || c.libraryTarget(node))) return [{ node }];
       if (
-        callees?.length &&
-        callees.every(
-          (value) =>
-            !value.absent && functions.has((value.target ?? c.target(value.node))?.id ?? ""),
-        )
-      ) {
-        const values = callees.map((value) => {
-          const implementation = functions.get((value.target ?? c.target(value.node))!.id);
-          const returned = completeFactoryReturns(implementation, awaited);
-          const results = returned?.map((value) => resolve(value, path, visited, awaited));
-          return results?.length && results.every((value) => value !== undefined)
-            ? results.flatMap((value) => value!)
-            : undefined;
-        });
-        if (values.every((value) => value !== undefined)) return values.flatMap((value) => value!);
+        ts.isParenthesizedExpression(node) ||
+        ts.isAsExpression(node) ||
+        ts.isNonNullExpression(node) ||
+        ts.isSatisfiesExpression(node)
+      )
+        return resolve(node.expression, path, visited, awaited);
+      if (ts.isAwaitExpression(node)) return resolve(node.expression, path, visited, true);
+      if (ts.isConditionalExpression(node)) {
+        const yes = resolve(node.whenTrue, path, visited),
+          no = resolve(node.whenFalse, path, visited);
+        if (yes && no && path.length) {
+          if (!yes.length && no.length)
+            return [...no, { node: node.whenTrue, absent: true, missing: true }];
+          if (!no.length && yes.length)
+            return [...yes, { node: node.whenFalse, absent: true, missing: true }];
+        }
+        return yes && no ? [...yes, ...no] : undefined;
       }
+      if (ts.isPropertyAccessExpression(node))
+        return resolve(node.expression, [node.name.text, ...path], visited);
+      if (ts.isElementAccessExpression(node)) {
+        const key = node.argumentExpression && c.value(node.argumentExpression);
+        return key === undefined ? undefined : resolve(node.expression, [key, ...path], visited);
+      }
+      if (ts.isObjectLiteralExpression(node))
+        return path.length ? member(node, path, visited) : [{ node }];
+      const binding = c.binding(node);
+      if (binding && ts.isVariableDeclaration(binding) && immutable(binding) && binding.initializer)
+        return resolve(binding.initializer, path, visited, awaited);
+      if (binding && ts.isParameter(binding)) return parameter(binding, path, visited);
+      if (
+        binding &&
+        ts.isBindingElement(binding) &&
+        !binding.dotDotDotToken &&
+        ts.isObjectBindingPattern(binding.parent)
+      ) {
+        const key = name(binding.propertyName ?? binding.name);
+        if (key === undefined) return;
+        const container = binding.parent.parent;
+        if (ts.isParameter(container)) return parameter(container, [key, ...path], visited);
+        if (ts.isVariableDeclaration(container) && immutable(container) && container.initializer)
+          return resolve(container.initializer, [key, ...path], visited);
+      }
+      if (ts.isCallExpression(node)) {
+        const direct = c.target(node.expression);
+        const callees = direct
+          ? [{ node: node.expression, target: direct }]
+          : resolve(node.expression, [], visited);
+        if (
+          callees?.length &&
+          callees.every(
+            (value) =>
+              !value.absent && functions.has((value.target ?? c.target(value.node))?.id ?? ""),
+          )
+        ) {
+          const values = callees.map((value) => {
+            const implementation = functions.get((value.target ?? c.target(value.node))!.id);
+            const returned = completeFactoryReturns(implementation, awaited);
+            const results = returned?.map((value) => resolve(value, path, visited, awaited));
+            return results?.length && results.every((value) => value !== undefined)
+              ? results.flatMap((value) => value!)
+              : undefined;
+          });
+          if (values.every((value) => value !== undefined))
+            return values.flatMap((value) => value!);
+        }
+      }
+      if (!path.length) return [{ node }];
+    } finally {
+      resolving.delete(identity);
     }
-    if (!path.length) return [{ node }];
   }
 
   /**

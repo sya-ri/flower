@@ -1302,10 +1302,18 @@ export function createTypeScriptAdapter(
           const checker = checkers.get(node.getSourceFile());
           const type = checker?.getAwaitedType(checker.getTypeAtLocation(node));
           let symbol = type?.getProperty(name);
+          const exported = symbol;
           if (symbol && symbol.flags & ts.SymbolFlags.Alias)
             symbol = checker!.getAliasedSymbol(symbol);
           const declaration = symbol?.declarations?.find(implemented) ?? symbol?.valueDeclaration;
-          return declaration ? target(canonical(declaration)) : undefined;
+          const captured = declaration ? target(canonical(declaration)) : undefined;
+          if (captured) return captured;
+          for (const item of exported?.declarations ?? []) {
+            if (!sourceByPath.has(resolve(item.getSourceFile().fileName))) continue;
+            const value =
+              "name" in item && item.name ? context.dependency(item.name as ts.Node) : undefined;
+            if (value) return value;
+          }
         },
         /**
          * Source value flow is shared with framework add-ons without exposing compiler execution.
@@ -1321,7 +1329,21 @@ export function createTypeScriptAdapter(
          * Keep library provenance separate from application implementation resolution.
          */
         dependency(node) {
-          return libraryBoundary(context, node, modules.external);
+          return libraryBoundary(context, node, (name, file) => {
+            if (modules.external(name, file)) return true;
+            if (name.startsWith(".") || isAbsolute(name)) return false;
+            const input = parsed.get(resolve(file));
+            const checker = input && checkers.get(input);
+            return !!checker
+              ?.getAmbientModules()
+              .some(
+                (symbol) =>
+                  symbol.name === JSON.stringify(name) &&
+                  symbol.declarations?.some((item) =>
+                    declarations.has(resolve(item.getSourceFile().fileName)),
+                  ),
+              );
+          });
         },
         /**
          * Selected SDK signatures identify callable values; app callback fields keep their uncertainty.
@@ -1397,7 +1419,7 @@ export function createTypeScriptAdapter(
                   "typescript-dynamic-import",
                 );
                 handled = true;
-              } else if (modules.external(module, file.fileName)) {
+              } else {
                 const boundary = context.dependency(node);
                 if (boundary) {
                   addEdge(

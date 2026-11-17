@@ -65,6 +65,55 @@ test("literal SDK imports retain namespaces and destructured exports without tre
   assert.equal(snapshot.unresolved.filter((item) => item.expression === "ImportKeyword").length, 2);
 });
 
+test("dynamic workspace re-exports retain SDK members and selected virtual modules retain runtime ownership", async (t) => {
+  const provider = await sourceWorkspace({
+    "index.d.ts": `declare module 'runtime:services'{export const env:{}}`,
+  });
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "application",
+      dependencies: { "@workspace/ui": "workspace:*" },
+    }),
+    "ui/package.json": JSON.stringify({
+      name: "@workspace/ui",
+      exports: "./index.ts",
+      dependencies: { "example-sdk": "1.0.0" },
+    }),
+    "ui/index.ts": `export{notify}from'example-sdk'`,
+    "main.ts": `export async function run(){await import('runtime:services');return import('@workspace/ui').then(({notify})=>notify.error())}export function unknown(){return import('unknown:services')}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [],
+        undefined,
+        [],
+        [{ name: "example-runtime", root: provider, files: ["index.d.ts"], standard: true }],
+      ),
+    ],
+  });
+  assert.equal(snapshot.unresolved.length, 1);
+  assert.equal(snapshot.unresolved[0].expression, "ImportKeyword");
+  assert.ok(
+    snapshot.nodes.some(
+      (node) =>
+        node.properties?.libraryModule === "example-sdk" &&
+        node.properties.libraryExport === "notify.error",
+    ),
+  );
+  assert.ok(
+    snapshot.nodes.some(
+      (node) =>
+        node.properties?.libraryModule === "runtime:services" &&
+        node.properties.implementationCaptured === false,
+    ),
+  );
+});
+
 test("library middleware boundaries retain application callbacks as separate inferred paths", async (t) => {
   const root = await sourceWorkspace({
     "package.json": JSON.stringify({ name: "application", dependencies: { hono: "4.0.0" } }),

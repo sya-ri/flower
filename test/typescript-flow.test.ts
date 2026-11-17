@@ -73,6 +73,15 @@ test("literal module fulfillment callbacks retain source factories and their cal
   assert.equal(snapshot.unresolved.filter((item) => item.expression === "start").length, 1);
 });
 
+test("recursive higher-order factories terminate without inventing a callable destination", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `function factory(){return factory()}function forward(value){return value}export function run(){const callback=forward(factory());callback()}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "callback"));
+});
+
 test("source factories and shorthand members retain captured callable bodies", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `function save(){}function factory(){return{save}}const actions:{save:()=>void}=factory();export function run(){actions.save()}function opaque(operation){operation()}export function unknown(options){opaque(options.save)}export function mutable(){let callback=save;callback()}`,
