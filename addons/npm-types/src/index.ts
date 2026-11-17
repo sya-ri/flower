@@ -4,6 +4,7 @@ import { dirname, relative, resolve } from "node:path";
 import {
   createTypeScriptAdapter,
   type TypeScriptDeclarations,
+  type TypeScriptRuleFactory,
 } from "@flower-code-analysis/typescript";
 import type { Diagnostic, LanguageAdapter } from "flower-code-analysis";
 
@@ -147,6 +148,7 @@ export function npmDeclarations(
 export function createNpmTypesAdapter(
   names: readonly string[],
   dependencyRoot?: string,
+  rules: TypeScriptRuleFactory[] = [],
 ): LanguageAdapter {
   return {
     ...createTypeScriptAdapter([], [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"]),
@@ -164,7 +166,7 @@ export function createNpmTypesAdapter(
         ),
       );
       const result = await createTypeScriptAdapter(
-        [],
+        rules,
         [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"],
         [],
         selected.declarations,

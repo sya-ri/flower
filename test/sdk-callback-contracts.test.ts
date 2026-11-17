@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
+import { resolve } from "node:path";
 import { analyze } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { betterAuthRules } from "../addons/better-auth/src/index.ts";
@@ -110,4 +111,39 @@ test("named runtime callbacks retain uncertainty when application callers supply
   assert.ok(!snapshot.unresolved.some((item) => item.from === runtime.id));
   const application = snapshot.nodes.find((node) => node.label === "application")!;
   assert.ok(snapshot.edges.some((edge) => edge.from === application.id));
+});
+
+test("standalone framework overlays read installed types without executing SDK implementation files", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "application",
+      dependencies: { "better-auth": "1.0.0" },
+    }),
+    "node_modules/better-auth/package.json": JSON.stringify({
+      name: "better-auth",
+      version: "1.0.0",
+      type: "module",
+      exports: { "./api": { types: "./api.d.ts", default: "./api.js" } },
+    }),
+    "node_modules/better-auth/api.d.ts": `export interface Context{redirect(value:string):unknown}export function createAuthMiddleware(callback:(context:Context)=>unknown):unknown`,
+    "node_modules/better-auth/api.js": `throw new Error('dependency implementation must not execute')`,
+    "main.ts": `import{createAuthMiddleware}from'better-auth/api';createAuthMiddleware(ctx=>ctx.redirect('/login'))`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter()],
+    config: {
+      addons: [
+        {
+          id: "better-auth",
+          command: [process.execPath, resolve("addons/better-auth/dist/cli.js")],
+          extensions: [".ts"],
+        },
+      ],
+    },
+    allowAddons: true,
+  });
+  assert.equal(snapshot.unresolved.length, 0);
+  assert.equal(snapshot.coverage.files, 1);
+  assert.ok(snapshot.nodes.some((node) => node.properties?.runtimeProvidedInput === true));
 });

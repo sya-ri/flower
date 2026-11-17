@@ -202,6 +202,9 @@ importers:
 
   addons/better-auth:
     dependencies:
+      '@flower-code-analysis/npm-types':
+        specifier: workspace:*
+        version: link:../npm-types
       '@flower-code-analysis/typescript':
         specifier: workspace:*
         version: link:../typescript
@@ -319,6 +322,9 @@ importers:
 
   addons/milkdown:
     dependencies:
+      '@flower-code-analysis/npm-types':
+        specifier: workspace:*
+        version: link:../npm-types
       '@flower-code-analysis/typescript':
         specifier: workspace:*
         version: link:../typescript

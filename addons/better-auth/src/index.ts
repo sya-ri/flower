@@ -1,11 +1,11 @@
 import ts from "typescript";
 import {
-  createTypeScriptAdapter,
   walk,
   type TypeScriptContext,
   type TypeScriptRule,
 } from "@flower-code-analysis/typescript";
 import { callbackInputs } from "@flower-code-analysis/typescript/callbacks";
+import { createNpmTypesAdapter } from "@flower-code-analysis/npm-types";
 
 /**
  * Better Auth middleware receives a runtime context rather than application callback props.
@@ -51,10 +51,14 @@ export function betterAuthRules(c: TypeScriptContext): TypeScriptRule {
 /**
  * Better Auth semantics remain an optional analyzer outside the core and language adapter.
  */
-export const betterAuthAdapter = {
-  ...createTypeScriptAdapter(
-    [betterAuthRules],
-    [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
-  ),
-  id: "better-auth",
-};
+export function createBetterAuthAdapter(dependencyRoot?: string) {
+  return {
+    ...createNpmTypesAdapter(["better-auth"], dependencyRoot, [betterAuthRules]),
+    id: "better-auth",
+  };
+}
+
+/**
+ * Standalone analysis reads installed SDK declarations without executing dependency code.
+ */
+export const betterAuthAdapter = createBetterAuthAdapter();

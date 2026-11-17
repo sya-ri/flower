@@ -1,12 +1,12 @@
 import ts from "typescript";
 import {
-  createTypeScriptAdapter,
   walk,
   type TypeScriptContext,
   type TypeScriptRule,
 } from "@flower-code-analysis/typescript";
 import { completeFactoryReturns } from "@flower-code-analysis/typescript/rules";
 import { callbackInputs } from "@flower-code-analysis/typescript/callbacks";
+import { createNpmTypesAdapter } from "@flower-code-analysis/npm-types";
 
 /**
  * Milkdown extension factories supply previous schemas and node-view position callbacks.
@@ -64,10 +64,14 @@ export function milkdownRules(c: TypeScriptContext): TypeScriptRule {
 /**
  * Milkdown contracts can be selected independently of JSX or a UI framework.
  */
-export const milkdownAdapter = {
-  ...createTypeScriptAdapter(
-    [milkdownRules],
-    [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
-  ),
-  id: "milkdown",
-};
+export function createMilkdownAdapter(dependencyRoot?: string) {
+  return {
+    ...createNpmTypesAdapter(["@milkdown/kit"], dependencyRoot, [milkdownRules]),
+    id: "milkdown",
+  };
+}
+
+/**
+ * Standalone analysis selects installed Milkdown types while excluding runtime implementations.
+ */
+export const milkdownAdapter = createMilkdownAdapter();
