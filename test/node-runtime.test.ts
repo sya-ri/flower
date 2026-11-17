@@ -60,6 +60,41 @@ test("optional Node declarations retain runtime boundaries and preserve applicat
   );
 });
 
+test("conditional SDK producers retain ownership only when every branch is captured", async (t) => {
+  const provider = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "example-sdk",
+      types: "index.d.ts",
+      exports: { ".": { types: "./index.d.ts" } },
+    }),
+    "index.d.ts": `export interface Validator{allows:(value:unknown)=>boolean}export declare function create():Validator;`,
+  });
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "application",
+      dependencies: { "example-sdk": "1.0.0" },
+    }),
+    "main.ts": `import{create}from'example-sdk';import type{Validator}from'example-sdk';export function run(flag){const check=flag?create():create();check.allows(1)}export function unknown(flag,input:Validator){const check=flag?create():input;check.allows(1)}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [],
+        undefined,
+        [],
+        [{ name: "example-sdk", root: provider, files: ["index.d.ts"] }],
+      ),
+    ],
+  });
+  const run = snapshot.nodes.find((node) => node.label === "run")!;
+  assert.ok(!snapshot.unresolved.some((item) => item.from === run.id));
+  assert.equal(snapshot.unresolved.filter((item) => item.expression === "check.allows").length, 1);
+});
+
 test("declaration providers support ESM and CommonJS declaration variants without capturing their bodies", async (t) => {
   const root = await sourceWorkspace({
     "types/esm.d.mts": `export {};declare global{class PlatformClock{static now():number}}`,

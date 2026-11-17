@@ -85,6 +85,11 @@ export function reactRefs(
   function current(node: ts.Node, seen = new Set<ts.Node>()): string[] | undefined {
     if (seen.has(node)) return;
     seen.add(node);
+    if (ts.isConditionalExpression(node)) {
+      const yes = current(node.whenTrue, new Set(seen));
+      const no = current(node.whenFalse, new Set(seen));
+      return yes?.length && no?.length ? [...new Set([...yes, ...no])] : undefined;
+    }
     if (
       ts.isParenthesizedExpression(node) ||
       ts.isAsExpression(node) ||

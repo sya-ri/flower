@@ -94,6 +94,11 @@ export function libraryValueTarget(
       ts.isAwaitExpression(value)
     )
       return origin(value.expression, seen);
+    if (ts.isConditionalExpression(value)) {
+      const yes = origin(value.whenTrue, new Set(seen));
+      const no = origin(value.whenFalse, new Set(seen));
+      return yes && no && yes.dependency.id === no.dependency.id ? yes : undefined;
+    }
     if (ts.isCallExpression(value) || ts.isNewExpression(value)) {
       const candidate = c.libraryTarget(value.expression);
       const nativeResolvers =

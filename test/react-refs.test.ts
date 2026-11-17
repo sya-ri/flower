@@ -45,6 +45,18 @@ test("callback refs and source ref assignments retain their handle methods", asy
   );
 });
 
+test("conditional current aliases require a complete set of handle producers", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": `import{useRef}from'react';function saveA(){}function saveB(){}export function Screen(flag,opaque){const a=useRef({save:saveA});const b=useRef({save:saveB});const current=flag?a.current:b.current;current.save();const unknown=flag?a.current:opaque;unknown.save()}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  assert.ok(!snapshot.unresolved.some((item) => item.expression === "current.save"));
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "unknown.save"));
+});
+
 test("opaque current overrides and calling a ref object remain unresolved", async (t) => {
   const root = await sourceWorkspace({
     "main.tsx": `import{useRef,useImperativeHandle}from'react';function Child({ref}){useImperativeHandle(ref,()=>({save(){}}));return null}export function Screen(opaque){const ref=useRef(null);ref.current=opaque;ref.current.save();ref();return <Child ref={ref}/>} `,
