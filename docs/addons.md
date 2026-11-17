@@ -59,6 +59,7 @@ Commands run without a shell. Because configuration can name executables, execut
 | `fetch`        | Platform fetch, Request / URL constructors, immutable aliases, clones, and static method overrides                                |
 | `web-platform` | Optional compiler declarations and explicit standard API boundaries for Fetch values, streams, encoding, crypto, and cancellation |
 | `node`         | Optional Node.js and Undici declarations, standard API boundaries, and typed request / response methods                           |
+| `npm-types`    | Selected installed dependency declarations, package versions, and typed method boundaries                                         |
 | `cloudflare`   | Caller-scoped service bindings, WorkerEntrypoint methods, and Durable Object stub calls                                           |
 | `drizzle`      | Drizzle schemas and resolved or inferred table references                                                                         |
 | `sql`          | Table references in literal SQL passed to TypeScript query functions                                                              |
@@ -69,6 +70,8 @@ Select a Python interpreter that supports the target's syntax. The `python` add-
 Select `web-platform` when a shared Web runtime supplies standard APIs not included in the target's compiler libraries. It uses TypeScript's bundled worker declarations and retains source occurrences as library boundaries. It does not add browser document APIs, replace network destination extraction, or resolve shadowed application methods. A composed adapter can receive `webPlatformLibraries` as its third argument; separate executables merge the same evidence through the add-on protocol.
 
 Select `node` for Node.js globals and typed runtime values. Its installed `@types/node` and `undici-types` declarations provide compiler evidence without installing or executing target dependencies. A composed adapter can receive `nodeDeclarations` as its fourth argument. These declarations do not count as captured application source, and standard boundary nodes explicitly retain `implementationCaptured: false`.
+
+Select dependency declarations explicitly with `flower-npm-types --package hono --package @tanstack/react-router`. The add-on follows installed declaration references, records package versions, and keeps missing selections visible as `DEPENDENCY_TYPES_MISSING`. It never installs packages or imports their implementations. `--dependency-root /path/to/installed/workspace` selects an existing dependency cache; verify the recorded versions against the target's lockfile. Composed adapters can use `npmDeclarations(...).declarations` as declaration providers. These signatures establish typed dependency boundaries, not implementation coverage.
 
 ## Boundary extraction
 

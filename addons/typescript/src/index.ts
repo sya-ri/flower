@@ -187,6 +187,11 @@ export interface TypeScriptDeclarations {
    * Platform providers distinguish runtime standards from third-party package signatures.
    */
   standard?: boolean;
+
+  /**
+   * Installed declaration package version, independent of runtime implementation capture.
+   */
+  version?: string;
 }
 
 /**
@@ -419,6 +424,7 @@ export function createTypeScriptAdapter(
         return !isAbsolute(path) && !path.startsWith("..") && filename.endsWith(".d.ts");
       };
       const programs = new Map<string, ts.Program>();
+      const declarationSyntax = new Map<string, ts.SourceFile>();
       for (const inputs of scopes.values()) {
         const options = optionsByFile.get(resolve(inputs[0].absolute)) ?? defaults;
         const identity = JSON.stringify(options);
@@ -434,11 +440,22 @@ export function createTypeScriptAdapter(
           const host = ts.createCompilerHost(compilerOptions, true);
           host.getSourceFile = (fileName, languageVersion) => {
             const input = sourceByPath.get(resolve(fileName));
+            const syntaxKey = JSON.stringify([
+              resolve(fileName),
+              languageVersion,
+              compilerOptions.module,
+              compilerOptions.moduleDetection,
+            ]);
+            if (!input) {
+              const cached = declarationSyntax.get(syntaxKey);
+              if (cached) return cached;
+            }
             const text =
               input?.text ?? (standardLibrary(fileName) ? ts.sys.readFile(fileName) : undefined);
-            return text !== undefined
-              ? ts.createSourceFile(fileName, text, languageVersion, true)
-              : undefined;
+            if (text === undefined) return;
+            const file = ts.createSourceFile(fileName, text, languageVersion, true);
+            if (!input) declarationSyntax.set(syntaxKey, file);
+            return file;
           };
           host.resolveModuleNames = (moduleNames, containingFile) => {
             const options = optionsByFile.get(resolve(containingFile)) ?? defaults;
@@ -1027,6 +1044,7 @@ export function createTypeScriptAdapter(
                       libraryExport: exported,
                       implementationCaptured: false,
                       standardLibrary: !provider || provider.standard === true,
+                      ...(provider?.version ? { declarationVersion: provider.version } : {}),
                     },
                   });
                   addEdge(
