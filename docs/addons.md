@@ -89,6 +89,8 @@ Omitted optional props use `valueAbsent` reference nodes. Optional or guarded ca
 
 Shared component definitions reference formal callback inputs. Contextual function nodes expose `callbackBinding`, `inputId`, `callOwnerId`, `bindingFile`, and `bindingLine` properties. To inspect a shared function's callback dependencies, trace its contextual bindings by `callOwnerId`; a definition-level traversal alone does not select a caller's prop value.
 
+Context callbacks resolve only when captured defaults and providers agree on a single callable implementation. Nullable defaults remain absent-value references. Distinct provider implementations and opaque value overrides remain unresolved; provider nesting is not inferred from context type names.
+
 Relative HTTP URLs prefer matching routes owned by the caller's service. Explicit target services and candidate scopes remain authoritative; duplicate routes within a service stay ambiguous.
 
 Hono endpoint aliases retain their RPC path. `$path()` contributes a static URL value and a reference edge; a later `fetch` contributes the actual HTTP request. Static string facts use `valueType: "string"` and `stringValue` on an exact source occurrence, so independently executed analyzers can consume the same evidence. Reassigned aliases and conflicting values remain unknown.

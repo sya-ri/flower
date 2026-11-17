@@ -1,6 +1,7 @@
 import ts from "typescript";
 import { reactProps, type ReactTarget } from "./props.ts";
 import { reactComponents } from "./components.ts";
+import { reactContexts } from "./contexts.ts";
 import { reactRef, reactRefs } from "./refs.ts";
 import {
   createTypeScriptAdapter,
@@ -176,6 +177,7 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
   }
 
   const components = reactComponents(c, api);
+  const contexts = reactContexts(c, api);
 
   /**
    * Hook-returned callables retain external runtime identity and supplied reducer implementations.
@@ -184,6 +186,7 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
     node: ts.Node,
     resolve: (node: ts.Node) => ReactTarget[] | undefined,
   ): ReactTarget[] | undefined {
+    if (contexts.read(node)) return contexts.values(node, resolve);
     const reference = reactRef(c, node, api);
     if (reference) return [{ target: reference }];
     const result = returned(node);
@@ -268,6 +271,7 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
      * Record React provenance and callbacks before generic unresolved-call extraction.
      */
     prepare() {
+      contexts.prepare();
       props.prepare();
       refs.prepare();
       for (const file of c.files) {
@@ -327,6 +331,11 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
      * Suppress generic gaps only for calls whose React origin was established during preparation.
      */
     call(node) {
+      if (
+        contexts.read(node.expression) &&
+        props.connect(node, node.expression, "react-context-value")
+      )
+        return true;
       if (recognized.has(node) || refs.call(node) || props.call(node)) return true;
       const declaration = c.declaration(node.expression);
       if (
