@@ -1,6 +1,6 @@
 import ts from "typescript";
 import { workspaceModules } from "./modules.ts";
-import { libraryBoundary } from "./libraries.ts";
+import { libraryBoundary, libraryCallbacks } from "./libraries.ts";
 import { readFile } from "node:fs/promises";
 import { listWorkspacePaths } from "flower-code-analysis";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
@@ -1012,6 +1012,7 @@ export function createTypeScriptAdapter(
             if (!handled && !called) {
               const library = context.dependency(node.expression);
               if (library) {
+                libraryCallbacks(context, node);
                 addEdge(
                   owner(node),
                   library,
@@ -1031,6 +1032,7 @@ export function createTypeScriptAdapter(
                   ["call", "apply", "bind", "construct"].includes(node.expression.name.text));
               if (callee && standardLibrary(callee.getSourceFile().fileName) && !dynamic) {
                 const provider = declarations.get(resolve(callee.getSourceFile().fileName));
+                if (provider && !provider.standard) libraryCallbacks(context, node);
                 if (!provider || provider.standard) standardCalls++;
                 else declaredCalls++;
                 const library = provider?.name ?? basename(callee.getSourceFile().fileName);

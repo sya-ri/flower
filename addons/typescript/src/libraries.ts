@@ -4,6 +4,47 @@ import type { TypeScriptContext } from "./index.ts";
 import { resolve } from "node:path";
 
 /**
+ * Object-shaped library arguments retain source function references without proving execution.
+ */
+export function libraryCallbacks(
+  c: TypeScriptContext,
+  call: ts.CallExpression | ts.NewExpression,
+): void {
+  /**
+   * Inspect explicit object and array members without entering callback implementation bodies.
+   */
+  const visit = (value: ts.Node) => {
+    const callback = c.target(value);
+    if (callback) {
+      c.addEdge(
+        c.owner(call),
+        callback,
+        value,
+        "reference",
+        "inferred",
+        "library-option-reference",
+      );
+      return;
+    }
+    if (
+      ts.isParenthesizedExpression(value) ||
+      ts.isAsExpression(value) ||
+      ts.isNonNullExpression(value)
+    )
+      visit(value.expression);
+    else if (ts.isObjectLiteralExpression(value))
+      for (const property of value.properties) {
+        if (ts.isPropertyAssignment(property)) visit(property.initializer);
+        else if (ts.isShorthandPropertyAssignment(property)) visit(property.name);
+        else if (ts.isMethodDeclaration(property)) visit(property);
+      }
+    else if (ts.isArrayLiteralExpression(value))
+      for (const element of value.elements) visit(element);
+  };
+  for (const argument of call.arguments ?? []) if (!c.target(argument)) visit(argument);
+}
+
+/**
  * Preserve declared import identities without claiming that their implementation bodies were parsed.
  */
 export function libraryBoundary(

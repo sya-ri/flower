@@ -103,3 +103,31 @@ test("workspace re-exports retain the actual dependency owner and preserve appli
     ),
   );
 });
+
+test("library option callbacks retain application behavior without importing library implementations", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "application",
+      dependencies: { "example-sdk": "1.0.0" },
+    }),
+    "main.ts": `import{configure}from'example-sdk';function persist(){return 1}function reject(){return 2}export function setup(){return configure({onSave:()=>persist(),nested:{onReject:reject},close(){reject()}})}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  const setup = snapshot.nodes.find((node) => node.label === "setup")!;
+  const path = trace(snapshot, setup.id, "down");
+  for (const label of ["persist", "reject", "close"])
+    assert.ok(
+      snapshot.nodes.some((node) => node.label === label && path.nodes.has(node.id)),
+      label,
+    );
+  assert.ok(
+    snapshot.edges.some(
+      (edge) =>
+        edge.evidence === "library-option-reference" &&
+        edge.kind === "reference" &&
+        edge.confidence === "inferred",
+    ),
+  );
+  assert.equal(snapshot.unresolved.length, 0);
+});
