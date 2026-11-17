@@ -178,3 +178,20 @@ test("lazy component props resolve only through captured literal module exports"
   assert.ok(!snapshot.unresolved.some((item) => item.expression === "onSave"));
   assert.ok(snapshot.unresolved.some((item) => item.expression === "ImportKeyword"));
 });
+
+test("source hooks and memoized action objects survive unrelated conditional prop spreads", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": `import{useMemo}from'react';function save(){}function useActions(){return{save}}function Child({actions,onChange}){actions.save();onChange();return null}export function Screen(flag){const{save:change}=useActions();const actions=useMemo(()=>useActions(),[]);return <Child actions={actions} onChange={change} {...(flag?{label:'one'}:{})}/>}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  assert.equal(snapshot.unresolved.length, 0);
+  const screen = snapshot.nodes.find((node) => node.label === "Screen")!;
+  assert.ok(
+    snapshot.nodes.some(
+      (node) => node.label === "save" && trace(snapshot, screen.id, "down").nodes.has(node.id),
+    ),
+  );
+});

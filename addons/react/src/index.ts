@@ -263,7 +263,17 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
     return [{ target: boundary }];
   }
 
-  const props = reactProps(c, component, callable);
+  const props = reactProps(c, component, callable, (node) => {
+    if (!ts.isCallExpression(node) || api(node.expression) !== "useMemo" || !node.arguments[0])
+      return;
+    const factory = c.declaration(node.arguments[0]) ?? node.arguments[0];
+    if (
+      ts.isArrowFunction(factory) ||
+      ts.isFunctionExpression(factory) ||
+      ts.isFunctionDeclaration(factory)
+    )
+      return factoryReturns(factory);
+  });
 
   /**
    * Preserve potential callback execution and distinguish missing application targets from known hooks.

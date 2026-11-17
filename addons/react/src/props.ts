@@ -12,9 +12,9 @@ export interface ReactTarget {
   target: GraphNode;
 
   /**
-   * Outermost captured JSX usage supplying the callback value.
+   * Outermost captured JSX usage or source call supplying the callback value.
    */
-  origin?: ts.JsxOpeningElement | ts.JsxSelfClosingElement;
+  origin?: ts.JsxOpeningElement | ts.JsxSelfClosingElement | ts.CallExpression | ts.NewExpression;
 }
 
 /**
@@ -27,6 +27,7 @@ export function reactProps(
     node: ts.Node,
     resolve: (node: ts.Node) => ReactTarget[] | undefined,
   ) => ReactTarget[] | undefined,
+  memoized: (node: ts.Node) => readonly ts.Node[] | undefined,
 ) {
   const uses = new Map<string, (ts.JsxOpeningElement | ts.JsxSelfClosingElement)[]>();
   const implementations = new Map<string, ts.SignatureDeclaration>();
@@ -168,9 +169,16 @@ export function reactProps(
     if (
       ts.isParenthesizedExpression(node) ||
       ts.isAsExpression(node) ||
-      ts.isNonNullExpression(node)
+      ts.isNonNullExpression(node) ||
+      ts.isSatisfiesExpression(node)
     )
       return object(node.expression, path, visited);
+    if (ts.isConditionalExpression(node)) {
+      const yes = object(node.whenTrue, path, visited),
+        no = object(node.whenFalse, path, visited);
+      if (yes === null && no === null) return null;
+      return yes && no ? [...yes, ...no] : undefined;
+    }
     if (ts.isPropertyAccessExpression(node))
       return object(node.expression, [node.name.text, ...path], visited);
     if (ts.isObjectLiteralExpression(node)) {
@@ -240,6 +248,33 @@ export function reactProps(
         return null;
       const owner = c.target(declaration.parent.parent.parent);
       if (owner) return prop(owner.id, path, visited);
+    }
+    const wrapped = memoized(node);
+    if (wrapped?.length) {
+      const results = wrapped.map((value) => object(value, path, visited));
+      if (results.every((value) => value === null)) return null;
+      return results.every((value) => value !== null && value !== undefined)
+        ? results.flatMap((value) => value!)
+        : undefined;
+    }
+    const values = c.values(node, path);
+    if (values?.length === 0) return null;
+    if (values?.length) {
+      const results = values.map((value) =>
+        targets(value.node, visited)?.map((target) => ({
+          ...target,
+          origin: target.origin ?? value.origin,
+        })),
+      );
+      if (results.every((value) => value !== undefined)) return results.flatMap((value) => value!);
+    }
+    const sources = c.values(node);
+    if (sources?.length && sources.every((value) => value.node !== node)) {
+      const results = sources.map((value) => object(value.node, path, visited));
+      if (results.every((value) => value === null)) return null;
+      return results.every((value) => value !== null && value !== undefined)
+        ? results.flatMap((value) => value!)
+        : undefined;
     }
   }
 
