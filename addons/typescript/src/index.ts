@@ -1357,6 +1357,7 @@ export function createTypeScriptAdapter(
       const rules = ruleFactories.map((factory) => factory(context));
       for (const rule of rules) if (rule.value) valueRules.push(rule.value);
       for (const rule of rules) rule.prepare?.();
+      flows.prepare();
       for (const file of parsed.values()) {
         let standardCalls = 0;
         let declaredCalls = 0;

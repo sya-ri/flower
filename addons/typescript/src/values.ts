@@ -109,7 +109,7 @@ export function libraryValueTarget(
       const origins = values
         ?.filter((item) => item.node !== value)
         .map((item) =>
-          item.target
+          item.target?.runtime === "library"
             ? { dependency: item.target, expression: item.node }
             : origin(item.node, new Set(seen)),
         );
@@ -134,7 +134,7 @@ export function libraryValueTarget(
       const origins = values
         ?.filter((item) => item.node !== value)
         .map((item) =>
-          item.target
+          item.target?.runtime === "library"
             ? { dependency: item.target, expression: item.node }
             : origin(item.node, new Set(seen)),
         );

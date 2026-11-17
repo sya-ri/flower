@@ -39,6 +39,7 @@ export interface SourceValue {
 export function sourceValues(c: TypeScriptContext) {
   const callers = new Map<string, (ts.CallExpression | ts.NewExpression)[]>();
   const functions = new Map<string, ts.FunctionLikeDeclaration>();
+  const indirect: (ts.CallExpression | ts.NewExpression)[] = [];
 
   /**
    * Value-flow aliases require immutable local bindings.
@@ -64,6 +65,21 @@ export function sourceValues(c: TypeScriptContext) {
     path: readonly string[],
     seen: Set<string>,
   ): SourceValue[] | undefined {
+    const callback = node.parent;
+    const registration = callback.parent;
+    if (
+      (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) &&
+      callback.parameters[0] === node &&
+      ts.isCallExpression(registration) &&
+      registration.arguments[0] === callback &&
+      ts.isPropertyAccessExpression(registration.expression) &&
+      registration.expression.name.text === "then" &&
+      ts.isCallExpression(registration.expression.expression) &&
+      path.length === 1
+    ) {
+      const target = c.moduleExport(registration.expression.expression, path[0]);
+      if (target) return [{ node, target }];
+    }
     const owner = c.target(node.parent);
     const implementation = owner && functions.get(owner.id);
     const calls = owner && callers.get(owner.id);
@@ -143,7 +159,7 @@ export function sourceValues(c: TypeScriptContext) {
     seen = new Set<string>(),
     awaited = false,
   ): SourceValue[] | undefined {
-    const identity = `${c.location(node).file}:${node.getStart()}:${JSON.stringify(path)}`;
+    const identity = `${c.location(node).file}:${node.getStart()}:${node.end}:${node.kind}:${JSON.stringify(path)}`;
     if (seen.has(identity)) return;
     const visited = new Set([...seen, identity]);
     const resolvedMember = path.length ? c.memberTarget(node, path) : undefined;
@@ -197,13 +213,26 @@ export function sourceValues(c: TypeScriptContext) {
         return resolve(container.initializer, [key, ...path], visited);
     }
     if (ts.isCallExpression(node)) {
-      const target = c.target(node.expression);
-      const implementation = target && functions.get(target.id);
-      const returned = completeFactoryReturns(implementation || undefined, awaited);
-      if (returned) {
-        const values = returned.map((value) => resolve(value, path, visited, awaited));
-        if (values.length && values.every((value) => value !== undefined))
-          return values.flatMap((value) => value!);
+      const direct = c.target(node.expression);
+      const callees = direct
+        ? [{ node: node.expression, target: direct }]
+        : resolve(node.expression, [], visited);
+      if (
+        callees?.length &&
+        callees.every(
+          (value) =>
+            !value.absent && functions.has((value.target ?? c.target(value.node))?.id ?? ""),
+        )
+      ) {
+        const values = callees.map((value) => {
+          const implementation = functions.get((value.target ?? c.target(value.node))!.id);
+          const returned = completeFactoryReturns(implementation, awaited);
+          const results = returned?.map((value) => resolve(value, path, visited, awaited));
+          return results?.length && results.every((value) => value !== undefined)
+            ? results.flatMap((value) => value!)
+            : undefined;
+        });
+        if (values.every((value) => value !== undefined)) return values.flatMap((value) => value!);
       }
     }
     if (!path.length) return [{ node }];
@@ -349,11 +378,43 @@ export function sourceValues(c: TypeScriptContext) {
       }
       if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
         const target = c.target(node.expression);
-        if (!target) return;
+        if (!target) {
+          indirect.push(node);
+          return;
+        }
         const calls = callers.get(target.id) ?? [];
         calls.push(node);
         callers.set(target.id, calls);
       }
     });
-  return { resolve, connect };
+  return {
+    resolve,
+    connect,
+    /**
+     * Literal module exports and source function values can expose additional captured callers.
+     */
+    prepare() {
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const call of indirect) {
+          if (c.dependency(call.expression)) continue;
+          const values = resolve(call.expression);
+          const targets = values?.map(
+            (value) => !value.absent && (value.target ?? c.target(value.node)),
+          );
+          if (!targets?.length || targets.some((target) => !target || !functions.has(target.id)))
+            continue;
+          for (const target of targets) {
+            if (!target) continue;
+            const calls = callers.get(target.id) ?? [];
+            if (calls.includes(call)) continue;
+            calls.push(call);
+            callers.set(target.id, calls);
+            changed = true;
+          }
+        }
+      }
+    },
+  };
 }

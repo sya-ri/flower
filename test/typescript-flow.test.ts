@@ -52,6 +52,27 @@ test("optional source inputs preserve omissions and conditional spread alternati
   );
 });
 
+test("literal module fulfillment callbacks retain source factories and their callable inputs", async (t) => {
+  const root = await sourceWorkspace({
+    "worker.ts": `function finish(){}export function start(allowed){allowed();return finish}`,
+    "main.ts": `function check(){}export function run(){return import('./worker.ts').then(({start})=>{const stop=start(check);stop()})}export function unknown(name){return import(name).then(({start})=>start())}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  for (const expression of ["allowed", "stop"])
+    assert.ok(!snapshot.unresolved.some((item) => item.expression === expression), expression);
+  const run = snapshot.nodes.find((node) => node.label === "run")!;
+  for (const label of ["check", "finish"])
+    assert.ok(
+      snapshot.nodes.some(
+        (node) => node.label === label && trace(snapshot, run.id, "down").nodes.has(node.id),
+      ),
+      label,
+    );
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "ImportKeyword"));
+  assert.equal(snapshot.unresolved.filter((item) => item.expression === "start").length, 1);
+});
+
 test("source factories and shorthand members retain captured callable bodies", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `function save(){}function factory(){return{save}}const actions:{save:()=>void}=factory();export function run(){actions.save()}function opaque(operation){operation()}export function unknown(options){opaque(options.save)}export function mutable(){let callback=save;callback()}`,
