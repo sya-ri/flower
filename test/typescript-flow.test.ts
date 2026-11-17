@@ -26,6 +26,32 @@ test("source callback inputs retain call context through defaults, object member
   }
 });
 
+test("optional source inputs preserve omissions and conditional spread alternatives", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `function saveA(){}function saveB(){}function optional(clock){clock?.();if(clock)clock();clock&&clock()}function required(clock){clock()}function object({save}){save?.()}export function run(flag){optional();optional(saveA);required();object({save:saveA,...(flag?{save:saveB}:{})})}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  const optional = snapshot.nodes.find((node) => node.label === "optional")!;
+  const required = snapshot.nodes.find((node) => node.label === "required")!;
+  assert.ok(!snapshot.unresolved.some((item) => item.from === optional.id));
+  assert.ok(snapshot.unresolved.some((item) => item.from === required.id));
+  const run = snapshot.nodes.find((node) => node.label === "run")!;
+  for (const name of ["saveA", "saveB"])
+    assert.ok(
+      snapshot.nodes.some(
+        (node) => node.label === name && trace(snapshot, run.id, "down").nodes.has(node.id),
+      ),
+    );
+  assert.ok(
+    snapshot.edges.every(
+      (edge) =>
+        !snapshot.nodes.find((node) => node.id === edge.to)?.properties?.valueAbsent ||
+        edge.kind === "reference",
+    ),
+  );
+});
+
 test("source factories and shorthand members retain captured callable bodies", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `function save(){}function factory(){return{save}}const actions:{save:()=>void}=factory();export function run(){actions.save()}function opaque(operation){operation()}export function unknown(options){opaque(options.save)}export function mutable(){let callback=save;callback()}`,

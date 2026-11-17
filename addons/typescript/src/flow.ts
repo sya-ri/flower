@@ -16,6 +16,16 @@ export interface SourceValue {
    * Outermost captured call supplying this function input.
    */
   origin?: ts.CallExpression | ts.NewExpression;
+
+  /**
+   * Captured omission or explicit nullish value, without an invented callable implementation.
+   */
+  absent?: boolean;
+
+  /**
+   * A branch lacking an object property permits an earlier spread assignment to supply it.
+   */
+  missing?: boolean;
 }
 
 /**
@@ -61,7 +71,11 @@ export function sourceValues(c: TypeScriptContext) {
         )
       )
         return;
-      const value = call.arguments?.[index] ?? node.initializer;
+      const supplied = call.arguments?.[index];
+      const type = supplied && c.type(supplied);
+      const value =
+        supplied && !(type && type.flags & ts.TypeFlags.Undefined) ? supplied : node.initializer;
+      if (!value && !path.length) return [{ node: supplied ?? node, absent: true, origin: call }];
       return (
         value &&
         resolve(value, path, seen)?.map((item) => ({ ...item, origin: item.origin ?? call }))
@@ -81,15 +95,19 @@ export function sourceValues(c: TypeScriptContext) {
     seen: Set<string>,
   ): SourceValue[] | undefined {
     const [key, ...tail] = path;
+    const pending: SourceValue[] = [];
     for (const property of [...node.properties].reverse()) {
       if (ts.isSpreadAssignment(property)) {
         const value = resolve(property.expression, path, seen);
-        if (value === undefined || value.length) return value;
+        if (value === undefined) return;
+        if (!value.length) continue;
+        pending.push(...value.filter((item) => !item.missing));
+        if (!value.some((item) => item.missing)) return pending;
       } else {
         const keyName = name(property.name);
         if (keyName === undefined) return;
         if (keyName !== key) continue;
-        return resolve(
+        const value = resolve(
           ts.isPropertyAssignment(property)
             ? property.initializer
             : ts.isShorthandPropertyAssignment(property)
@@ -98,9 +116,17 @@ export function sourceValues(c: TypeScriptContext) {
           tail,
           seen,
         );
+        return (
+          value && [
+            ...pending,
+            ...(value.length
+              ? value.map((item) => ({ ...item, missing: false }))
+              : [{ node: property, absent: true }]),
+          ]
+        );
       }
     }
-    return [];
+    return pending.length ? [...pending, { node, absent: true, missing: true }] : [];
   }
 
   /**
@@ -115,6 +141,9 @@ export function sourceValues(c: TypeScriptContext) {
     const identity = `${c.location(node).file}:${node.getStart()}:${JSON.stringify(path)}`;
     if (seen.has(identity)) return;
     const visited = new Set([...seen, identity]);
+    const type = !path.length && c.type(node);
+    if (type && type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))
+      return [{ node, absent: true }];
     if (!path.length && (c.target(node) || c.libraryTarget(node))) return [{ node }];
     if (
       ts.isParenthesizedExpression(node) ||
@@ -127,6 +156,12 @@ export function sourceValues(c: TypeScriptContext) {
     if (ts.isConditionalExpression(node)) {
       const yes = resolve(node.whenTrue, path, visited),
         no = resolve(node.whenFalse, path, visited);
+      if (yes && no && path.length) {
+        if (!yes.length && no.length)
+          return [...no, { node: node.whenTrue, absent: true, missing: true }];
+        if (!no.length && yes.length)
+          return [...yes, { node: node.whenFalse, absent: true, missing: true }];
+      }
       return yes && no ? [...yes, ...no] : undefined;
     }
     if (ts.isPropertyAccessExpression(node))
@@ -168,13 +203,65 @@ export function sourceValues(c: TypeScriptContext) {
   }
 
   /**
+   * Direct truthiness checks prevent a known omitted callback from being invoked.
+   */
+  function guarded(call: ts.CallExpression): boolean {
+    if (call.questionDotToken) return true;
+    /**
+     * Compare receiver bindings rather than the spelling of interface member names.
+     */
+    const same = (left: ts.Node, right: ts.Node): boolean => {
+      if (ts.isParenthesizedExpression(left)) return same(left.expression, right);
+      if (ts.isIdentifier(left) && ts.isIdentifier(right))
+        return !!c.binding(left) && c.binding(left) === c.binding(right);
+      return (
+        ts.isPropertyAccessExpression(left) &&
+        ts.isPropertyAccessExpression(right) &&
+        left.name.text === right.name.text &&
+        same(left.expression, right.expression)
+      );
+    };
+    let child: ts.Node = call;
+    for (
+      let parent = child.parent;
+      parent && !ts.isFunctionLike(parent);
+      child = parent, parent = parent.parent
+    ) {
+      if (
+        ts.isIfStatement(parent) &&
+        parent.thenStatement === child &&
+        same(parent.expression, call.expression)
+      )
+        return true;
+      if (
+        ts.isBinaryExpression(parent) &&
+        parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+        parent.right === child &&
+        same(parent.left, call.expression)
+      )
+        return true;
+    }
+    return false;
+  }
+
+  /**
    * Known source and library callable values retain application caller contexts.
    */
   function connect(call: ts.CallExpression): boolean {
     const values = resolve(call.expression);
+    if (values?.some((value) => value.absent) && !guarded(call)) return false;
     const targets = values?.map((value) => ({
       ...value,
-      target: c.target(value.node) ?? c.libraryTarget(value.node),
+      target: value.absent
+        ? c.addNode("function", "optional value omitted", value.node, {
+            properties: {
+              sourceRole: "reference",
+              display: "detail",
+              valueAbsent: true,
+              implementationCaptured: false,
+            },
+          })
+        : (c.target(value.node) ?? c.libraryTarget(value.node)),
     }));
     if (!targets?.length || targets.some((value) => !value.target)) return false;
     const owner = c.owner(call);
@@ -183,7 +270,14 @@ export function sourceValues(c: TypeScriptContext) {
     for (const value of targets) {
       const target = value.target!;
       if (!value.origin) {
-        c.addEdge(owner, target, call, "call", "inferred", "typescript-source-value");
+        c.addEdge(
+          owner,
+          target,
+          call,
+          value.absent ? "reference" : "call",
+          "inferred",
+          "typescript-source-value",
+        );
         continue;
       }
       input ??= c.addNode("function", `${expressionLabel(call.expression)} callback input`, call, {
@@ -222,7 +316,14 @@ export function sourceValues(c: TypeScriptContext) {
         "inferred",
         "typescript-input-binding",
       );
-      c.addEdge(binding, target, call, "callback", "inferred", "typescript-source-value");
+      c.addEdge(
+        binding,
+        target,
+        call,
+        value.absent ? "reference" : "callback",
+        "inferred",
+        "typescript-source-value",
+      );
     }
     return true;
   }
