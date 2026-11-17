@@ -38,3 +38,45 @@ test("Drizzle builders retain table and callback evidence without swallowing unr
     snapshot.edges.some((edge) => edge.from === local.id && edge.evidence === "typescript-symbol"),
   );
 });
+
+test("Drizzle SQL fragments, schema builders, batches, and transactions retain table and callback evidence", async (t) => {
+  const root = await sourceWorkspace({
+    "schema.ts": `import {sqliteTable,text,index} from 'drizzle-orm/sqlite-core';export const records=sqliteTable('records',{id:text().primaryKey(),name:text().notNull().default('')},table=>[index('by_name').on(table.name)]);`,
+    "query.ts": `import {drizzle} from 'drizzle-orm/d1';import {sql} from 'drizzle-orm';import {records} from './schema.ts';const db=drizzle(binding);export async function batch(){const alias=records;return db.batch([db.select().from(alias),db.insert(records).values({id:'one'})])}export async function transaction(){return db.transaction(async tx=>{await tx.update(records).set({name:'two'});await tx.execute(sql\`update \${records} set name = \${'three'}\`);return tx.transaction(inner=>inner.delete(records))})}export function fragment(){const expression=sql\`lower(\${records.name})\`;return expression.as('name').mapWith(value=>normalize(value))}function normalize(value){return decode(value)}export function opaque(operation){return db.transaction(operation)}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([drizzleRules])] });
+  const table = snapshot.nodes.find((node) => node.kind === "store" && node.label === "records")!;
+  for (const label of ["batch", "transaction", "fragment"]) {
+    const node = snapshot.nodes.find((node) => node.label === label)!;
+    const path = trace(snapshot, node.id, "down");
+    assert.ok(path.nodes.has(table.id), label);
+    assert.ok(!snapshot.unresolved.some((item) => item.from === node.id), label);
+  }
+  assert.ok(
+    snapshot.edges.some(
+      (edge) => edge.evidence === "drizzle-sql-reference" && edge.kind === "reference",
+    ),
+  );
+  assert.ok(snapshot.edges.some((edge) => edge.evidence === "drizzle-builder-callback"));
+  assert.ok(
+    snapshot.unresolved.some(
+      (item) => item.reason === "drizzle-transaction-callback" && item.expression === "operation",
+    ),
+  );
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "decode"));
+  assert.ok(snapshot.diagnostics.some((item) => item.code === "DRIZZLE_BUILDER_CALLS"));
+});
+
+test("Drizzle provenance does not swallow shadowed SQL, mutable aliases, or custom builder methods", async (t) => {
+  const root = await sourceWorkspace({
+    "query.ts": `import {sql} from 'drizzle-orm';import {integer} from 'drizzle-orm/sqlite-core';export function shadowed(sql){return sql.raw('unknown')}export function mutable(){let expression=sql\`one\`;expression=other;return expression.as('unknown')}export function custom(){return integer().customMethod()}export function batch(receiver){return receiver.batch([])}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([drizzleRules])] });
+  for (const expression of ["sql.raw", "expression.as", "integer().customMethod", "receiver.batch"])
+    assert.ok(
+      snapshot.unresolved.some((item) => item.expression === expression),
+      expression,
+    );
+});

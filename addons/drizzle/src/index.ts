@@ -2,6 +2,7 @@ import ts from "typescript";
 import { type GraphNode } from "flower-code-analysis";
 import {
   walk,
+  expressionLabel,
   type TypeScriptContext,
   type TypeScriptRule,
 } from "@flower-code-analysis/typescript";
@@ -32,10 +33,176 @@ export function drizzleRules(c: TypeScriptContext): TypeScriptRule {
   /**
    * Find a storage definition through the compiler-resolved schema declaration.
    */
-  const table = (node: ts.Node): GraphNode | undefined => {
+  const table = (node: ts.Node, seen = new Set<ts.Node>()): GraphNode | undefined => {
+    if (seen.has(node)) return;
+    seen.add(node);
     const decl = c.declaration(node);
-    return decl && c.files.includes(decl.getSourceFile()) ? tables.get(identity(decl)) : undefined;
+    if (!decl || !c.files.includes(decl.getSourceFile())) return;
+    const found = tables.get(identity(decl));
+    if (found) return found;
+    if (ts.isVariableDeclaration(decl) && decl.initializer && immutable(decl))
+      return table(decl.initializer, seen);
   };
+  const known = new Set<ts.CallExpression>();
+  const transactions = new Set<ts.ParameterDeclaration>();
+  const schemaFactories = new Set([
+    "sqliteTable",
+    "pgTable",
+    "mysqlTable",
+    "integer",
+    "int",
+    "smallint",
+    "bigint",
+    "bigserial",
+    "serial",
+    "text",
+    "varchar",
+    "char",
+    "boolean",
+    "blob",
+    "real",
+    "doublePrecision",
+    "numeric",
+    "decimal",
+    "timestamp",
+    "date",
+    "time",
+    "json",
+    "jsonb",
+    "uuid",
+    "index",
+    "uniqueIndex",
+    "primaryKey",
+    "foreignKey",
+    "unique",
+    "check",
+    "customType",
+    "pgEnum",
+  ]);
+  const schemaMethods = new Set([
+    "notNull",
+    "default",
+    "primaryKey",
+    "unique",
+    "references",
+    "generatedAlwaysAs",
+    "generatedAlwaysAsIdentity",
+    "array",
+    "defaultNow",
+    "defaultRandom",
+    "on",
+    "where",
+    "using",
+    "include",
+    "nullsNotDistinct",
+    "$type",
+    "$default",
+    "$defaultFn",
+    "$onUpdate",
+    "$onUpdateFn",
+    "autoincrement",
+    "unsigned",
+    "onDelete",
+    "onUpdate",
+  ]);
+  const sqlFactories = new Set(["raw", "join", "empty", "fromList", "param", "identifier"]);
+  const sqlMethods = new Set(["as", "mapWith", "append", "inlineParams", "if", "getSQL"]);
+
+  /**
+   * Reassigned bindings cannot establish builder or database provenance.
+   */
+  function immutable(node: ts.VariableDeclaration): boolean {
+    return ts.isVariableDeclarationList(node.parent) && !!(node.parent.flags & ts.NodeFlags.Const);
+  }
+
+  /**
+   * Follow explicit Drizzle factories and supported builder methods through immutable aliases.
+   */
+  function origin(
+    node: ts.Node,
+    kind: "schema" | "sql" | "tag" | "database",
+    seen = new Set<ts.Node>(),
+  ): boolean {
+    if (seen.has(node)) return false;
+    seen.add(node);
+    if (
+      ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isNonNullExpression(node)
+    )
+      return origin(node.expression, kind, seen);
+    const imported = c.imported(node);
+    if (kind === "tag" && imported?.module === "drizzle-orm" && imported.name === "sql")
+      return true;
+    const declaration = c.declaration(node);
+    if (
+      kind === "database" &&
+      declaration &&
+      ts.isParameter(declaration) &&
+      transactions.has(declaration)
+    )
+      return true;
+    if (
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      immutable(declaration) &&
+      declaration.initializer
+    )
+      return origin(declaration.initializer, kind, seen);
+    if (kind === "sql" && ts.isTaggedTemplateExpression(node)) return origin(node.tag, "tag", seen);
+    if (!ts.isCallExpression(node)) return false;
+    const factory = c.imported(node.expression);
+    if (
+      kind === "database" &&
+      factory?.module.startsWith("drizzle-orm/") &&
+      factory.name === "drizzle"
+    )
+      return true;
+    if (
+      kind === "schema" &&
+      factory &&
+      /^drizzle-orm\/(?:sqlite|pg|mysql)-core$/.test(factory.module) &&
+      schemaFactories.has(factory.name)
+    )
+      return true;
+    if (!ts.isPropertyAccessExpression(node.expression)) return false;
+    const receiver = node.expression.expression;
+    const method = node.expression.name.text;
+    if (kind === "sql" && sqlFactories.has(method) && origin(receiver, "tag", new Set(seen)))
+      return true;
+    const methods = kind === "schema" ? schemaMethods : kind === "sql" ? sqlMethods : undefined;
+    return !!methods?.has(method) && origin(receiver, kind, seen);
+  }
+
+  /**
+   * SQL interpolation is a structural table reference, separate from query execution.
+   */
+  function sqlReferences(call: ts.CallExpression, expression: ts.Node) {
+    const seen = new Set<ts.Node>();
+    /**
+     * Traverse SQL values and immutable aliases without entering decoder function bodies.
+     */
+    const visit = (node: ts.Node) => {
+      if (seen.has(node) || ts.isFunctionLike(node)) return;
+      seen.add(node);
+      const resource = ts.isPropertyAccessExpression(node) ? table(node.expression) : table(node);
+      if (resource) {
+        c.addEdge(c.owner(call), resource, call, "reference", "inferred", "drizzle-sql-reference");
+        return;
+      }
+      const declaration = ts.isIdentifier(node) ? c.declaration(node) : undefined;
+      if (
+        declaration &&
+        ts.isVariableDeclaration(declaration) &&
+        immutable(declaration) &&
+        declaration.initializer &&
+        origin(declaration.initializer, "sql")
+      )
+        visit(declaration.initializer);
+      ts.forEachChild(node, visit);
+    };
+    visit(expression);
+  }
   const operators = new Set([
     "eq",
     "ne",
@@ -105,6 +272,7 @@ export function drizzleRules(c: TypeScriptContext): TypeScriptRule {
     "get",
     "run",
     "toSQL",
+    "as",
   ]);
   const queryCache = new Map<ts.Node, boolean>();
 
@@ -177,18 +345,87 @@ export function drizzleRules(c: TypeScriptContext): TypeScriptRule {
             }
           }
         });
+      for (const file of c.files) {
+        let count = 0;
+        walk(file, (node) => {
+          if (!ts.isCallExpression(node) || c.target(node.expression)) return;
+          const expression = node.expression;
+          const method = ts.isPropertyAccessExpression(expression) ? expression.name.text : "";
+          const database =
+            ts.isPropertyAccessExpression(expression) && origin(expression.expression, "database");
+          if (database && method === "transaction" && node.arguments[0]) {
+            let callback: ts.Node | undefined = node.arguments[0];
+            if (!ts.isArrowFunction(callback) && !ts.isFunctionExpression(callback))
+              callback = c.declaration(callback);
+            if (callback && ts.isVariableDeclaration(callback) && immutable(callback))
+              callback = callback.initializer;
+            if (
+              callback &&
+              (ts.isFunctionDeclaration(callback) ||
+                ts.isFunctionExpression(callback) ||
+                ts.isArrowFunction(callback)) &&
+              callback.parameters[0]
+            )
+              transactions.add(callback.parameters[0]);
+          }
+          if (
+            origin(node, "schema") ||
+            origin(node, "sql") ||
+            origin(node, "database") ||
+            (database && ["batch", "transaction", "execute", "run", "all", "get"].includes(method))
+          ) {
+            known.add(node);
+            count++;
+          }
+        });
+        if (count)
+          c.fragment.diagnostics.push({
+            code: "DRIZZLE_BUILDER_CALLS",
+            file: c.source(file).path,
+            message: `${count} schema, SQL-builder, or database calls have explicit Drizzle provenance; table references and callbacks are retained separately.`,
+          });
+      }
     },
     /**
      * Distinguish resolved table arguments from inferred relational table names.
      */
     call(node) {
       const expression = node.expression;
+      if (c.target(expression)) return;
+      if (known.has(node)) {
+        for (const argument of node.arguments) {
+          const callback = c.target(argument);
+          if (callback)
+            c.addEdge(
+              c.owner(node),
+              callback,
+              argument,
+              "callback",
+              "inferred",
+              "drizzle-builder-callback",
+            );
+          if (origin(argument, "sql")) sqlReferences(node, argument);
+        }
+        if (origin(node, "sql")) sqlReferences(node, node);
+        if (
+          ts.isPropertyAccessExpression(expression) &&
+          expression.name.text === "transaction" &&
+          node.arguments[0] &&
+          !c.target(node.arguments[0])
+        )
+          c.fragment.unresolved.push({
+            from: c.owner(node).id,
+            ...c.location(node.arguments[0]),
+            expression: expressionLabel(node.arguments[0]),
+            reason: "drizzle-transaction-callback",
+          });
+        return true;
+      }
       const imported = c.imported(expression);
       if (imported?.module.startsWith("drizzle-orm") && operators.has(imported.name)) return true;
 
       const method = ts.isPropertyAccessExpression(expression) ? expression.name.text : "";
       const declaration = c.declaration(expression);
-      if (c.target(expression)) return;
       if (declaration && !c.files.includes(declaration.getSourceFile())) return;
       if (
         [

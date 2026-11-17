@@ -62,6 +62,8 @@ Select a Python interpreter that supports the target's syntax. The `python` add-
 
 ## Boundary extraction
 
+Drizzle recognizes schema and SQL builder operations through imported factories or immutable aliases. SQL fragments produce inferred structural table references; they do not establish query execution. Batch and transaction scopes retain callbacks, while opaque transaction targets remain unresolved.
+
 React semantics are independent of JSX syntax. Select `react` for hook and state-update provenance and `jsx` for component references. React callback edges remain inferred; opaque application callbacks stay unresolved. `REACT_FRAMEWORK_CALLS` diagnostics count recognized operations without treating React's implementation as captured application source.
 
 The fetch add-on follows static Request and URL inputs, const aliases, object spreads, and method overrides in source order. An opaque Request or unknown options object does not imply GET. Source-defined fetch functions and constructors take precedence over platform names. Runtime mutation and dynamically computed addresses still require other evidence.
