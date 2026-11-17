@@ -136,3 +136,50 @@ test("external declaration providers resolve imported instance methods without a
   assert.ok(snapshot.diagnostics.some((item) => item.code === "DECLARED_LIBRARY_CALLS"));
   assert.ok(snapshot.nodes.every((node) => node.file === "main.ts"));
 });
+
+test("SDK callable values retain producer ownership while app callback types remain unresolved", async (t) => {
+  const provider = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "example-sdk",
+      type: "module",
+      exports: { ".": { types: "./index.d.mts" } },
+    }),
+    "index.d.mts": `export interface Inputs{onSave:()=>void;onClose():void}export class Client{change:()=>void;value:string}export function create():Client;export interface Validator{(value:string):boolean}export function schema():Validator`,
+  });
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "application",
+      type: "module",
+      dependencies: { "example-sdk": "1.0.0" },
+    }),
+    "main.ts": `import{create,schema}from'example-sdk';import type{Inputs}from'example-sdk';const client=create();const validate=schema();export function run(){client.change();validate('one')}export function callbacks(props:Inputs){props.onSave();props.onClose();const{onSave}=props;onSave()}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [],
+        undefined,
+        [],
+        [{ name: "example-sdk", root: provider, files: ["index.d.mts"] }],
+      ),
+    ],
+  });
+  const run = snapshot.nodes.find((node) => node.label === "run")!;
+  assert.ok(!snapshot.unresolved.some((item) => item.from === run.id));
+  assert.ok(snapshot.nodes.some((node) => node.properties?.libraryExport === "Client.change"));
+  assert.ok(
+    snapshot.nodes.some(
+      (node) =>
+        node.properties?.returnedFunction === true && node.properties.libraryExport === "schema",
+    ),
+  );
+  for (const expression of ["props.onSave", "props.onClose", "onSave"])
+    assert.ok(
+      snapshot.unresolved.some((item) => item.expression === expression),
+      expression,
+    );
+});

@@ -1,6 +1,7 @@
 import ts from "typescript";
 import { workspaceModules } from "./modules.ts";
 import { libraryBoundary, libraryCallbacks } from "./libraries.ts";
+import { libraryValueTarget } from "./values.ts";
 import { readFile } from "node:fs/promises";
 import { listWorkspacePaths } from "flower-code-analysis";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
@@ -80,6 +81,11 @@ export interface TypeScriptContext {
   declaration(node: ts.Node): ts.Declaration | undefined;
 
   /**
+   * Follow imports to source value bindings without substituting destructured type members.
+   */
+  binding(node: ts.Node): ts.Declaration | undefined;
+
+  /**
    * Find a registered graph function for a syntax node or resolved symbol.
    */
   target(node: ts.Node): GraphNode | undefined;
@@ -120,6 +126,11 @@ export interface TypeScriptContext {
    * Identify a declared external import while retaining the absence of its implementation bodies.
    */
   dependency(node: ts.Node): GraphNode | undefined;
+
+  /**
+   * Resolve callable SDK values while retaining uncertainty for application-supplied callback fields.
+   */
+  libraryTarget(node: ts.Node): GraphNode | undefined;
 
   /**
    * Register a source-derived node with optional framework ownership and runtime overrides.
@@ -944,6 +955,17 @@ export function createTypeScriptAdapter(
         source,
         location,
         declaration,
+        /**
+         * Value-flow rules need lexical binding identity independently of the symbol's declared type.
+         */
+        binding(node) {
+          const checker = checkers.get(node.getSourceFile());
+          let symbol = checker?.getSymbolAtLocation(node);
+          if (symbol && symbol.flags & ts.SymbolFlags.Alias)
+            symbol = checker!.getAliasedSymbol(symbol);
+          const declaration = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+          return declaration && canonical(declaration);
+        },
         target,
         owner,
         value,
@@ -953,6 +975,30 @@ export function createTypeScriptAdapter(
          */
         dependency(node) {
           return libraryBoundary(context, node, modules.external);
+        },
+        /**
+         * Selected SDK signatures identify callable values; app callback fields keep their uncertainty.
+         */
+        libraryTarget(node) {
+          const checker = checkers.get(node.getSourceFile());
+          if (!checker) return;
+          const type = checker.getNonNullableType(checker.getTypeAtLocation(node));
+          const signature = type.getCallSignatures()[0];
+          if (!signature && !(type.flags & ts.TypeFlags.Any)) return;
+          return libraryValueTarget(context, node, signature?.declaration, (declaration) => {
+            const filename = declaration.getSourceFile().fileName;
+            return (
+              declarations.get(resolve(filename)) ??
+              (standardLibrary(filename)
+                ? {
+                    name: basename(filename),
+                    root: libraryRoot,
+                    files: [basename(filename)],
+                    standard: true,
+                  }
+                : undefined)
+            );
+          });
         },
         addNode,
         addEdge,
@@ -1030,13 +1076,18 @@ export function createTypeScriptAdapter(
                 node.expression.getText() === "eval" ||
                 (ts.isPropertyAccessExpression(node.expression) &&
                   ["call", "apply", "bind", "construct"].includes(node.expression.name.text));
-              if (callee && standardLibrary(callee.getSourceFile().fileName) && !dynamic) {
-                const provider = declarations.get(resolve(callee.getSourceFile().fileName));
-                if (provider && !provider.standard) libraryCallbacks(context, node);
-                if (!provider || provider.standard) standardCalls++;
-                else declaredCalls++;
-                const library = provider?.name ?? basename(callee.getSourceFile().fileName);
-                if (provider || compilerLibraries.includes(library)) {
+              if (
+                callee &&
+                standardLibrary(callee.getSourceFile().fileName) &&
+                !declarations.has(resolve(callee.getSourceFile().fileName)) &&
+                !ts.isPropertySignature(callee) &&
+                !ts.isFunctionTypeNode(callee) &&
+                !ts.isCallSignatureDeclaration(callee) &&
+                !dynamic
+              ) {
+                standardCalls++;
+                const library = basename(callee.getSourceFile().fileName);
+                if (compilerLibraries.includes(library)) {
                   const parent = callee.parent;
                   const container =
                     "name" in parent && parent.name && ts.isIdentifier(parent.name as ts.Node)
@@ -1057,8 +1108,7 @@ export function createTypeScriptAdapter(
                       libraryModule: library,
                       libraryExport: exported,
                       implementationCaptured: false,
-                      standardLibrary: !provider || provider.standard === true,
-                      ...(provider?.version ? { declarationVersion: provider.version } : {}),
+                      standardLibrary: true,
                     },
                   });
                   addEdge(
@@ -1070,6 +1120,21 @@ export function createTypeScriptAdapter(
                     "typescript-platform-library",
                   );
                 }
+                return;
+              }
+              const library = !dynamic && context.libraryTarget(node.expression);
+              if (library) {
+                if (library.properties?.standardLibrary) standardCalls++;
+                else declaredCalls++;
+                if (!library.properties?.standardLibrary) libraryCallbacks(context, node);
+                addEdge(
+                  owner(node),
+                  library,
+                  node,
+                  "library",
+                  "inferred",
+                  "typescript-declaration-boundary",
+                );
                 return;
               }
               const from = functionOwner(node);
