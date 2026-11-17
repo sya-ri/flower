@@ -38,6 +38,8 @@ Declared external imports and Node built-ins appear as library boundary nodes wi
 
 Callable SDK values can retain their selected declaration owner and an immutable factory's source occurrence. An application callback field does not become a library implementation just because its type comes from a dependency. Such inputs still need source value-flow evidence.
 
+Reflective access to a verified SDK receiver can retain a method capability. A computed member stays marked `memberNameKnown: false`, with reference edges to candidate SDK methods; it does not claim an exact method name. Binding creates a reference, while an invocation creates a call edge. SDK-typed callback fields, shadowed intrinsics, and receivers with captured method overrides remain unresolved.
+
 Declaration providers may restrict ambient types to workspace project roots with `projects`. This prevents separate Workers with the same `Env` interface name from merging their bindings. The Cloudflare executable reads existing `worker-configuration.d.ts` files beside Wrangler configurations; generate these with the target project's normal `wrangler types` command before analysis. FLOWer does not run generators or capture declaration bodies in the graph.
 
 Source callback inputs follow captured call arguments, defaults, immutable object members, forwarding functions, and source factories. Bindings retain their supplying caller so shared functions do not join unrelated callers. Unknown arguments, opaque spreads, and reassigned aliases retain unresolved evidence.
