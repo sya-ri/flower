@@ -121,6 +121,8 @@ React semantics are independent of JSX syntax. Select `react` for hook and state
 
 The fetch add-on follows static Request and URL inputs, const aliases, object spreads, and method overrides in source order. An opaque Request or unknown options object does not imply GET. Source-defined fetch functions and constructors take precedence over platform names. Runtime mutation and dynamically computed addresses still require other evidence.
 
+Captured source helpers retain caller-bound URLs, templates, request options, and forwarded parameter defaults. Request bindings identify the supplying call and keep shared helpers from joining unrelated caller destinations. Unknown callers and recursive URL aliases retain their gaps.
+
 The Cloudflare add-on reads the nearest `wrangler.json` or `wrangler.jsonc` as data. A caller's `services` and `durable_objects.bindings` select the target Worker and exported entrypoint; reusing a binding name in another caller does not merge their destinations. Exported WorkerEntrypoint and DurableObject prototype methods connect to their source implementations. Namespace `get` / `getByName` calls and const stub aliases preserve Durable Object identity. Generic configured service binding names remain available for HTTP calls when no caller metadata exists.
 
 Only top-level JSON deployment configuration is selected. Named environment overrides, TOML, executable `cloudflare.config.ts`, RPC result pipelining, getters, and instance-field handlers are not resolved by these rules. Target configuration code never executes. Missing or ambiguous destinations remain uncertain. Provide explicit source/deployment scopes where package discovery does not identify individual Workers.

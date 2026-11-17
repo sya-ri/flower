@@ -2,6 +2,11 @@ import ts from "typescript";
 import type { TypeScriptContext } from "@flower-code-analysis/typescript";
 
 /**
+ * Captured call arguments bind request values without joining unrelated callers of a shared helper.
+ */
+type RequestBindings = ReadonlyMap<ts.ParameterDeclaration, ts.Expression | undefined>;
+
+/**
  * RequestInit inspection distinguishes absence, an explicit undefined value, and uncertainty.
  */
 interface MethodOverride {
@@ -40,6 +45,7 @@ export function requestExpression(
   c: TypeScriptContext,
   node: ts.Expression,
   seen = new Set<ts.Node>(),
+  bindings: RequestBindings = new Map(),
 ): ts.Expression {
   if (seen.has(node)) return node;
   const visited = new Set([...seen, node]);
@@ -49,8 +55,17 @@ export function requestExpression(
     ts.isSatisfiesExpression(node) ||
     ts.isNonNullExpression(node)
   )
-    return requestExpression(c, node.expression, visited);
-  const declaration = c.declaration(node);
+    return requestExpression(c, node.expression, visited, bindings);
+  const declaration = c.binding(node);
+  if (declaration && ts.isParameter(declaration) && bindings.has(declaration)) {
+    const supplied = bindings.get(declaration);
+    const value = supplied && requestExpression(c, supplied, visited, bindings);
+    return !value || omitted(c, value, bindings)
+      ? declaration.initializer
+        ? requestExpression(c, declaration.initializer, visited, bindings)
+        : (value ?? node)
+      : value;
+  }
   if (
     declaration &&
     ts.isVariableDeclaration(declaration) &&
@@ -58,8 +73,57 @@ export function requestExpression(
     declaration.parent.flags & ts.NodeFlags.Const &&
     declaration.initializer
   )
-    return requestExpression(c, declaration.initializer, visited);
+    return requestExpression(c, declaration.initializer, visited, bindings);
   return node;
+}
+
+/**
+ * Forwarded undefined activates a receiving parameter's default; an opaque object does not.
+ */
+function omitted(c: TypeScriptContext, node: ts.Expression, bindings: RequestBindings): boolean {
+  const binding = c.binding(node);
+  return (
+    ts.isVoidExpression(node) ||
+    platformReference(c, node, "undefined") ||
+    !!(
+      binding &&
+      ts.isParameter(binding) &&
+      bindings.has(binding) &&
+      bindings.get(binding) === undefined &&
+      !binding.initializer
+    )
+  );
+}
+
+/**
+ * URL literals and templates retain a caller's bound base while unknown path segments stay symbolic.
+ */
+function requestValue(
+  c: TypeScriptContext,
+  input: ts.Expression | undefined,
+  bindings: RequestBindings,
+  seen = new Set<ts.Node>(),
+): string | undefined {
+  if (!input || seen.has(input)) return;
+  const node = requestExpression(c, input, new Set(), bindings);
+  if (node !== input && seen.has(node)) return;
+  const visited = new Set([...seen, input, node]);
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = requestValue(c, node.left, bindings, visited),
+      right = requestValue(c, node.right, bindings, visited);
+    return left !== undefined && right !== undefined ? left + right : undefined;
+  }
+  if (ts.isTemplateExpression(node))
+    return (
+      node.head.text +
+      node.templateSpans
+        .map(
+          (span) =>
+            `${requestValue(c, span.expression, bindings, visited) ?? "{param}"}${span.literal.text}`,
+        )
+        .join("")
+    );
+  return c.value(node);
 }
 
 /**
@@ -92,10 +156,12 @@ function methodOverride(
   c: TypeScriptContext,
   input: ts.Expression | undefined,
   seen = new Set<ts.Node>(),
+  bindings: RequestBindings = new Map(),
 ): MethodOverride {
   if (!input) return { present: false };
   if (seen.has(input)) return { present: true };
-  const node = requestExpression(c, input);
+  const node = requestExpression(c, input, new Set(), bindings);
+  if (omitted(c, node, bindings)) return { present: false };
   if (node.kind === ts.SyntaxKind.NullKeyword || platformReference(c, node, "undefined"))
     return { present: false };
   if (!ts.isObjectLiteralExpression(node)) return { present: true };
@@ -103,7 +169,7 @@ function methodOverride(
   let result: MethodOverride = { present: false };
   for (const property of node.properties) {
     if (ts.isSpreadAssignment(property)) {
-      const spread = methodOverride(c, property.expression, visited);
+      const spread = methodOverride(c, property.expression, visited, bindings);
       if (spread.present) result = spread;
       continue;
     }
@@ -122,7 +188,7 @@ function methodOverride(
       result =
         value && platformReference(c, requestExpression(c, value), "undefined")
           ? { present: true, method: null }
-          : { present: true, method: value ? c.value(value) : undefined };
+          : { present: true, method: value ? requestValue(c, value, bindings) : undefined };
     }
   }
   return result;
@@ -135,13 +201,14 @@ function requestInput(
   c: TypeScriptContext,
   input: ts.Expression | undefined,
   seen = new Set<ts.Node>(),
+  bindings: RequestBindings = new Map(),
 ): RequestInput {
   if (!input || seen.has(input)) return {};
-  const node = requestExpression(c, input);
+  const node = requestExpression(c, input, new Set(), bindings);
   const visited = new Set([...seen, input, node]);
   if (ts.isNewExpression(node) && platformReference(c, node.expression, "Request")) {
-    const inherited = requestInput(c, node.arguments?.[0], visited);
-    const override = methodOverride(c, node.arguments?.[1]);
+    const inherited = requestInput(c, node.arguments?.[0], visited, bindings);
+    const override = methodOverride(c, node.arguments?.[1], new Set(), bindings);
     return {
       address: inherited.address,
       method: !override.present || override.method === null ? inherited.method : override.method,
@@ -149,8 +216,8 @@ function requestInput(
     };
   }
   if (ts.isNewExpression(node) && platformReference(c, node.expression, "URL")) {
-    const path = c.value(node.arguments?.[0]);
-    const base = c.value(node.arguments?.[1]);
+    const path = requestValue(c, node.arguments?.[0], bindings);
+    const base = requestValue(c, node.arguments?.[1], bindings);
     if (path && (base || !node.arguments?.[1])) {
       try {
         return { address: new URL(path, base).href, method: "GET" };
@@ -166,10 +233,10 @@ function requestInput(
     ts.isPropertyAccessExpression(node.expression) &&
     node.expression.name.text === "clone"
   ) {
-    const receiver = requestInput(c, node.expression.expression, visited);
+    const receiver = requestInput(c, node.expression.expression, visited, bindings);
     return receiver.request ? receiver : {};
   }
-  const address = c.value(node);
+  const address = requestValue(c, node, bindings);
   return address !== undefined ? { address, method: "GET" } : {};
 }
 
@@ -183,19 +250,126 @@ export function addFetchRequest(
   targetServiceId?: string,
   candidateTargetIds?: string[],
 ) {
-  const input = requestInput(c, node.arguments[0]);
-  const override = methodOverride(c, node.arguments[1]);
-  c.fragment.requests.push({
-    from: c.owner(node).id,
-    protocol: "http",
-    method:
-      (!override.present || override.method === null ? input.method : override.method) ?? "UNKNOWN",
-    address: input.address ?? "{dynamic}",
-    serviceId: c.source(node).serviceId,
-    ...(targetServiceId ? { targetServiceId } : {}),
-    ...(candidateTargetIds !== undefined ? { candidateTargetIds } : {}),
-    evidence,
-    ...c.location(node),
-  });
+  /**
+   * The nearest captured function owns the parameters used by this request occurrence.
+   */
+  const scope = (node: ts.Node): ts.SignatureDeclaration | undefined => {
+    for (let parent = node.parent; parent; parent = parent.parent)
+      if (ts.isFunctionLike(parent)) return parent;
+  };
+  /**
+   * Expand only unresolved values that actually depend on this caller's parameters.
+   */
+  const dependent = (owner: ts.SignatureDeclaration, bindings: RequestBindings): boolean => {
+    const seen = new Set<ts.Node>();
+    let found = false;
+    /**
+     * Follow immutable request aliases without entering unrelated callback bodies.
+     */
+    const visit = (value: ts.Node): void => {
+      if (seen.has(value) || found) return;
+      seen.add(value);
+      if (ts.isExpression(value)) {
+        const expression = requestExpression(c, value, new Set(), bindings);
+        if (expression !== value) {
+          visit(expression);
+          return;
+        }
+        const binding = c.binding(value);
+        if (
+          binding &&
+          ts.isParameter(binding) &&
+          binding.parent === owner &&
+          !bindings.has(binding)
+        ) {
+          found = true;
+          return;
+        }
+      }
+      if (!ts.isFunctionLike(value)) ts.forEachChild(value, visit);
+    };
+    for (const argument of node.arguments) visit(argument);
+    return found;
+  };
+  /**
+   * Request bindings link a shared transport's destination to the caller that supplied its input.
+   */
+  const emit = (bindings: RequestBindings, origin?: ts.CallExpression | ts.NewExpression): void => {
+    const input = requestInput(c, node.arguments[0], new Set(), bindings);
+    const override = methodOverride(c, node.arguments[1], new Set(), bindings);
+    const owner = c.owner(node);
+    let from = owner.id;
+    if (origin) {
+      const location = c.location(node),
+        supplied = c.location(origin);
+      const formal = c.addNode("function", "HTTP request input", node, {
+        id: `fetch-input:${owner.id}:${location.file}:${location.line}:${location.column}`,
+        properties: {
+          sourceRole: "reference",
+          display: "detail",
+          requestInput: true,
+          callOwnerId: owner.id,
+        },
+      });
+      const binding = c.addNode("function", "HTTP request binding", node, {
+        id: `fetch-binding:${formal.id}:${supplied.file}:${supplied.line}:${supplied.column}`,
+        properties: {
+          sourceRole: "reference",
+          display: "detail",
+          requestBinding: true,
+          inputId: formal.id,
+          callOwnerId: owner.id,
+          bindingFile: supplied.file,
+          bindingLine: supplied.line,
+        },
+      });
+      c.addEdge(owner, formal, node, "reference", "inferred", "fetch-request-input");
+      c.addEdge(c.owner(origin), binding, origin, "reference", "inferred", "fetch-request-binding");
+      from = binding.id;
+    }
+    c.fragment.requests.push({
+      from,
+      protocol: "http",
+      method:
+        (!override.present || override.method === null ? input.method : override.method) ??
+        "UNKNOWN",
+      address: input.address ?? "{dynamic}",
+      serviceId: c.source(origin ?? node).serviceId,
+      ...(targetServiceId ? { targetServiceId } : {}),
+      ...(candidateTargetIds !== undefined ? { candidateTargetIds } : {}),
+      evidence,
+      ...c.location(node),
+    });
+  };
+  /**
+   * Source calls supply finite alternatives; recursion and unknown callers retain a request gap.
+   */
+  const collect = (
+    owner: ts.SignatureDeclaration | undefined,
+    bindings: RequestBindings = new Map(),
+    origin?: ts.CallExpression | ts.NewExpression,
+    seen = new Set<ts.SignatureDeclaration>(),
+  ): void => {
+    const input = requestInput(c, node.arguments[0], new Set(), bindings);
+    const override = methodOverride(c, node.arguments[1], new Set(), bindings);
+    const method = !override.present || override.method === null ? input.method : override.method;
+    const calls = owner && !seen.has(owner) && dependent(owner, bindings) ? c.callSites(owner) : [];
+    if ((input.address !== undefined && method !== undefined) || !calls.length || !owner) {
+      emit(bindings, origin);
+      return;
+    }
+    for (const call of calls) {
+      if (call.arguments?.some(ts.isSpreadElement)) {
+        emit(bindings, origin ?? call);
+        continue;
+      }
+      const supplied = new Map(bindings);
+      owner.parameters.forEach((parameter, index) =>
+        supplied.set(parameter, call.arguments?.[index] ?? parameter.initializer),
+      );
+      collect(scope(call), supplied, call, new Set([...seen, owner]));
+    }
+  };
+  collect(scope(node));
   return true;
 }
