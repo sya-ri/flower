@@ -279,7 +279,7 @@ test("Node and Worker runtime declarations retain concrete Buffer operations tog
         lib: ["ES2023", "ES2024.Promise"],
       },
     }),
-    "main.ts": `export function run(){const bytes=Buffer.from('value');return bytes.toString()}`,
+    "main.ts": `import{Buffer as ImportedBuffer}from'node:buffer';export function run(){const bytes=Buffer.from('value');ImportedBuffer.from('value').toString();return bytes.toString()}`,
   });
   t.after(() => rm(root, { recursive: true, force: true }));
   const snapshot = await analyze(root, {
@@ -288,4 +288,36 @@ test("Node and Worker runtime declarations retain concrete Buffer operations tog
     ],
   });
   assert.equal(snapshot.unresolved.length, 0);
+});
+
+test("SDK producer provenance crosses source wrappers, namespace exports, and captured inputs", async (t) => {
+  const provider = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "example-sdk",
+      exports: { ".": { types: "./index.d.mts" } },
+    }),
+    "index.d.mts": `export interface Client{read():void}export function create():Client;export function action():()=>void;export interface Inputs{onSave:()=>void}`,
+  });
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({ dependencies: { "example-sdk": "1.0.0" } }),
+    "shared.ts": `import{create,action}from'example-sdk';export const save=action();export function factory(){return create()}`,
+    "main.ts": `import*as shared from'./shared.ts';import{create}from'example-sdk';import type{Client,Inputs}from'example-sdk';const client=shared.factory();export function run(){client.read();shared.save();injected(create())}function injected(value:Client){value.read()}export function unknown(props:Inputs){props.onSave()}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [],
+        undefined,
+        [],
+        [{ name: "example-sdk", root: provider, files: ["index.d.mts"] }],
+      ),
+    ],
+  });
+  assert.equal(snapshot.unresolved.length, 1);
+  assert.equal(snapshot.unresolved[0].expression, "props.onSave");
+  assert.ok(snapshot.nodes.some((node) => node.properties?.libraryExport === "Client.read"));
 });

@@ -642,7 +642,9 @@ export function createTypeScriptAdapter(
         if (!(original.flags & ts.TypeFlags.Any) || seen.has(node)) return original;
         const visited = new Set([...seen, node]);
         if (ts.isIdentifier(node)) {
-          const symbol = checker.getSymbolAtLocation(node);
+          let symbol = checker.getSymbolAtLocation(node);
+          if (symbol && symbol.flags & ts.SymbolFlags.Alias)
+            symbol = checker.getAliasedSymbol(symbol);
           const selected = symbol?.declarations?.filter(
             (declaration) =>
               ts.isVariableDeclaration(declaration) &&
@@ -1069,6 +1071,7 @@ export function createTypeScriptAdapter(
         if (decl && ts.isVariableDeclaration(decl) && decl.initializer)
           return value(decl.initializer, visited);
       };
+      const resolvingLibraryValues = new Set<ts.Node>();
       const context: TypeScriptContext = {
         workspace,
         files: [...parsed.values()],
@@ -1151,22 +1154,28 @@ export function createTypeScriptAdapter(
          * Selected SDK signatures identify callable values; app callback fields keep their uncertainty.
          */
         libraryTarget(node) {
-          const checker = checkers.get(node.getSourceFile());
-          if (!checker) return;
-          const type = checker.getNonNullableType(
-            effectiveType(node) ?? checker.getTypeAtLocation(node),
-          );
-          const signature =
-            node.kind === ts.SyntaxKind.SuperKeyword && ts.isCallExpression(node.parent)
-              ? checker.getResolvedSignature(node.parent)
-              : type.getCallSignatures()[0];
-          if (!signature && !(type.flags & ts.TypeFlags.Any)) return;
-          return libraryValueTarget(
-            context,
-            node,
-            signature?.declaration,
-            context.declarationProvider,
-          );
+          if (resolvingLibraryValues.has(node)) return;
+          resolvingLibraryValues.add(node);
+          try {
+            const checker = checkers.get(node.getSourceFile());
+            if (!checker) return;
+            const type = checker.getNonNullableType(
+              effectiveType(node) ?? checker.getTypeAtLocation(node),
+            );
+            const signature =
+              node.kind === ts.SyntaxKind.SuperKeyword && ts.isCallExpression(node.parent)
+                ? checker.getResolvedSignature(node.parent)
+                : type.getCallSignatures()[0];
+            if (!signature && !(type.flags & ts.TypeFlags.Any)) return;
+            return libraryValueTarget(
+              context,
+              node,
+              signature?.declaration,
+              context.declarationProvider,
+            );
+          } finally {
+            resolvingLibraryValues.delete(node);
+          }
         },
         addNode,
         addEdge,

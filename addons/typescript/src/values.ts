@@ -80,7 +80,7 @@ export function libraryValueTarget(
   if (resolver) return resolver;
 
   /**
-   * Follow imported SDK values and immutable factory outputs while leaving source factories opaque.
+   * Follow SDK producers through captured source wrappers and immutable bindings.
    */
   function origin(value: ts.Node, seen = new Set<ts.Node>()): LibraryValue | undefined {
     if (seen.has(value)) return;
@@ -94,11 +94,18 @@ export function libraryValueTarget(
       ts.isAwaitExpression(value)
     )
       return origin(value.expression, seen);
-    if (ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value))
-      return origin(value.expression, seen);
     if (ts.isCallExpression(value) || ts.isNewExpression(value)) {
       const factory = c.dependency(value.expression);
       if (factory) return { dependency: factory, expression: value };
+      const values = c.values(value);
+      const origins = values
+        ?.filter((item) => item.node !== value)
+        .map((item) => origin(item.node, new Set(seen)));
+      if (
+        origins?.length &&
+        origins.every((item) => item && item.dependency.id === origins[0]?.dependency.id)
+      )
+        return origins[0];
       return origin(value.expression, seen);
     }
     const declaration = c.binding(value);
@@ -110,6 +117,19 @@ export function libraryValueTarget(
       declaration.initializer
     )
       return origin(declaration.initializer, seen);
+    if (declaration && ts.isParameter(declaration)) {
+      const values = c.values(value);
+      const origins = values
+        ?.filter((item) => item.node !== value)
+        .map((item) => origin(item.node, new Set(seen)));
+      if (
+        origins?.length &&
+        origins.every((item) => item && item.dependency.id === origins[0]?.dependency.id)
+      )
+        return origins[0];
+    }
+    if (ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value))
+      return origin(value.expression, seen);
     if (
       declaration &&
       ts.isBindingElement(declaration) &&
