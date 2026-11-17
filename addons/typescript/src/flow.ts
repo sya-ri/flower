@@ -17,6 +17,11 @@ export interface SourceValue {
   target?: GraphNode;
 
   /**
+   * Selected callable signature retained before a source wrapper erases its SDK return type.
+   */
+  type?: ts.Type;
+
+  /**
    * Outermost captured call supplying this function input.
    */
   origin?: ts.CallExpression | ts.NewExpression;
@@ -236,11 +241,14 @@ export function sourceValues(c: TypeScriptContext) {
     try {
       const visited = new Set([...seen, identity]);
       const resolvedMember = path.length ? c.memberTarget(node, path) : undefined;
-      if (resolvedMember) return [{ node, target: resolvedMember }];
+      if (resolvedMember) return [{ node, target: resolvedMember, type: c.memberType(node, path) }];
       const type = c.type(node);
       if (type && type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))
         return [{ node, absent: true, absentPath: path.length }];
-      if (!path.length && (c.target(node) || c.libraryTarget(node))) return [{ node }];
+      if (!path.length) {
+        const target = c.target(node) ?? c.libraryTarget(node);
+        if (target) return [{ node, target, type: c.type(node) }];
+      }
       if (
         ts.isParenthesizedExpression(node) ||
         ts.isAsExpression(node) ||
@@ -297,6 +305,22 @@ export function sourceValues(c: TypeScriptContext) {
             ? callees.filter((value) => !value.absent)
             : undefined
           : callees;
+        if (
+          path.length &&
+          possible?.length &&
+          possible.every((value) => value.target?.runtime === "library")
+        ) {
+          const members = possible.map((value) => {
+            const signatures = (value.type ?? c.type(value.node))?.getCallSignatures();
+            const returned = signatures?.map((signature) => signature.getReturnType());
+            if (!returned?.length || !returned.every((type) => type === returned[0])) return;
+            const target = c.memberTarget(value.node, path, returned[0], value.target);
+            return target
+              ? { ...value, target, type: c.memberType(value.node, path, returned[0]) }
+              : undefined;
+          });
+          if (members.every((value) => value !== undefined)) return members.map((value) => value!);
+        }
         if (
           possible?.length &&
           possible.every(
@@ -407,7 +431,7 @@ export function sourceValues(c: TypeScriptContext) {
   /**
    * Known source and library callable values retain application caller contexts.
    */
-  function connect(call: ts.CallExpression): boolean {
+  function connect(call: ts.CallExpression, runtimeMethodOnly = false): boolean {
     const values = resolve(call.expression);
     if (values?.some((value) => value.absent && !guarded(call, value.absentPath))) return false;
     const targets = values?.map((value) => ({
@@ -424,6 +448,17 @@ export function sourceValues(c: TypeScriptContext) {
         : (value.target ?? c.target(value.node) ?? c.libraryTarget(value.node)),
     }));
     if (!targets?.length || targets.some((value) => !value.target)) return false;
+    if (
+      runtimeMethodOnly &&
+      targets.some(
+        (value) =>
+          value.target?.runtime !== "library" ||
+          String(
+            value.target.properties?.declarationPackage ?? value.target.properties?.libraryModule,
+          ).startsWith("lib."),
+      )
+    )
+      return false;
     const owner = c.owner(call);
     const location = c.location(call);
     let input: GraphNode | undefined;

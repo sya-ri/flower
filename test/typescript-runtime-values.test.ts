@@ -91,6 +91,39 @@ test("Promise resolver objects preserve native ownership while array forwarding 
   assert.ok(snapshot.unresolved.some((item) => item.expression === "save"));
 });
 
+test("structural wrappers retain SDK return signatures across chained methods", async (t) => {
+  const provider = await sourceWorkspace({
+    "index.d.ts": `interface Statement{bind(value:string):Statement;run():Promise<void>}interface Database{prepare(query:string):Statement}declare const platform:{db:Database}`,
+  });
+  const root = await sourceWorkspace({
+    "main.ts": `type LocalStatement={bind(value:string):LocalStatement;run():Promise<void>};function execute(db:{prepare(query:string):LocalStatement}){db.prepare('select 1').bind('value').run()}export function run(){execute(platform.db)}export function unknown(db:{prepare(query:string):LocalStatement}){db.prepare('select 1').run()}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [],
+        undefined,
+        [],
+        [{ name: "example-runtime", root: provider, files: ["index.d.ts"], standard: true }],
+      ),
+    ],
+  });
+  const execute = snapshot.nodes.find((node) => node.label === "execute")!;
+  assert.ok(!snapshot.unresolved.some((item) => item.from === execute.id));
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "db.prepare().run"));
+  assert.ok(
+    snapshot.nodes.some(
+      (node) =>
+        node.properties?.libraryExport === "Statement.run" &&
+        node.properties.implementationCaptured === false,
+    ),
+  );
+});
+
 test("native Promise executor callbacks are boundaries while application executors remain unknown", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `export function run(){return new Promise((done,fail)=>{const finish=done;finish(1);fail(new Error('bad'))})}export function shadowed(Promise){return new Promise((resolve)=>resolve(1))}export function unknown(executor){return executor((resolve)=>resolve(1))}`,

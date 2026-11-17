@@ -110,7 +110,17 @@ export interface TypeScriptContext {
   /**
    * Resolve selected runtime or class-owned methods on a captured value's member path.
    */
-  memberTarget(node: ts.Node, path: readonly string[]): GraphNode | undefined;
+  memberTarget(
+    node: ts.Node,
+    path: readonly string[],
+    type?: ts.Type,
+    producer?: GraphNode,
+  ): GraphNode | undefined;
+
+  /**
+   * Retain an instantiated member signature from the compiler owning its source value.
+   */
+  memberType(node: ts.Node, path: readonly string[], type?: ts.Type): ts.Type | undefined;
 
   /**
    * Find a registered graph function for a syntax node or resolved symbol.
@@ -1223,25 +1233,42 @@ export function createTypeScriptAdapter(
         /**
          * Structural source annotations do not erase a supplied platform method's declaration owner.
          */
-        memberTarget(node, path) {
+        memberType(node, path, baseType) {
           const checker = checkers.get(node.getSourceFile());
           if (!checker || !path.length) return;
-          let type = effectiveType(node);
-          let symbol: ts.Symbol | undefined;
+          let type = baseType ?? effectiveType(node);
           for (const key of path) {
-            symbol = type?.getProperty(key);
+            const symbol = type?.getProperty(key);
             if (!symbol) return;
             type = checker.getTypeOfSymbolAtLocation(symbol, node);
           }
-          if (!type?.getCallSignatures().length) return;
-          const member = symbol?.declarations?.find((item) => {
-            const provider = context.declarationProvider(item);
-            return (
-              !!provider &&
-              (ts.isClassLike(item.parent) ||
-                (provider.standard && (ts.isMethodSignature(item) || ts.isMethodDeclaration(item))))
-            );
-          });
+          return type;
+        },
+        /**
+         * SDK-produced objects retain their public method identity through structural wrappers.
+         */
+        memberTarget(node, path, baseType, producer) {
+          const type = context.memberType(node, path, baseType);
+          const signatures = type?.getCallSignatures();
+          if (!signatures?.length) return;
+          const member = signatures
+            .map((signature) => signature.declaration)
+            .filter((item): item is ts.SignatureDeclaration => !!item)
+            .map((item) =>
+              ts.isFunctionTypeNode(item) && ts.isPropertySignature(item.parent)
+                ? item.parent
+                : item,
+            )
+            .find((item) => {
+              const provider = context.declarationProvider(item);
+              return (
+                !!provider &&
+                (producer?.runtime === "library" ||
+                  ts.isClassLike(item.parent) ||
+                  (provider.standard &&
+                    (ts.isMethodSignature(item) || ts.isMethodDeclaration(item))))
+              );
+            });
           const provider = member && context.declarationProvider(member);
           if (!member || !provider) return;
           const parent = member.parent;
@@ -1527,6 +1554,13 @@ export function createTypeScriptAdapter(
                 return;
               }
               if (!dynamic && flows.connect(node)) return;
+              if (
+                dynamic &&
+                ts.isPropertyAccessExpression(node.expression) &&
+                ["bind", "call", "apply", "construct"].includes(node.expression.name.text) &&
+                flows.connect(node, true)
+              )
+                return;
               const from = functionOwner(node);
               const expression = expressionLabel(node.expression).slice(0, 180);
               const dependency = imported(node.expression);
