@@ -250,6 +250,47 @@ test("conditional spreads preserve earlier callbacks and undefined invokes param
   assert.equal(snapshot.unresolved.length, 0);
 });
 
+test("render props retain supplied arguments across function calls and component values", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": `function saveA(){}function saveB(){}function Leaf({onSave}){onSave();return null}function Render({render,onSave}){const View=render;return <><View onSave={onSave}/>{render({onSave})}</>}export function ScreenA(){return <Render render={props=><Leaf {...props}/>} onSave={saveA}/>}export function ScreenB(){return <Render render={props=><Leaf {...props}/>} onSave={saveB}/>}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  for (const suffix of ["A", "B"]) {
+    const screen = snapshot.nodes.find((node) => node.label === `Screen${suffix}`)!;
+    const path = trace(snapshot, screen.id, "down");
+    assert.ok(
+      snapshot.nodes.some((node) => node.label === `save${suffix}` && path.nodes.has(node.id)),
+    );
+  }
+  assert.equal(snapshot.unresolved.length, 0);
+});
+
+test("source hooks consume JSX-supplied action objects without crossing screen contexts", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": `function saveA(){}function saveB(){}function useActions({actions}){actions.save()}function Shared({actions}){useActions({actions});return null}export function ScreenA(){return <Shared actions={{save:saveA}}/>}export function ScreenB(){return <Shared actions={{save:saveB}}/>}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  for (const suffix of ["A", "B"]) {
+    const screen = snapshot.nodes.find((node) => node.label === `Screen${suffix}`)!;
+    const path = trace(snapshot, screen.id, "down");
+    assert.ok(
+      snapshot.nodes.some((node) => node.label === `save${suffix}` && path.nodes.has(node.id)),
+    );
+    assert.ok(
+      !snapshot.nodes.some(
+        (node) => node.label === `save${suffix === "A" ? "B" : "A"}` && path.nodes.has(node.id),
+      ),
+    );
+  }
+  assert.equal(snapshot.unresolved.length, 0);
+});
+
 test("lazy imports retain named mappings and captured rejection fallback components", async (t) => {
   const root = await sourceWorkspace({
     "child.tsx": `export default function Child({onSave}){onSave();return null}export function Named({onSave}){onSave();return null}`,

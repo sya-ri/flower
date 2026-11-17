@@ -35,7 +35,10 @@ export function reactProps(
   memoized: (node: ts.Node) => readonly ts.Node[] | undefined,
   forwardRefs: ReadonlySet<string>,
 ) {
-  const uses = new Map<string, (ts.JsxOpeningElement | ts.JsxSelfClosingElement)[]>();
+  const uses = new Map<
+    string,
+    (ts.JsxOpeningElement | ts.JsxSelfClosingElement | ts.CallExpression)[]
+  >();
   const implementations = new Map<string, ts.SignatureDeclaration>();
   const resolvedProps = new Map<string, ReactTarget[]>();
 
@@ -179,6 +182,15 @@ export function reactProps(
       const bind = (values: ReactTarget[] | undefined) =>
         values?.map((value) => ({ ...value, origin: value.origin ?? caller }));
       const pending: ReactTarget[] = [];
+      if (ts.isCallExpression(caller)) {
+        if (caller.arguments.some(ts.isSpreadElement)) return;
+        const argument = caller.arguments[0];
+        const values = argument ? object(argument, path, visited) : null;
+        if (values === undefined) return;
+        if (values === null)
+          return fallback ? bind(field(fallback, tail, visited)) : bind([absent(caller, path)]);
+        return bind(values.map((value) => ({ ...value, missing: false })));
+      }
       for (const attribute of [...caller.attributes.properties].reverse()) {
         if (ts.isJsxAttribute(attribute) && attribute.name.getText() === key) {
           const value = attribute.initializer;
@@ -562,6 +574,7 @@ export function reactProps(
      * Record component identities and JSX uses before resolving any callback invocation.
      */
     prepare() {
+      const sites: (ts.JsxOpeningElement | ts.JsxSelfClosingElement | ts.CallExpression)[] = [];
       for (const file of c.files)
         walk(file, (node) => {
           if (
@@ -573,23 +586,43 @@ export function reactProps(
             const target = c.target(node);
             if (target) implementations.set(target.id, node);
           }
-          if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-            for (const target of component(node.tagName) ?? []) {
-              const callers = uses.get(target.id) ?? [];
-              callers.push(node);
-              uses.set(target.id, callers);
-              if (!c.target(node.tagName))
-                c.addEdge(
-                  c.owner(node),
-                  target,
-                  node,
-                  "reference",
-                  "inferred",
-                  "react-wrapped-component",
-                );
-            }
-          }
+          if (
+            ts.isJsxOpeningElement(node) ||
+            ts.isJsxSelfClosingElement(node) ||
+            ts.isCallExpression(node)
+          )
+            sites.push(node);
         });
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const node of sites) {
+          const value = ts.isCallExpression(node) ? node.expression : node.tagName;
+          const direct = c.target(value);
+          if (ts.isCallExpression(node) && !direct && !inputValue(value)) continue;
+          const resolved = ts.isCallExpression(node) ? direct && [direct] : component(value);
+          const candidates = resolved || targets(value, new Set())?.map((item) => item.target);
+          if (!candidates?.length || candidates.some((target) => !implementations.has(target.id)))
+            continue;
+          for (const target of candidates) {
+            const callers = uses.get(target.id) ?? [];
+            if (callers.includes(node)) continue;
+            callers.push(node);
+            uses.set(target.id, callers);
+            resolvedProps.clear();
+            changed = true;
+            if (!ts.isCallExpression(node) && !c.target(value))
+              c.addEdge(
+                c.owner(node),
+                target,
+                node,
+                "reference",
+                "inferred",
+                "react-wrapped-component",
+              );
+          }
+        }
+      }
     },
     /**
      * Complete captured prop bindings contribute inferred application callback edges.
