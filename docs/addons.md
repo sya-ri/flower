@@ -75,6 +75,8 @@ Commands run without a shell. Because configuration can name executables, execut
 | `cloudflare`   | Caller-scoped service bindings, WorkerEntrypoint methods, and Durable Object stub calls                                           |
 | `drizzle`      | Drizzle schemas and resolved or inferred table references                                                                         |
 | `sql`          | Table references in literal SQL passed to TypeScript query functions                                                              |
+| `discord`      | Registered REST transports and API defaults from selected @discordjs/rest declarations                                            |
+| `workbox`      | Same-origin navigation Request inputs registered with NavigationRoute                                                             |
 | `http`         | HTTP request matching by configured service, method, address, and route parameters                                                |
 
 Select a Python interpreter that supports the target's syntax. The `python` add-on uses the interpreter on PATH or `FLOWER_PYTHON` and runs it with isolated `-I -S` options.
@@ -122,6 +124,10 @@ React semantics are independent of JSX syntax. Select `react` for hook and state
 The fetch add-on follows static Request and URL inputs, const aliases, object spreads, and method overrides in source order. An opaque Request or unknown options object does not imply GET. Source-defined fetch functions and constructors take precedence over platform names. Runtime mutation and dynamically computed addresses still require other evidence.
 
 Captured source helpers retain caller-bound URLs, templates, request options, and forwarded parameter defaults. Request bindings identify the supplying call and keep shared helpers from joining unrelated caller destinations. Unknown callers and recursive URL aliases retain their gaps.
+
+Framework adapters can use `addHttpInput` from `@flower-code-analysis/fetch/request` to publish a registered input's URL pattern or configured receiver. These portable `valueType: "http-input"` facts retain their SDK registration and `implementationCaptured: false`; they do not turn request data into callable functions. Application invocations still contribute their own inputs and gaps. A configured logical receiver can retain `requestAddressKnown: false` without reading an injected secret URL.
+
+Hono custom `fetch` callbacks inherit the selected client's base. TanStack's complete `createIsomorphicFn().server(...).client(...)` builders retain both captured implementations. The [Discord REST adapter](https://discord.js.org/docs/packages/rest/main/RESTOptions%3AInterface) derives its default API prefix from selected SDK declarations; opaque API overrides and captured instance mutations preserve gaps. The [Workbox adapter](https://developer.chrome.com/docs/workbox/modules/workbox-routing) recognizes `NavigationRoute` request inputs without selecting a runtime document path or assuming a request method. Run these framework adapters before `fetch` when using separate executables.
 
 The Cloudflare add-on reads the nearest `wrangler.json` or `wrangler.jsonc` as data. A caller's `services` and `durable_objects.bindings` select the target Worker and exported entrypoint; reusing a binding name in another caller does not merge their destinations. Exported WorkerEntrypoint and DurableObject prototype methods connect to their source implementations. Namespace `get` / `getByName` calls and const stub aliases preserve Durable Object identity. Generic configured service binding names remain available for HTTP calls when no caller metadata exists.
 

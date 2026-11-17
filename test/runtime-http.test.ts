@@ -13,13 +13,18 @@ test("Hono transports retain both isomorphic implementations and forwarded HTTP 
   const root = await sourceWorkspace({
     "main.ts": `import{hc}from'hono/client';import{createIsomorphicFn}from'@tanstack/react-start';
 function observe(input,init){return fetch(input,init)}
-const transport=createIsomorphicFn().server(input=>fetch(input)).client((input,init)=>observe(input,init));
+const transport:typeof fetch=createIsomorphicFn().server(input=>fetch(input)).client((input,init)=>observe(input,init));
 export const client=hc('https://service.example',{fetch:transport});
 const local=createIsomorphicFn().server(()=>1).client(()=>2);export function run(){return local()}`,
   });
   t.after(() => rm(root, { recursive: true, force: true }));
   const snapshot = await analyze(root, {
-    adapters: [createTypeScriptAdapter([honoRules, tanstackRules, fetchRules])],
+    adapters: [
+      createTypeScriptAdapter([honoRules, tanstackRules, fetchRules], undefined, [
+        "lib.esnext.d.ts",
+        "lib.dom.d.ts",
+      ]),
+    ],
     resolvers: [createHttpResolver(["https://service.example"])],
   });
   assert.equal(

@@ -233,6 +233,24 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
+  addons/discord:
+    dependencies:
+      '@flower-code-analysis/fetch':
+        specifier: workspace:*
+        version: link:../fetch
+      '@flower-code-analysis/npm-types':
+        specifier: workspace:*
+        version: link:../npm-types
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
   addons/drizzle:
     dependencies:
       '@flower-code-analysis/typescript':
@@ -466,6 +484,24 @@ importers:
 
   addons/web-platform:
     dependencies:
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  addons/workbox:
+    dependencies:
+      '@flower-code-analysis/fetch':
+        specifier: workspace:*
+        version: link:../fetch
+      '@flower-code-analysis/npm-types':
+        specifier: workspace:*
+        version: link:../npm-types
       '@flower-code-analysis/typescript':
         specifier: workspace:*
         version: link:../typescript
