@@ -5,17 +5,21 @@ import {
   type TypeScriptRule,
 } from "@flower-code-analysis/typescript";
 import { joinPath, connectHandlers } from "@flower-code-analysis/typescript/rules";
+import { routerContexts } from "./context.ts";
 
 /**
  * Extract TanStack screens and server handlers from route registrations.
  */
 export function tanstackRules(c: TypeScriptContext): TypeScriptRule {
+  const contexts = routerContexts(c);
   return {
     id: "tanstack",
+    resolveValue: contexts.resolveValue,
     /**
      * Retain screen options and server handler definitions as independent entry points.
      */
     prepare() {
+      contexts.prepare?.();
       for (const file of c.files)
         walk(file, (node) => {
           if (!ts.isCallExpression(node)) return;
@@ -152,6 +156,7 @@ export function tanstackRules(c: TypeScriptContext): TypeScriptRule {
      * Recognize route builder calls after their handlers have been registered.
      */
     call(node) {
+      if (contexts.call?.(node)) return true;
       const expression = node.expression;
 
       const imported = c.imported(expression);

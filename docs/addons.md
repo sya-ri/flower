@@ -46,6 +46,8 @@ Declaration providers may restrict ambient types to workspace project roots with
 
 Source callback inputs follow captured call arguments, defaults, immutable object members, forwarding functions, and source factories. Bindings retain their supplying caller so shared functions do not join unrelated callers. Unknown arguments, opaque spreads, and reassigned aliases retain unresolved evidence.
 
+Runtime discriminant guards narrow captured object alternatives. Direct property assignments retain callback candidates, while unknown overrides remain gaps. Private native Set registrations connect possible listener callbacks to iteration; escaping collections do not establish a complete registration set.
+
 Commands run without a shell. Because configuration can name executables, execution requires `--allow-addons`. Inspect the configured commands before enabling them. The core never executes analyzed application code or build configuration.
 
 ## Available packages
@@ -102,6 +104,8 @@ Shared component definitions reference formal callback inputs. Contextual functi
 Context callbacks resolve only when captured defaults and providers agree on a single callable implementation. Nullable defaults remain absent-value references. Distinct provider implementations and opaque value overrides remain unresolved; provider nesting is not inferred from context type names.
 
 Relative HTTP URLs prefer matching routes owned by the caller's service. Explicit target services and candidate scopes remain authoritative; duplicate routes within a service stay ambiguous.
+
+TanStack root-route contexts follow captured `createRouter` options and their route tree. Root loaders and `Route.useRouteContext()` retain source callback implementations. Separate trees stay separate; opaque router updates, incomplete context registrations, and root `beforeLoad` overrides retain gaps.
 
 Hono endpoint aliases retain their RPC path. `$path()` contributes a static URL value and a reference edge; a later `fetch` contributes the actual HTTP request. Static string facts use `valueType: "string"` and `stringValue` on an exact source occurrence, so independently executed analyzers can consume the same evidence. Reassigned aliases and conflicting values remain unknown.
 
