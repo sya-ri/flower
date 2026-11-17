@@ -672,6 +672,9 @@ export function sourceValues(
       receiver = receiver.expression;
       receivers.push(receiver);
     }
+    const checked = receivers[depth];
+    const binding = checked && ts.isIdentifier(checked) ? c.binding(checked) : undefined;
+    const capturedConstant = !!binding && ts.isVariableDeclaration(binding) && immutable(binding);
     /**
      * False OR conditions and true AND conditions preserve each established truthiness check.
      */
@@ -691,11 +694,12 @@ export function sourceValues(
       );
     };
     let child: ts.Node = call;
-    for (
-      let parent = child.parent;
-      parent && !ts.isFunctionLike(parent);
-      child = parent, parent = parent.parent
-    ) {
+    for (let parent = child.parent; parent; child = parent, parent = parent.parent) {
+      if (ts.isFunctionLike(parent)) {
+        if (!capturedConstant || (!ts.isArrowFunction(parent) && !ts.isFunctionExpression(parent)))
+          break;
+        continue;
+      }
       if (
         ts.isIfStatement(parent) &&
         parent.thenStatement === child &&

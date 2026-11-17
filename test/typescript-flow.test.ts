@@ -5,6 +5,19 @@ import { analyze, trace } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
+test("closures retain creation guards for constant receivers without trusting mutable member guards", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `function save(){}function choose(flag){return flag?{save}:null}export function captured(flag){const selected=choose(flag);const operation=selected?()=>selected.save():undefined;operation?.()}export function mutable(flag){const state={current:choose(flag)};const operation=state.current?()=>state.current.save():undefined;state.current=null;operation?.()}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  const captured = snapshot.nodes.find((node) => node.label === "captured")!;
+  const reachable = trace(snapshot, captured.id, "down");
+  assert.ok(snapshot.nodes.some((node) => node.label === "save" && reachable.nodes.has(node.id)));
+  assert.ok(!snapshot.unresolved.some((item) => reachable.nodes.has(item.from)));
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "state.current.save"));
+});
+
 test("captured runtime method overrides take precedence over standard declaration ownership", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `const values:number[]=[];export function patch(input){values.push=input}export function changed(){values.push(1)}const selected:number[]=[];function append(input){return 1}export function replace(){selected.push=append}export function known(){selected.push(1)}`,
