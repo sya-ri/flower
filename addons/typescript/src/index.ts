@@ -184,6 +184,11 @@ export interface TypeScriptDeclarations {
   files: readonly string[];
 
   /**
+   * Optional global declaration roots; an empty list loads selected files only through source imports.
+   */
+  entryFiles?: readonly string[];
+
+  /**
    * Platform providers distinguish runtime standards from third-party package signatures.
    */
   standard?: boolean;
@@ -312,6 +317,7 @@ export function createTypeScriptAdapter(
   if (compilerLibraries.some((name) => !/^lib\.[a-z0-9.]+\.d\.ts$/.test(name)))
     throw new Error("Compiler libraries must name bundled TypeScript declaration files");
   const declarations = new Map<string, TypeScriptDeclarations>();
+  const declarationRoots = new Set<string>();
   for (const provider of declarationPackages)
     for (const path of provider.files) {
       const filename = resolve(provider.root, path);
@@ -325,6 +331,12 @@ export function createTypeScriptAdapter(
       )
         throw new Error("Runtime declarations must stay inside their provider package");
       declarations.set(filename, provider);
+    }
+  for (const provider of declarationPackages)
+    for (const path of provider.entryFiles ?? provider.files) {
+      if (!provider.files.includes(path))
+        throw new Error("Declaration roots must be selected package files");
+      declarationRoots.add(resolve(provider.root, path));
     }
   return {
     id: "typescript",
@@ -432,7 +444,7 @@ export function createTypeScriptAdapter(
         if (!program) {
           const compilerOptions = {
             ...options,
-            noResolve: true,
+            noResolve: false,
             noEmit: true,
             types: [],
             lib: [...new Set([...(options.lib ?? defaults.lib ?? []), ...compilerLibraries])],
@@ -458,7 +470,7 @@ export function createTypeScriptAdapter(
             return file;
           };
           host.resolveModuleNames = (moduleNames, containingFile) => {
-            const options = optionsByFile.get(resolve(containingFile)) ?? defaults;
+            const options = optionsByFile.get(resolve(containingFile)) ?? compilerOptions;
             let cache = caches.get(options);
             if (!cache) {
               cache = ts.createModuleResolutionCache(
@@ -503,7 +515,7 @@ export function createTypeScriptAdapter(
             });
           };
           program = ts.createProgram(
-            [...workspace.files.map((file) => file.absolute), ...declarations.keys()],
+            [...workspace.files.map((file) => file.absolute), ...declarationRoots],
             compilerOptions,
             host,
           );

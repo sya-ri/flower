@@ -90,6 +90,7 @@ export function npmDeclarations(
         name: metadata.name,
         root: directory,
         files: [],
+        entryFiles: [],
         ...(typeof metadata.version === "string" ? { version: metadata.version } : {}),
       };
       providers.set(directory, provider);
