@@ -25,7 +25,7 @@ export const nodeDeclarations: TypeScriptDeclarations[] = ["@types/node", "undic
     const files = readdirSync(root, { recursive: true, encoding: "utf8" }).filter(
       (path) => path.endsWith(".d.ts") && !/^ts\d/.test(path.replaceAll("\\", "/")),
     );
-    return { name, root, files };
+    return { name, root, files, standard: true };
   },
 );
 

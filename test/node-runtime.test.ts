@@ -58,3 +58,81 @@ test("optional Node declarations retain runtime boundaries and preserve applicat
     /inside/,
   );
 });
+
+test("declaration providers support ESM and CommonJS declaration variants without capturing their bodies", async (t) => {
+  const root = await sourceWorkspace({
+    "types/esm.d.mts": `export {};declare global{class PlatformClock{static now():number}}`,
+    "types/common.d.cts": `export {};declare global{class PlatformCounter{static next():number}}`,
+    "main.ts": `export function run(){return PlatformClock.now()+PlatformCounter.next()}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    config: { exclude: ["types/**"] },
+    adapters: [
+      createTypeScriptAdapter(
+        [],
+        undefined,
+        [],
+        [
+          {
+            name: "example-runtime",
+            root: resolve(root, "types"),
+            files: ["esm.d.mts", "common.d.cts"],
+          },
+        ],
+      ),
+    ],
+  });
+  assert.equal(snapshot.coverage.files, 1);
+  assert.equal(snapshot.unresolved.length, 0);
+  assert.ok(snapshot.nodes.some((node) => node.properties?.libraryExport === "PlatformClock.now"));
+  assert.ok(
+    snapshot.nodes.some((node) => node.properties?.libraryExport === "PlatformCounter.next"),
+  );
+  assert.ok(snapshot.nodes.every((node) => node.file === "main.ts"));
+});
+
+test("external declaration providers resolve imported instance methods without adding runtime implementations", async (t) => {
+  const provider = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "example-sdk",
+      type: "module",
+      exports: { ".": { types: "./index.d.mts" } },
+    }),
+    "index.d.mts": `export interface Client{read():number}export function create():Client`,
+  });
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "application",
+      type: "module",
+      dependencies: { "example-sdk": "1.0.0" },
+    }),
+    "main.ts": `import{create}from'example-sdk';const client=create();export function run(){return client.read()}export function unknown(client){return client.read()}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [],
+        undefined,
+        [],
+        [{ name: "example-sdk", root: provider, files: ["index.d.mts"] }],
+      ),
+    ],
+  });
+  const run = snapshot.nodes.find((node) => node.label === "run")!;
+  assert.ok(!snapshot.unresolved.some((item) => item.from === run.id));
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "client.read"));
+  assert.ok(
+    snapshot.nodes.some(
+      (node) =>
+        node.properties?.libraryExport === "Client.read" &&
+        node.properties.standardLibrary === false,
+    ),
+  );
+  assert.ok(snapshot.diagnostics.some((item) => item.code === "DECLARED_LIBRARY_CALLS"));
+  assert.ok(snapshot.nodes.every((node) => node.file === "main.ts"));
+});

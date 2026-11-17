@@ -182,6 +182,11 @@ export interface TypeScriptDeclarations {
    * Package-relative declaration files selected by the runtime provider.
    */
   files: readonly string[];
+
+  /**
+   * Platform providers distinguish runtime standards from third-party package signatures.
+   */
+  standard?: boolean;
 }
 
 /**
@@ -301,7 +306,7 @@ export function createTypeScriptAdapter(
 ): LanguageAdapter {
   if (compilerLibraries.some((name) => !/^lib\.[a-z0-9.]+\.d\.ts$/.test(name)))
     throw new Error("Compiler libraries must name bundled TypeScript declaration files");
-  const declarations = new Map<string, string>();
+  const declarations = new Map<string, TypeScriptDeclarations>();
   for (const provider of declarationPackages)
     for (const path of provider.files) {
       const filename = resolve(provider.root, path);
@@ -311,10 +316,10 @@ export function createTypeScriptAdapter(
         within === ".." ||
         within.startsWith("../") ||
         within.startsWith("..\\") ||
-        !filename.endsWith(".d.ts")
+        !/\.d\.[cm]?ts$/.test(filename)
       )
         throw new Error("Runtime declarations must stay inside their provider package");
-      declarations.set(filename, provider.name);
+      declarations.set(filename, provider);
     }
   return {
     id: "typescript",
@@ -446,13 +451,39 @@ export function createTypeScriptAdapter(
               );
               caches.set(options, cache);
             }
-            return moduleNames.map((name) =>
-              localModule(
+            return moduleNames.map((name) => {
+              const local = localModule(
                 name,
                 options,
                 ts.resolveModuleName(name, containingFile, options, ts.sys, cache).resolvedModule,
-              ),
-            );
+              );
+              if (
+                local &&
+                (sourceByPath.has(resolve(local.resolvedFileName)) ||
+                  declarations.has(resolve(local.resolvedFileName)))
+              )
+                return local;
+              for (const provider of declarationPackages) {
+                const packageName = provider.name.startsWith("@types/")
+                  ? provider.name.slice(7).replace("__", "/")
+                  : provider.name;
+                const runtimeName =
+                  provider.name.startsWith("@types/") && packageName.includes("/")
+                    ? "@" + packageName
+                    : packageName;
+                if (name !== runtimeName && !name.startsWith(runtimeName + "/")) continue;
+                const fallback = ts.resolveModuleName(
+                  name,
+                  resolve(provider.root, "__flower_types__.ts"),
+                  options,
+                  ts.sys,
+                  cache,
+                ).resolvedModule;
+                if (fallback && declarations.has(resolve(fallback.resolvedFileName)))
+                  return fallback;
+              }
+              return local;
+            });
           };
           program = ts.createProgram(
             [...workspace.files.map((file) => file.absolute), ...declarations.keys()],
@@ -888,6 +919,7 @@ export function createTypeScriptAdapter(
       for (const rule of rules) rule.prepare?.();
       for (const file of parsed.values()) {
         let standardCalls = 0;
+        let declaredCalls = 0;
         walk(file, (node) => {
           if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
             let handled = false;
@@ -956,9 +988,10 @@ export function createTypeScriptAdapter(
                 (ts.isPropertyAccessExpression(node.expression) &&
                   ["call", "apply", "bind", "construct"].includes(node.expression.name.text));
               if (callee && standardLibrary(callee.getSourceFile().fileName) && !dynamic) {
-                standardCalls++;
                 const provider = declarations.get(resolve(callee.getSourceFile().fileName));
-                const library = provider ?? basename(callee.getSourceFile().fileName);
+                if (!provider || provider.standard) standardCalls++;
+                else declaredCalls++;
+                const library = provider?.name ?? basename(callee.getSourceFile().fileName);
                 if (provider || compilerLibraries.includes(library)) {
                   const parent = callee.parent;
                   const container =
@@ -980,7 +1013,7 @@ export function createTypeScriptAdapter(
                       libraryModule: library,
                       libraryExport: exported,
                       implementationCaptured: false,
-                      standardLibrary: true,
+                      standardLibrary: !provider || provider.standard === true,
                     },
                   });
                   addEdge(
@@ -1023,6 +1056,12 @@ export function createTypeScriptAdapter(
           fragment.diagnostics.push({
             code: "STANDARD_LIBRARY_CALLS",
             message: `${standardCalls} calls resolve to compiler library declarations selected by this file's tsconfig; implementations are outside the source graph.`,
+            file: sourceByPath.get(resolve(file.fileName))!.path,
+          });
+        if (declaredCalls)
+          fragment.diagnostics.push({
+            code: "DECLARED_LIBRARY_CALLS",
+            message: `${declaredCalls} calls resolve to selected dependency declarations; implementation bodies are not captured.`,
             file: sourceByPath.get(resolve(file.fileName))!.path,
           });
         fragment.analyzedFiles.push(sourceByPath.get(resolve(file.fileName))!.path);
