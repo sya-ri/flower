@@ -4,10 +4,16 @@ import { createReadStream } from "node:fs";
 import { realpathSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { once } from "node:events";
 import { isAbsolute, relative, resolve } from "node:path";
 import { discover, parseConfig, portable, type FlowerConfig, type Workspace } from "./workspace.ts";
 import type { LanguageAdapter } from "./analysis-types.ts";
 import type { CapturedInput, Snapshot, SnapshotProvenance } from "./model.ts";
+
+/**
+ * Build-time coordinator identity never probes the target's repository for analyzer metadata.
+ */
+declare const __FLOWER_BUILD__: NonNullable<SnapshotProvenance["generator"]>;
 
 /**
  * Stable configuration fingerprints never disclose executable arguments or secret values.
@@ -23,7 +29,7 @@ export function fingerprint(value: unknown): string {
         ? Object.fromEntries(
             Object.entries(item)
               .filter(([, value]) => value !== undefined)
-              .sort(([a], [b]) => a.localeCompare(b))
+              .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
               .map(([key, value]) => [key, canonical(value)]),
           )
         : item;
@@ -93,6 +99,8 @@ export async function captureProvenance(
 ): Promise<SnapshotProvenance> {
   const state = await revision(workspace.root);
   return {
+    generator:
+      typeof __FLOWER_BUILD__ === "undefined" ? { version: "development" } : __FLOWER_BUILD__,
     capturedAt: new Date().toISOString(),
     ...state,
     configurationSha256: fingerprint(parseConfig(config)),
@@ -127,7 +135,9 @@ async function currentDigest(root: string, input: CapturedInput): Promise<string
     if (isAbsolute(local) || local === ".." || local.startsWith("../") || local.startsWith("..\\"))
       throw new Error("Captured input escapes source root");
     const hash = createHash("sha256");
-    for await (const chunk of createReadStream(actual, { encoding: "utf8" })) hash.update(chunk);
+    const stream = createReadStream(actual, { encoding: "utf8" });
+    for await (const chunk of stream) hash.update(chunk);
+    if (!stream.closed) await once(stream, "close");
     return hash.digest("hex");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;

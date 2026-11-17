@@ -1,0 +1,42 @@
+# Investigation evidence
+
+Use JSON for AI investigations and standalone HTML for human exploration. Definitions and relationship occurrences have separate source spans. No command executes the analyzed application.
+
+```sh
+flower investigate snapshot.json node-id --depth 4 --max-nodes 80 --max-edges 160
+flower investigate snapshot.json node-id --target destination-id
+flower investigate snapshot.json node-id --direction up --root /path/to/source
+flower freshness snapshot.json /path/to/source --config analysis-config.json
+```
+
+`investigate` writes bounded JSON to stdout: definitions, call sites, witness paths, inference, uncertainties, and relevant input fingerprints. Choose exact IDs from the snapshot or `inspect --node`. A target restricts one traversal direction to paths reaching that destination. Upstream and downstream traversal stay independent. Caller-bound callbacks and HTTP inputs retain separate IDs; a shared formal input does not select every caller's value.
+
+Defaults are four edges of depth, 80 nodes, and 160 edges. Check `truncation` before treating an absent dependency as evidence. `--details` adds at most 20 lines and 1,200 characters per selected definition, from bodies already captured with `analyze --details`. Default bundles contain no bodies and never fetch current source.
+
+## Execution and communication
+
+`executionContexts` holds positive source witnesses independently of visual lanes and legacy `runtime` labels. Absent context means unknown. Multiple contexts can reach shared code. The core follows only explicit source invocations and never propagates a caller's environment through protocol edges or registrations.
+
+TanStack distinguishes complete isomorphic builders' server/client branches and route options that can run in both environments. Server filenames supply inferred convention evidence. React Effects supply browser context. Hono, Express, FastAPI, and configured Cloudflare handlers supply server context. Missing evidence does not prove that code cannot execute elsewhere.
+
+`inspect.serviceDependencies` counts explicit protocol traffic between services. `inspect.codeDependencies` separately counts source references crossing project ownership. A shared utility reference is not a network request. SDK boundaries keep `implementationCaptured: false` when bodies were not analyzed.
+
+## Invocation and storage
+
+TypeScript and Python calls retain direct await/return/discard/capture syntax and local branch spans. This does not prove eventual promise handling, response criticality, transaction order, or cancellation. Callback conditions exclude guards around their registration.
+
+The Web platform add-on records standard `AbortSignal.timeout`, timer delays, and supported `Date.now() + duration` constructions. Finite caller-supplied values stay separate, with supplying locations. Dynamic values remain unknown. These facts do not prove that a request uses a signal or stops on expiry. Local methods with matching names are excluded.
+
+SQL add-ons distinguish read sources and write destinations, quoted text, supported CTE scopes, and upserts. They do not implement every SQL dialect. `databaseScope` separates source receivers; `databaseIdentityKnown: false` explicitly avoids claiming physical database identity. Equivalent sessions may remain separate resources.
+
+Cloudflare R2 operations require configured ownership plus runtime or selected generated-binding provenance. The latter remains inferred. Bucket identities are scoped by deployment root. Duplicate bindings and captured binding writes do not select an arbitrary resource. Named deployment environments require explicit selection. Multipart acquisition is a possible write; individual part operations are not reconstructed.
+
+## Freshness and reproduction
+
+New snapshots record source and coordinator revisions, capture time, effective configuration/source selection, analyzer identities, and SHA-256 input fingerprints. Command arguments are fingerprinted, not serialized. Provenance contains no local roots, remotes, credentials, or source bodies.
+
+TypeScript reports compiler configuration, project manifests, lockfiles, and selected generated declarations inside the root. Cloudflare reports configuration it reads. External installed dependencies and custom analyzer implementation files are outside file-freshness coverage: pin them separately. Adapters can supply implementation versions.
+
+`freshness` reads saved inputs without running analyzers. It reports changed/added/removed inputs, optional explicit configuration comparison, and revision changes separately. Exit codes: 0 unchanged captured inputs, 2 changed evidence, 3 old snapshot without provenance. Unchanged covers recorded inputs, not every deployment or dependency. Capture rejects recorded inputs changed during analysis. Old version-1 snapshots remain readable.
+
+Semantics follow the official [TanStack environment documentation](https://tanstack.com/start/latest/docs/framework/react/guide/environment-functions), [React Effect reference](https://react.dev/reference/react/useEffect), and [R2 Workers API](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/).

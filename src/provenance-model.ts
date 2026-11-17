@@ -21,6 +21,23 @@ export interface CapturedInput {
  */
 export interface SnapshotProvenance {
   /**
+   * Coordinator build identity, distinct from the analyzed application's revision.
+   */
+  generator?: {
+    /**
+     * Package version, or development when running unbundled sources.
+     */
+    version: string;
+    /**
+     * Coordinator source revision embedded by the build, when available.
+     */
+    revision?: string;
+    /**
+     * Tracked coordinator edits present when the executable was built.
+     */
+    dirty?: boolean;
+  };
+  /**
    * UTC capture timestamp, independent of the execution host's locale.
    */
   capturedAt: string;
@@ -105,6 +122,14 @@ export function validProvenance(value: unknown): value is SnapshotProvenance {
   const strings = (items: unknown): items is string[] =>
     Array.isArray(items) && items.every((item) => typeof item === "string");
   return (
+    (p.generator === undefined ||
+      (!!p.generator &&
+        typeof p.generator === "object" &&
+        typeof (p.generator as Record<string, unknown>).version === "string" &&
+        ((p.generator as Record<string, unknown>).revision === undefined ||
+          typeof (p.generator as Record<string, unknown>).revision === "string") &&
+        ((p.generator as Record<string, unknown>).dirty === undefined ||
+          typeof (p.generator as Record<string, unknown>).dirty === "boolean"))) &&
     typeof p.capturedAt === "string" &&
     Number.isFinite(Date.parse(p.capturedAt)) &&
     (p.revision === undefined || typeof p.revision === "string") &&

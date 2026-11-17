@@ -2,6 +2,8 @@
 
 FLOWer separates source input, analyzer execution, graph traversal, and report rendering. The core contains no programming-language or framework rules. Optional packages own parsers, ecosystem discovery, framework registrations, storage extraction, and protocol matching.
 
+For bounded evidence extraction, execution contexts, invocation facts, storage scope, and freshness, see [investigation semantics](investigation.md). These optional version-1 fields remain compatible with older snapshots.
+
 ```text
 Source inputs + configured ownership
     |

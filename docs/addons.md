@@ -1,5 +1,7 @@
 # Add-ons
 
+Optional `AnalysisFragment.inputs` reports root-relative input fingerprints. `nodeContexts` annotates existing definitions without duplicate IDs. Edges can supply `protocol`, `executes`, `executionContexts`, and `invocation`; boundary requests retain `invocation` after linking. See [investigation semantics](investigation.md). Add-ons supply language and framework evidence; the core follows only explicit source invocations.
+
 FLOWer's core has no language parsers, framework rules, package-marker heuristics, or default protocol resolvers. Add-ons contribute portable evidence through a versioned JSON protocol. Their implementation language is independent of the analyzed language.
 
 ## Configure analyzers

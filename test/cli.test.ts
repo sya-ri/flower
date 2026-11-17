@@ -57,6 +57,14 @@ test("CLI analyzes, renders, traces and inspects a project without source embedd
     2,
   );
   assert.equal(JSON.parse((await cli("inspect", json, "--node", id)).stdout).outgoing.length, 1);
+  const bundle = JSON.parse(
+    (await cli("investigate", json, id, "--max-nodes", "2", "--root", root)).stdout,
+  );
+  assert.equal(bundle.format, "flower-investigation");
+  assert.equal(bundle.nodes.length, 2);
+  assert.equal(bundle.freshness.status, "unchanged");
+  assert.equal(JSON.parse((await cli("freshness", json, root)).stdout).status, "unchanged");
+  await assert.rejects(cli("investigate", json, id, "--depth", "invalid"), /budget/);
   const unresolved = JSON.parse((await cli("inspect", json, "--unresolved")).stdout);
   assert.equal(unresolved[0].count, 1);
   assert.equal(unresolved[0].examples[0].expression, "unknownOperation");

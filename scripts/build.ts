@@ -2,11 +2,26 @@ import { build } from "rolldown";
 import { copyFile, readdir, readFile, mkdir } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 
+/**
+ * Embed coordinator identity independently of the source project being analyzed.
+ */
+const buildInfo = {
+  version: JSON.parse(await readFile("package.json", "utf8")).version,
+  revision: execFileSync("git", ["rev-parse", "HEAD"], {
+    encoding: "utf8",
+    windowsHide: true,
+  }).trim(),
+  dirty: !!execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], {
+    encoding: "utf8",
+    windowsHide: true,
+  }).trim(),
+};
+
 // Bundle core Node entry points without importing optional analyzer implementations.
 await build({
   input: { index: "src/index.ts", cli: "src/cli.ts" },
   platform: "node",
-  transform: { target: "node24" },
+  transform: { target: "node24", define: { __FLOWER_BUILD__: JSON.stringify(buildInfo) } },
   output: { dir: "dist", format: "esm", sourcemap: true, cleanDir: true },
 });
 

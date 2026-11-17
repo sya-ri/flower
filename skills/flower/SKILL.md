@@ -63,6 +63,9 @@ flower inspect /path/to/results/snapshot.json --unresolved
 flower trace /path/to/results/snapshot.json node-id --direction down
 flower trace /path/to/results/snapshot.json node-id --direction up
 flower inspect /path/to/results/snapshot.json --node node-id
+flower investigate /path/to/results/snapshot.json node-id --depth 4 --max-nodes 80 --max-edges 160
+flower investigate /path/to/results/snapshot.json node-id --target destination-id
+flower freshness /path/to/results/snapshot.json /path/to/project --config /path/to/analysis-config.json
 ```
 
 From a source checkout, replace `flower` with `node /path/to/flower/dist/cli.js`. Add-on command arrays can similarly use `node /path/to/flower/addons/<name>/dist/cli.js`.
@@ -76,6 +79,8 @@ Define architectural lane names and depths separately from languages and runtime
 Use `--details` only when embedded source is needed. The default JSON and HTML omit source bodies. Read original files with the available source tools when investigating a particular implementation.
 
 ## Interpret the results
+
+Prefer bounded `investigate` output before a full trace. Check `truncation`, freshness, and unknown execution contexts. `serviceDependencies` represents protocol traffic; `codeDependencies` represents source references. Placement lanes do not establish execution context. Timing facts do not prove request cancellation; SQL scopes do not establish physical database identity. See [investigation semantics](https://github.com/sya-ri/flower/blob/main/docs/investigation.md).
 
 - `coverage` measures files processed, not execution paths proved. Inspect `diagnostics` and `unresolved` before making coverage claims.
 - Preserve each edge's `evidence`, source span, and `confidence`. A callback registration, generated client URL, or configured default can support an inferred relationship without proving runtime behavior.

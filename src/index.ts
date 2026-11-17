@@ -2,6 +2,8 @@ export { parseSnapshot, nodeId, edgeId, nodeKinds } from "./model.ts";
 export type * from "./model.ts";
 export { addExecutionContext, propagateExecutionContexts } from "./execution.ts";
 export { trace, project, neighbors, inspect, unresolvedSummary } from "./graph.ts";
+export { investigate } from "./investigate.ts";
+export type { InvestigationOptions } from "./investigate.ts";
 export { discover, parseConfig } from "./workspace.ts";
 export type { FlowerConfig, AddonConfig, Workspace } from "./workspace.ts";
 export type * from "./analysis-types.ts";

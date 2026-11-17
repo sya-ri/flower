@@ -4,6 +4,8 @@ FLOWer combines flow and flower. It follows source-backed dependencies from scre
 
 The core handles a common graph, source inputs, executable add-ons, traversal, and output. Languages, frameworks, runtimes, and protocol resolution belong in optional [add-ons](docs/addons.md). AI agents use JSON; developers explore standalone HTML reports.
 
+See [investigation evidence](docs/investigation.md) for bounded AI input, execution contexts, invocation conditions, storage scopes, and freshness checks.
+
 ## Getting started
 
 The project's `mise.toml` pins Node.js, pnpm, Python, and deployment tooling.
@@ -23,6 +25,8 @@ mise exec -- node dist/cli.js analyze /path/to/project --config /path/to/analysi
 mise exec -- node dist/cli.js inspect /path/to/results/project.json
 mise exec -- node dist/cli.js inspect /path/to/results/project.json --unresolved
 mise exec -- node dist/cli.js trace /path/to/results/project.json node-id --direction down
+mise exec -- node dist/cli.js investigate /path/to/results/project.json node-id --depth 4
+mise exec -- node dist/cli.js freshness /path/to/results/project.json /path/to/project
 ```
 
 `analyze` writes HTML and JSON with the same base name. Use `--json` for a different JSON path. `render snapshot.json --out report.html` renders saved analysis.
