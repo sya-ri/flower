@@ -127,6 +127,20 @@ const snapshot = await analyze(source, {
   details: process.argv.includes("--details"),
 });
 
+if (snapshot.provenance)
+  snapshot.provenance.generator = {
+    version: JSON.parse(await readFile(join(checkout, "package.json"), "utf8")).version,
+    revision: execFileSync("git", ["-C", checkout, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+      windowsHide: true,
+    }).trim(),
+    dirty: !!execFileSync(
+      "git",
+      ["-C", checkout, "status", "--porcelain", "--untracked-files=no"],
+      { encoding: "utf8", windowsHide: true },
+    ).trim(),
+  };
+
 /**
  * The default report and machine-readable snapshot remain free of source bodies.
  */

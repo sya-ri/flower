@@ -89,6 +89,13 @@ def sql_references(sql):
                 scan(begin, finish, aliases)
         statement = keyword(main)
         if statement not in ('SELECT', 'INSERT', 'REPLACE', 'UPDATE', 'DELETE'):
+            index = main
+            while index < end:
+                if token(index) == '(':
+                    finish = close(index, end)
+                    scan(index + 1, finish, aliases)
+                    index = finish
+                index += 1
             return
         in_from = False
         index = main

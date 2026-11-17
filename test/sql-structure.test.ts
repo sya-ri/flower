@@ -9,6 +9,10 @@ import { sourceWorkspace } from "./helpers.ts";
 import { rm } from "node:fs/promises";
 
 test("SQL scopes distinguish CTE aliases, literal text, upserts, and write destinations", () => {
+  assert.deepEqual(
+    sqlReferences("SELECT setval('sequence', COALESCE((SELECT MAX(id) FROM records), 1), false)"),
+    [{ name: "records", operation: "read" }],
+  );
   const sql = `/* FROM hidden */ WITH selected AS (SELECT id FROM source WHERE note='JOIN secret')
  INSERT INTO destination(id) SELECT id FROM selected JOIN lookup ON selected.id=lookup.id
  ON CONFLICT(id) DO UPDATE SET id=excluded.id RETURNING id;

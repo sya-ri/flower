@@ -147,7 +147,15 @@ export function sqlReferences(sql: string): SqlReference[] {
       for (const [begin, finish] of bodies) scan(begin, finish, aliases);
     }
     const statement = keyword(main);
-    if (!["SELECT", "INSERT", "REPLACE", "UPDATE", "DELETE"].includes(statement)) return;
+    if (!["SELECT", "INSERT", "REPLACE", "UPDATE", "DELETE"].includes(statement)) {
+      for (let index = main; index < end; index++)
+        if (tokens[index].text === "(") {
+          const finish = close(index, end);
+          scan(index + 1, finish, aliases);
+          index = finish;
+        }
+      return;
+    }
     let from = false;
     for (let index = main; index < end; index++) {
       const token = tokens[index],
