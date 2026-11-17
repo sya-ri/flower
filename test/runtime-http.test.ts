@@ -8,24 +8,39 @@ import { tanstackRules } from "../addons/tanstack/src/index.ts";
 import { fetchRules } from "../addons/fetch/src/index.ts";
 import { createHttpResolver } from "../addons/http/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
+import { npmDeclarations } from "../addons/npm-types/src/index.ts";
 
 test("Hono transports retain both isomorphic implementations and forwarded HTTP inputs", async (t) => {
   const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      type: "module",
+      dependencies: { "@tanstack/react-start": "1.0.0" },
+    }),
+    "node_modules/@tanstack/react-start/package.json": JSON.stringify({
+      name: "@tanstack/react-start",
+      version: "1.0.0",
+      type: "module",
+      exports: { ".": { types: "./index.d.ts" } },
+    }),
+    "node_modules/@tanstack/react-start/index.d.ts": `export declare function createIsomorphicFn():{server(fn:typeof fetch):{client(fn:typeof fetch):typeof fetch}}`,
     "main.ts": `import{hc}from'hono/client';import{createIsomorphicFn}from'@tanstack/react-start';
 function observe(input,init){return fetch(input,init)}
 const transport:typeof fetch=createIsomorphicFn().server(input=>fetch(input)).client((input,init)=>observe(input,init));
 export const client=hc('https://service.example',{fetch:transport});
-const local=createIsomorphicFn().server(()=>1).client(()=>2);export function run(){return local()}`,
+const local=createIsomorphicFn().server(()=>1).client(()=>2);export function run(){return local()}
+export function sourceCaller(){return transport('https://caller.example/items')}`,
   });
   t.after(() => rm(root, { recursive: true, force: true }));
   const snapshot = await analyze(root, {
     adapters: [
-      createTypeScriptAdapter([honoRules, tanstackRules, fetchRules], undefined, [
-        "lib.esnext.d.ts",
-        "lib.dom.d.ts",
-      ]),
+      createTypeScriptAdapter(
+        [honoRules, tanstackRules, fetchRules],
+        undefined,
+        ["lib.esnext.d.ts", "lib.dom.d.ts"],
+        npmDeclarations(root, ["@tanstack/react-start"]).declarations,
+      ),
     ],
-    resolvers: [createHttpResolver(["https://service.example"])],
+    resolvers: [createHttpResolver(["https://service.example", "https://caller.example"])],
   });
   assert.equal(
     snapshot.nodes.filter((node) => node.properties?.valueType === "http-input").length,
@@ -33,6 +48,13 @@ const local=createIsomorphicFn().server(()=>1).client(()=>2);export function run
   );
   assert.ok(!snapshot.unresolved.some((gap) => gap.reason === "dynamic-address"));
   assert.ok(snapshot.edges.filter((edge) => edge.kind === "http").length >= 2);
+  assert.ok(
+    snapshot.edges.some(
+      (edge) =>
+        edge.kind === "http" &&
+        snapshot.nodes.find((node) => node.id === edge.to)?.label.includes("caller.example"),
+    ),
+  );
   const run = snapshot.nodes.find((node) => node.label === "run")!;
   assert.equal(
     snapshot.edges.filter((edge) => edge.from === run.id && edge.kind === "call").length,

@@ -163,6 +163,24 @@ export function tanstackRules(c: TypeScriptContext): TypeScriptRule {
      * Recognize route builder calls after their handlers have been registered.
      */
     call(node) {
+      const implementations = isomorphic(node.expression, []);
+      if (implementations?.length) {
+        const targets = implementations.map((value) =>
+          value.absent ? undefined : (value.target ?? c.target(value.node)),
+        );
+        if (targets.every((target) => target?.runtime !== "library" && target !== undefined)) {
+          for (const target of targets)
+            c.addEdge(
+              c.owner(node),
+              target!,
+              node,
+              "call",
+              "inferred",
+              "tanstack-isomorphic-implementation",
+            );
+          return true;
+        }
+      }
       if (contexts.call?.(node)) return true;
       const expression = node.expression;
 

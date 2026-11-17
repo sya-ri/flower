@@ -871,7 +871,17 @@ export function sourceValues(
       while (changed) {
         changed = false;
         for (const call of indirect) {
-          if (c.dependency(call.expression)) continue;
+          if (c.dependency(call.expression)) {
+            const supplied = frameworkValues(call.expression, []);
+            if (
+              !supplied?.length ||
+              !supplied.every(
+                (value) =>
+                  !value.absent && functions.has((value.target ?? c.target(value.node))?.id ?? ""),
+              )
+            )
+              continue;
+          }
           const values = resolve(call.expression);
           if (
             values?.some(

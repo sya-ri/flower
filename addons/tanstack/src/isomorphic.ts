@@ -1,5 +1,9 @@
 import ts from "typescript";
-import type { TypeScriptContext, TypeScriptRule } from "@flower-code-analysis/typescript";
+import {
+  walk,
+  type TypeScriptContext,
+  type TypeScriptRule,
+} from "@flower-code-analysis/typescript";
 
 /**
  * A complete isomorphic builder retains both captured environment implementations as alternatives.
@@ -8,9 +12,33 @@ export function isomorphicValues(
   c: TypeScriptContext,
 ): NonNullable<TypeScriptRule["resolveValue"]> {
   return (node, path) => {
-    if (path.length || !ts.isCallExpression(node)) return;
+    if (path.length) return;
+    const bindings = new Set<ts.Declaration>();
+    let source = node;
+    while (!ts.isCallExpression(source)) {
+      if (
+        ts.isParenthesizedExpression(source) ||
+        ts.isAsExpression(source) ||
+        ts.isSatisfiesExpression(source)
+      ) {
+        source = source.expression;
+        continue;
+      }
+      const binding = c.binding(source);
+      if (
+        !binding ||
+        bindings.has(binding) ||
+        !ts.isVariableDeclaration(binding) ||
+        !binding.initializer ||
+        !ts.isVariableDeclarationList(binding.parent) ||
+        !(binding.parent.flags & ts.NodeFlags.Const)
+      )
+        return;
+      bindings.add(binding);
+      source = binding.initializer;
+    }
     const callbacks = new Map<string, ts.Expression>();
-    let current: ts.Expression = node;
+    let current: ts.Expression = source;
     while (ts.isCallExpression(current) && ts.isPropertyAccessExpression(current.expression)) {
       const name = current.expression.name.text;
       if (
@@ -26,6 +54,20 @@ export function isomorphicValues(
     const imported = c.imported(current.expression);
     if (imported?.module !== "@tanstack/react-start" || imported.name !== "createIsomorphicFn")
       return;
+    let changed = false;
+    if (bindings.size)
+      for (const file of c.files)
+        walk(file, (value) => {
+          if (
+            ts.isBinaryExpression(value) &&
+            value.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+            value.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+          ) {
+            const binding = c.binding(value.left);
+            if (binding && bindings.has(binding)) changed = true;
+          }
+        });
+    if (changed) return;
     const alternatives = [...callbacks.values()].map((callback) => c.values(callback));
     if (
       alternatives.some(
