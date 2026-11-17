@@ -42,7 +42,8 @@ export function renderReport(
     <span>FLOWer</span>
   </a>
   <div class="navigation-tools">
-    <div class="search-wrap">
+    <button id="search-button" class="icon-button" aria-label="検索を開く" title="検索" aria-expanded="false" aria-controls="search-panel"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg></button>
+    <div id="search-panel" class="search-wrap" data-open="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
     <input id="search" type="search" placeholder="検索" aria-label="画面・入口・API・処理・接続先を検索" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="search-results" aria-autocomplete="list">
     <div id="search-results" class="search-results" role="listbox" hidden></div>

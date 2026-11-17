@@ -12,6 +12,11 @@ import type { GraphEdge, GraphNode, NodeKind, Snapshot, SourceLocation } from ".
 const snapshot: Snapshot = JSON.parse(document.getElementById("flower-data")!.textContent!);
 
 /**
+ * Match the compact header's CSS breakpoint when restoring keyboard focus.
+ */
+const compactHeader = matchMedia("(max-width: 700px)");
+
+/**
  * Short kind labels communicate meaning without relying on color alone.
  */
 const kindLabels: Record<NodeKind, string> = {
@@ -107,6 +112,24 @@ function setSettings(open: boolean, restoreFocus = false) {
   element("settings-button").setAttribute("aria-expanded", String(open));
   if (open) element("grouping").focus();
   else if (restoreFocus) element("settings-button").focus();
+}
+
+/**
+ * Reveal the existing search field on compact headers without moving the graph.
+ * Dismissal keeps the query available and can return focus to its trigger.
+ */
+function setSearch(open: boolean, restoreFocus = false) {
+  element("search-panel").dataset.open = String(open);
+  element("search-button").setAttribute("aria-expanded", String(open));
+  element("search-button").setAttribute("aria-label", open ? "検索を閉じる" : "検索を開く");
+  if (open) {
+    element("search").focus();
+    updateSearch();
+  } else {
+    element("search-results").hidden = true;
+    element("search").setAttribute("aria-expanded", "false");
+    if (restoreFocus && compactHeader.matches) element("search-button").focus();
+  }
 }
 
 /**
@@ -1074,6 +1097,7 @@ function revealNode(id: string) {
 function chooseSearch(id: string) {
   element<HTMLInputElement>("search").value = "";
   updateSearch();
+  setSearch(false);
   revealNode(id);
   select(id);
   element("graph").focus();
@@ -1203,6 +1227,14 @@ element("settings-button").addEventListener("click", () =>
 );
 element("close-settings").addEventListener("click", () => setSettings(false, true));
 element("search").addEventListener("input", updateSearch);
+
+element("search-button").addEventListener("click", () =>
+  setSearch(element("search-panel").dataset.open !== "true"),
+);
+
+compactHeader.addEventListener("change", () =>
+  setSearch(false, element("search-panel").dataset.open === "true"),
+);
 element("search").addEventListener("keydown", (event) => {
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
@@ -1224,18 +1256,21 @@ element("search").addEventListener("keydown", (event) => {
 document.addEventListener("pointerdown", (event) => {
   const target = event.target as HTMLElement;
   if (!target.closest(".settings-control")) setSettings(false);
-  if (!target.closest(".search-wrap")) {
-    element("search-results").hidden = true;
-    element("search").setAttribute("aria-expanded", "false");
-  }
+  if (!target.closest(".navigation-tools")) setSearch(false);
 });
 document.addEventListener("focusin", (event) => {
   if (!(event.target as HTMLElement).closest(".settings-control")) setSettings(false);
+  if (!(event.target as HTMLElement).closest(".navigation-tools")) setSearch(false);
 });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     if (!element("view-settings").hidden) {
       setSettings(false, true);
+      return;
+    }
+    if (compactHeader.matches && element("search-panel").dataset.open === "true") {
+      event.preventDefault();
+      setSearch(false, true);
       return;
     }
     element<HTMLInputElement>("search").value = "";
@@ -1244,7 +1279,7 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.key === "/" && !(event.target instanceof HTMLInputElement)) {
     event.preventDefault();
-    element("search").focus();
+    setSearch(true);
   }
 });
 element("graph").addEventListener("keydown", (event) => {

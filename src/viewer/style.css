@@ -85,6 +85,13 @@ button {
   gap: 18px;
   margin-left: 120px;
 }
+#search-button {
+  display: none;
+}
+#search-button[aria-expanded="true"] {
+  background: #e9edf9;
+  color: #3049ad;
+}
 .search-wrap {
   position: relative;
   width: 600px;
@@ -611,11 +618,8 @@ button {
 }
 @media (max-width: 700px) {
   .topbar {
-    height: 116px;
-    flex-wrap: wrap;
-    gap: 10px 14px;
-    padding: 10px 14px;
-    align-content: center;
+    height: 64px;
+    padding: 0 14px;
   }
   .brand {
     font-size: 21px;
@@ -625,24 +629,45 @@ button {
     height: 24px;
   }
   .search-wrap {
-    flex: 1;
-    min-width: 120px;
+    display: none;
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 14px;
+    right: 14px;
+    width: auto;
+    max-width: none;
+    flex: none;
+  }
+  .search-wrap[data-open="true"] {
+    display: block;
   }
   .navigation-tools {
-    flex: 0 0 100%;
-    width: 100%;
-    gap: 10px;
+    flex: 0 0 auto;
+    width: auto;
+    margin-left: auto;
+  }
+  #search-button {
+    display: inline-flex;
+    width: 44px;
+    height: 44px;
+    touch-action: manipulation;
+  }
+  #search {
+    height: 44px;
+    font-size: 16px;
   }
   .tool-button {
     min-height: 34px;
   }
   .workspace {
-    height: calc(100dvh - 116px);
+    height: calc(100dvh - 64px);
   }
   .search-results {
-    left: auto;
+    top: 52px;
+    left: 0;
     right: 0;
-    width: min(350px, calc(100vw - 28px));
+    width: 100%;
+    max-height: min(430px, calc(100dvh - 140px));
   }
   .details {
     flex-basis: 42vh;

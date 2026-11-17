@@ -158,6 +158,69 @@ test.afterAll(async () => {
   }
 });
 
+test("compact headers reveal search from a single-row icon without moving the graph", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto(pathToFileURL(join(root, "normal.html")).href);
+  await expect(page.locator("html")).toHaveAttribute("data-ready", "true");
+  const trigger = page.locator("#search-button");
+  const search = page.locator("#search");
+  const graph = page.locator("#graph");
+  for (const width of [320, 700]) {
+    await page.setViewportSize({ width, height: 812 });
+    await expect(trigger).toBeVisible();
+    await expect(search).toBeHidden();
+    const brand = (await page.locator(".brand").boundingBox())!;
+    const icon = (await trigger.boundingBox())!;
+    expect(Math.abs(brand.y + brand.height / 2 - icon.y - icon.height / 2)).toBeLessThan(1);
+    expect(icon.x).toBeGreaterThan(brand.x + brand.width);
+    expect(icon.x + icon.width).toBeLessThanOrEqual(width);
+  }
+  const camera = await graph.getAttribute("data-viewport");
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(search).toBeFocused();
+  await expect(graph).toHaveAttribute("data-viewport", camera!);
+  await search.fill("items");
+  await expect(page.locator("#search-results")).toBeVisible();
+  await search.press("Escape");
+  await expect(search).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await trigger.click();
+  await expect(search).toHaveValue("items");
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  await expect(page.locator("#details")).toBeVisible();
+  await expect(search).toBeHidden();
+  await expect(graph).toBeFocused();
+  await page.keyboard.press("/");
+  await expect(search).toBeFocused();
+  await search.press("Escape");
+  await expect(page.locator("#details")).toBeVisible();
+  await trigger.click();
+  await trigger.click();
+  await expect(search).toBeHidden();
+  await trigger.click();
+  await search.press("Tab");
+  await expect(search).toBeHidden();
+  await trigger.click();
+  await page.locator("#settings-button").click();
+  await expect(search).toBeHidden();
+  await page.locator("#close-settings").click();
+  for (const width of [701, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(trigger).toBeHidden();
+    await expect(search).toBeVisible();
+  }
+  expect((await search.boundingBox())!.width).toBe(600);
+  await search.focus();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(search).toBeHidden();
+  await expect(trigger).toBeVisible();
+});
+
 test("actual analysis renders offline; API hover traces callers without sibling APIs", async ({
   page,
   context,
