@@ -1,7 +1,10 @@
 """Optional python-sql evidence rules over the shared Python syntax context."""
 import ast
-import re
+import runpy
+from pathlib import Path
 from types import SimpleNamespace
+
+sql_references = runpy.run_path(str(Path(__file__).with_name('sql_parser.py')))['sql_references']
 
 def create_rule(c):
     """Build an isolated rule instance for one captured analysis pass."""
@@ -16,12 +19,11 @@ def create_rule(c):
         name = node.func.attr if isinstance(node.func, ast.Attribute) else ''
         if name in ('execute', 'executemany', 'query') and node.args:
             sql = value(path, node.args[0])
-            if sql and re.match('\\s*(SELECT|INSERT|UPDATE|DELETE)\\b', sql, re.I):
-                write = bool(re.match('\\s*(INSERT|UPDATE|DELETE)\\b', sql, re.I))
-                for table_name in re.findall('\\b(?:FROM|JOIN|UPDATE|INTO)\\s+["`\\[]?([\\w.]+)', sql, re.I):
+            if sql and (references := sql_references(sql)):
+                for table_name, operation in references:
                     candidates = [item for item in tables.values() if item['label'] == table_name and item['projectId'] == files[path]['projectId']]
                     resource = candidates[0] if len(candidates) == 1 else add_node(path, node, 'store', table_name, id=f"store:sql:{files[path]['serviceId']}:{table_name}", runtime='database', layer='data', properties={'storage': 'table', 'sourceRole': 'reference'})
-                    edge(owner(), resource, path, node, 'write' if write else 'read', 'sql-literal-table', 'inferred')
+                    edge(owner(), resource, path, node, operation, 'sql-literal-table', 'inferred')
                 return True
         return False
     return SimpleNamespace(call=call)
