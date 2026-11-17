@@ -71,6 +71,8 @@ Select `web-platform` when a shared Web runtime supplies standard APIs not inclu
 
 Select `node` for Node.js globals and typed runtime values. Its installed `@types/node` and `undici-types` declarations provide compiler evidence without installing or executing target dependencies. A composed adapter can receive `nodeDeclarations` as its fourth argument. These declarations do not count as captured application source, and standard boundary nodes explicitly retain `implementationCaptured: false`.
 
+The Cloudflare executable selects its own public Worker runtime declarations. Composed adapters can include `cloudflareDeclarations` with their declaration providers. Project-generated environment files are not required; binding ownership and destinations still come from each caller's deployment configuration.
+
 Select dependency declarations explicitly with `flower-npm-types --package hono --package @tanstack/react-router`. The add-on follows installed declaration references, records package versions, and keeps missing selections visible as `DEPENDENCY_TYPES_MISSING`. It never installs packages or imports their implementations. `--dependency-root /path/to/installed/workspace` selects an existing dependency cache; verify the recorded versions against the target's lockfile. Composed adapters can use `npmDeclarations(...).declarations` as declaration providers. These signatures establish typed dependency boundaries, not implementation coverage.
 
 ## Boundary extraction
