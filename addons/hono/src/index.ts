@@ -485,6 +485,83 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
     if (decl && ts.isVariableDeclaration(decl) && decl.initializer)
       return rpcClient(decl.initializer, visited);
   };
+  /**
+   * Public response protocols require selected Hono declarations or an awaited captured RPC call.
+   */
+  function responseType(type: ts.Type | undefined, seen = new Set<ts.Type>()): boolean {
+    if (!type || seen.has(type)) return false;
+    seen.add(type);
+    if (type.isUnion()) return type.types.every((item) => responseType(item, new Set(seen)));
+    if (type.isIntersection()) return type.types.some((item) => responseType(item, new Set(seen)));
+    if (type.flags & ts.TypeFlags.TypeParameter) return responseType(type.getConstraint(), seen);
+    return (
+      type.symbol?.name === "ClientResponse" &&
+      !!type.symbol.declarations?.some(
+        (declaration) => c.declarationProvider(declaration)?.name === "hono",
+      )
+    );
+  }
+
+  /**
+   * Follow response values through captured aliases and wrappers without classifying arbitrary json methods.
+   */
+  function response(node: ts.Node, seen = new Set<ts.Node>(), awaited = false): boolean {
+    if (seen.has(node)) return false;
+    const visited = new Set([...seen, node]);
+    if (responseType(c.type(node))) return true;
+    if (ts.isAwaitExpression(node)) return response(node.expression, visited, true);
+    if (
+      ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isNonNullExpression(node)
+    )
+      return response(node.expression, visited, awaited);
+    const binding = c.binding(node);
+    if (
+      binding &&
+      ts.isVariableDeclaration(binding) &&
+      ts.isVariableDeclarationList(binding.parent) &&
+      binding.parent.flags & ts.NodeFlags.Const &&
+      binding.initializer
+    )
+      return response(binding.initializer, visited, awaited);
+    if (
+      awaited &&
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      /^\$(get|post|put|patch|delete|head|options)$/.test(node.expression.name.text)
+    ) {
+      let root: ts.Node = node.expression.expression;
+      while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root))
+        root = root.expression;
+      if (rpcClient(root)) return true;
+    }
+    const values = c.values(node);
+    return (
+      !!values?.length &&
+      values.every((value) => value.node !== node && response(value.node, visited, awaited))
+    );
+  }
+
+  /**
+   * Explicit runtime edges also replace generic gaps when Hono runs in a separate executable.
+   */
+  function boundary(node: ts.CallExpression, name: string, evidence: string): true {
+    const target = c.addNode("external", `hono::${name}`, node, {
+      id: `library:${c.source(node).projectId}:hono:${name}`,
+      runtime: "library",
+      layer: "library",
+      properties: {
+        sourceRole: "reference",
+        libraryModule: "hono",
+        libraryExport: name,
+        implementationCaptured: false,
+      },
+    });
+    c.addEdge(c.owner(node), target, node, "library", "resolved", evidence);
+    return true;
+  }
+
   return {
     id: "hono",
     /**
@@ -624,22 +701,39 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
     call(node) {
       const expression = node.expression;
       const helper = c.imported(expression);
-      if (helper?.module === "hono/factory" && helper.name === "createMiddleware") return true;
+      if (helper?.module === "hono/factory" && helper.name === "createMiddleware")
+        return boundary(node, "createMiddleware", "hono-helper");
 
       const method = ts.isPropertyAccessExpression(expression) ? expression.name.text : "";
       const callbackDeclaration = c.declaration(expression);
-      if (callbackDeclaration && nextCallbacks.has(callbackDeclaration)) return true;
+      if (callbackDeclaration && nextCallbacks.has(callbackDeclaration))
+        return boundary(node, "Next", "hono-next");
 
       if (ts.isPropertyAccessExpression(expression)) {
         const receiver = expression.expression;
-        if (contextMethods.has(method) && isContext(receiver)) return true;
+        if (contextMethods.has(method) && isContext(receiver))
+          return boundary(node, `Context.${method}`, "hono-context");
         if (
           requestMethods.has(method) &&
           ts.isPropertyAccessExpression(receiver) &&
           receiver.name.text === "req" &&
           isContext(receiver.expression)
         )
-          return true;
+          return boundary(node, `HonoRequest.${method}`, "hono-request");
+        if (
+          ["json", "text", "arrayBuffer", "blob", "bytes", "formData", "clone"].includes(method) &&
+          response(receiver)
+        )
+          return boundary(node, `ClientResponse.${method}`, "hono-response");
+        if (
+          ts.isPropertyAccessExpression(receiver) &&
+          response(receiver.expression) &&
+          ((receiver.name.text === "headers" &&
+            ["get", "has", "forEach", "entries", "keys", "values"].includes(method)) ||
+            (receiver.name.text === "body" &&
+              ["cancel", "getReader", "pipeTo", "pipeThrough"].includes(method)))
+        )
+          return boundary(node, `ClientResponse.${receiver.name.text}.${method}`, "hono-response");
       }
 
       if (ts.isPropertyAccessExpression(expression)) {
@@ -656,7 +750,7 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
                   "inferred",
                   "hono-router-dispatch",
                 );
-          return true;
+          return boundary(node, `Hono.${method}`, "hono-application");
         }
       }
 
