@@ -1,0 +1,54 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
+import { analyze, trace } from "../src/index.ts";
+import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
+import { sourceWorkspace } from "./helpers.ts";
+
+test("constructors retain source inheritance and selected SDK super boundaries", async (t) => {
+  const provider = await sourceWorkspace({
+    "index.d.ts": `declare class PlatformBase{constructor(value:string)}`,
+  });
+  const root = await sourceWorkspace({
+    "main.ts": `function persist(){}class Base{constructor(){persist()}}class Child extends Base{constructor(){super()}}export function run(){return new Child()}export class Remote extends PlatformBase{constructor(){super('value')}}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [],
+        undefined,
+        [],
+        [{ name: "example-runtime", root: provider, files: ["index.d.ts"] }],
+      ),
+    ],
+  });
+  const run = snapshot.nodes.find((node) => node.label === "run")!;
+  const path = trace(snapshot, run.id, "down");
+  assert.ok(snapshot.nodes.some((node) => node.label === "persist" && path.nodes.has(node.id)));
+  assert.ok(
+    snapshot.nodes.some((node) => node.properties?.libraryExport === "PlatformBase.constructor"),
+  );
+  assert.equal(snapshot.unresolved.length, 0);
+});
+
+test("native Promise executor callbacks are boundaries while application executors remain unknown", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `export function run(){return new Promise((done,fail)=>{const finish=done;finish(1);fail(new Error('bad'))})}export function shadowed(Promise){return new Promise((resolve)=>resolve(1))}export function unknown(executor){return executor((resolve)=>resolve(1))}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  const run = snapshot.nodes.find((node) => node.label === "run")!;
+  const path = trace(snapshot, run.id, "down");
+  for (const name of ["resolve", "reject"])
+    assert.ok(
+      snapshot.nodes.some(
+        (node) =>
+          node.properties?.libraryExport === `Promise executor ${name}` && path.nodes.has(node.id),
+      ),
+    );
+  assert.equal(snapshot.unresolved.filter((item) => item.expression === "resolve").length, 2);
+});

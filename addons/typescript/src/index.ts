@@ -86,6 +86,16 @@ export interface TypeScriptContext {
   binding(node: ts.Node): ts.Declaration | undefined;
 
   /**
+   * Inspect a source value's compiler type without introducing dependency bodies into the graph.
+   */
+  type(node: ts.Node): ts.Type | undefined;
+
+  /**
+   * Identify the explicitly selected declaration provider owning a compiler node.
+   */
+  declarationProvider(node: ts.Node): TypeScriptDeclarations | undefined;
+
+  /**
    * Find a registered graph function for a syntax node or resolved symbol.
    */
   target(node: ts.Node): GraphNode | undefined;
@@ -819,7 +829,9 @@ export function createTypeScriptAdapter(
                 ? parent.name.getText(file).slice(0, 140)
                 : ts.isCallExpression(parent)
                   ? `${expressionLabel(parent.expression)} callback`.slice(0, 140)
-                  : "callback";
+                  : ts.isConstructorDeclaration(node)
+                    ? `${ts.isClassLike(parent) && parent.name ? parent.name.text : "anonymous"}.constructor`
+                    : "callback";
           const symbol = addNode("function", name, node, { metrics: metrics(node, file) });
           implementations.set(symbol.id, node);
           functions.set(key(node), symbol);
@@ -846,6 +858,12 @@ export function createTypeScriptAdapter(
         const direct = functions.get(key(node));
         if (direct) return direct;
         const decl = declaration(node);
+        if (decl && ts.isClassLike(decl)) {
+          const constructor = decl.members.find(
+            (member) => ts.isConstructorDeclaration(member) && member.body,
+          );
+          if (constructor) return functions.get(key(constructor));
+        }
         const declared = decl ? functions.get(key(decl)) : undefined;
         if (declared) return declared;
         if (
@@ -966,6 +984,29 @@ export function createTypeScriptAdapter(
           const declaration = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
           return declaration && canonical(declaration);
         },
+        /**
+         * Type inspection stays within the owning file's existing compiler program.
+         */
+        type(node) {
+          return checkers.get(node.getSourceFile())?.getTypeAtLocation(node);
+        },
+        /**
+         * Framework rules can validate declaration ownership without relying on type names alone.
+         */
+        declarationProvider(node) {
+          const filename = node.getSourceFile().fileName;
+          return (
+            declarations.get(resolve(filename)) ??
+            (standardLibrary(filename)
+              ? {
+                  name: basename(filename),
+                  root: libraryRoot,
+                  files: [basename(filename)],
+                  standard: true,
+                }
+              : undefined)
+          );
+        },
         target,
         owner,
         value,
@@ -983,22 +1024,17 @@ export function createTypeScriptAdapter(
           const checker = checkers.get(node.getSourceFile());
           if (!checker) return;
           const type = checker.getNonNullableType(checker.getTypeAtLocation(node));
-          const signature = type.getCallSignatures()[0];
+          const signature =
+            node.kind === ts.SyntaxKind.SuperKeyword && ts.isCallExpression(node.parent)
+              ? checker.getResolvedSignature(node.parent)
+              : type.getCallSignatures()[0];
           if (!signature && !(type.flags & ts.TypeFlags.Any)) return;
-          return libraryValueTarget(context, node, signature?.declaration, (declaration) => {
-            const filename = declaration.getSourceFile().fileName;
-            return (
-              declarations.get(resolve(filename)) ??
-              (standardLibrary(filename)
-                ? {
-                    name: basename(filename),
-                    root: libraryRoot,
-                    files: [basename(filename)],
-                    standard: true,
-                  }
-                : undefined)
-            );
-          });
+          return libraryValueTarget(
+            context,
+            node,
+            signature?.declaration,
+            context.declarationProvider,
+          );
         },
         addNode,
         addEdge,

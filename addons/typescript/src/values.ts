@@ -30,6 +30,56 @@ export function libraryValueTarget(
   if (direct) return direct;
 
   /**
+   * Native Promise executors receive runtime-owned resolve and reject functions, irrespective of names.
+   */
+  function promiseResolver(value: ts.Node, seen = new Set<ts.Node>()): GraphNode | undefined {
+    if (seen.has(value)) return;
+    seen.add(value);
+    const declaration = c.binding(value);
+    if (
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      ts.isVariableDeclarationList(declaration.parent) &&
+      declaration.parent.flags & ts.NodeFlags.Const &&
+      declaration.initializer
+    )
+      return promiseResolver(declaration.initializer, seen);
+    if (!declaration || !ts.isParameter(declaration)) return;
+    const executor = declaration.parent;
+    if (!ts.isArrowFunction(executor) && !ts.isFunctionExpression(executor)) return;
+    const creation = executor.parent;
+    if (!ts.isNewExpression(creation) || creation.arguments?.[0] !== executor) return;
+    const constructor = c.declaration(creation.expression);
+    const provider = constructor && providerFor(constructor);
+    if (
+      !constructor ||
+      !ts.isVariableDeclaration(constructor) ||
+      constructor.name.getText() !== "Promise" ||
+      !provider?.standard ||
+      !provider.name.startsWith("lib.")
+    )
+      return;
+    const index = executor.parameters.indexOf(declaration);
+    if (index !== 0 && index !== 1) return;
+    const exported = `Promise executor ${index === 0 ? "resolve" : "reject"}`;
+    return c.addNode("external", exported, value, {
+      id: `library:${c.source(value).projectId}:${provider.name}:${exported}`,
+      runtime: "library",
+      layer: "library",
+      properties: {
+        sourceRole: "reference",
+        libraryModule: provider.name,
+        libraryExport: exported,
+        standardLibrary: true,
+        implementationCaptured: false,
+      },
+    });
+  }
+
+  const resolver = promiseResolver(node);
+  if (resolver) return resolver;
+
+  /**
    * Follow imported SDK values and immutable factory outputs while leaving source factories opaque.
    */
   function origin(value: ts.Node, seen = new Set<ts.Node>()): LibraryValue | undefined {
@@ -85,11 +135,13 @@ export function libraryValueTarget(
   const declared = c.declaration(node);
   const value = origin(node);
   const declaration =
-    declared && providerFor(declared)
-      ? declared
-      : value && signature && providerFor(signature)
-        ? signature
-        : undefined;
+    node.kind === ts.SyntaxKind.SuperKeyword && signature && providerFor(signature)
+      ? signature
+      : declared && providerFor(declared)
+        ? declared
+        : (value || node.kind === ts.SyntaxKind.SuperKeyword) && signature && providerFor(signature)
+          ? signature
+          : undefined;
   if (!declaration) return;
   const provider = providerFor(declaration)!;
   const ownedMethod =
@@ -127,8 +179,9 @@ export function libraryValueTarget(
     "name" in parent && parent.name && ts.isIdentifier(parent.name as ts.Node)
       ? (parent.name as ts.Identifier).text
       : "";
-  const name =
-    "name" in declaration && declaration.name && ts.isIdentifier(declaration.name as ts.Node)
+  const name = ts.isConstructorDeclaration(declaration)
+    ? "constructor"
+    : "name" in declaration && declaration.name && ts.isIdentifier(declaration.name as ts.Node)
       ? (declaration.name as ts.Identifier).text
       : undefined;
   if (!name) return;
