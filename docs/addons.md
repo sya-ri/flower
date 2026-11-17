@@ -32,6 +32,8 @@ Install the required add-ons and put their executables on PATH. From a source ch
 
 Run language and syntax analyzers before framework overlays. The TypeScript executable selects plain script inputs; the JSX executable adds JSX / TSX support through the shared compiler backend. JSX inputs also include imported plain scripts so symbol references remain connected. Run protocol resolvers after every analyzer; the coordinator handles this ordering. Explicit project roots override discovery hints. Services describe deployed boundaries and do not have to match package boundaries.
 
+TypeScript uses each source scope's `tsconfig` compiler libraries, including explicit `lib` and `noLib` settings. Calls resolved to these declarations appear as `STANDARD_LIBRARY_CALLS` diagnostics rather than unknown application calls. Library implementations are not captured, and framework rules still extract HTTP or storage evidence before this classification. Dependency implementation files are never loaded through this mechanism.
+
 Commands run without a shell. Because configuration can name executables, execution requires `--allow-addons`. Inspect the configured commands before enabling them. The core never executes analyzed application code or build configuration.
 
 ## Available packages

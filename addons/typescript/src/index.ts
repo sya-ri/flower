@@ -352,62 +352,73 @@ export function createTypeScriptAdapter(
         }
         for (const input of inputs) optionsByFile.set(resolve(input.absolute), options);
       }
-      const host = ts.createCompilerHost(defaults, true);
       const libraryRoot = dirname(ts.getDefaultLibFilePath(defaults));
 
       /**
-       * Only the analyzer's ECMAScript declarations augment captured application inputs.
+       * Only compiler-supplied libraries augment captured inputs; dependency bodies stay excluded.
        */
       const standardLibrary = (filename: string) => {
         const path = relative(libraryRoot, filename);
         return !isAbsolute(path) && !path.startsWith("..") && filename.endsWith(".d.ts");
       };
-      host.getSourceFile = (fileName, languageVersion) => {
-        const input = sourceByPath.get(resolve(fileName));
-        const text =
-          input?.text ?? (standardLibrary(fileName) ? ts.sys.readFile(fileName) : undefined);
-        return text !== undefined
-          ? ts.createSourceFile(fileName, text, languageVersion, true)
-          : undefined;
-      };
-      host.resolveModuleNames = (moduleNames, containingFile) => {
-        const options = optionsByFile.get(resolve(containingFile)) ?? defaults;
-        let cache = caches.get(options);
-        if (!cache) {
-          cache = ts.createModuleResolutionCache(
-            workspace.root,
-            (path) => (ts.sys.useCaseSensitiveFileNames ? path : path.toLowerCase()),
-            options,
+      const programs = new Map<string, ts.Program>();
+      for (const inputs of scopes.values()) {
+        const options = optionsByFile.get(resolve(inputs[0].absolute)) ?? defaults;
+        const identity = JSON.stringify(options);
+        let program = programs.get(identity);
+        if (!program) {
+          const compilerOptions = { ...options, noResolve: true, noEmit: true, types: [] };
+          const host = ts.createCompilerHost(compilerOptions, true);
+          host.getSourceFile = (fileName, languageVersion) => {
+            const input = sourceByPath.get(resolve(fileName));
+            const text =
+              input?.text ?? (standardLibrary(fileName) ? ts.sys.readFile(fileName) : undefined);
+            return text !== undefined
+              ? ts.createSourceFile(fileName, text, languageVersion, true)
+              : undefined;
+          };
+          host.resolveModuleNames = (moduleNames, containingFile) => {
+            const options = optionsByFile.get(resolve(containingFile)) ?? defaults;
+            let cache = caches.get(options);
+            if (!cache) {
+              cache = ts.createModuleResolutionCache(
+                workspace.root,
+                (path) => (ts.sys.useCaseSensitiveFileNames ? path : path.toLowerCase()),
+                options,
+              );
+              caches.set(options, cache);
+            }
+            return moduleNames.map((name) =>
+              localModule(
+                name,
+                options,
+                ts.resolveModuleName(name, containingFile, options, ts.sys, cache).resolvedModule,
+              ),
+            );
+          };
+          program = ts.createProgram(
+            workspace.files.map((file) => file.absolute),
+            compilerOptions,
+            host,
           );
-          caches.set(options, cache);
+          programs.set(identity, program);
         }
-        return moduleNames.map((name) =>
-          localModule(
-            name,
-            options,
-            ts.resolveModuleName(name, containingFile, options, ts.sys, cache).resolvedModule,
-          ),
-        );
-      };
-      const program = ts.createProgram(
-        workspace.files.map((file) => file.absolute),
-        defaults,
-        host,
-      );
-      const checker = program.getTypeChecker();
-      for (const file of program.getSourceFiles())
-        if (sourceByPath.has(resolve(file.fileName))) {
-          parsed.set(resolve(file.fileName), file);
-          checkers.set(file, checker);
-        }
-      for (const error of program.getSyntacticDiagnostics())
-        if (error.file && sourceByPath.has(resolve(error.file.fileName)))
-          fragment.diagnostics.push({
-            code: "TS_SYNTAX",
-            message: ts.flattenDiagnosticMessageText(error.messageText, " "),
-            file: sourceByPath.get(resolve(error.file.fileName))!.path,
-            line: error.file.getLineAndCharacterOfPosition(error.start ?? 0).line + 1,
-          });
+        const checker = program.getTypeChecker();
+        const selected = new Set(inputs.map((input) => resolve(input.absolute)));
+        for (const file of program.getSourceFiles())
+          if (sourceByPath.has(resolve(file.fileName))) {
+            if (selected.has(resolve(file.fileName))) parsed.set(resolve(file.fileName), file);
+            checkers.set(file, checker);
+          }
+        for (const error of program.getSyntacticDiagnostics())
+          if (error.file && selected.has(resolve(error.file.fileName)))
+            fragment.diagnostics.push({
+              code: "TS_SYNTAX",
+              message: ts.flattenDiagnosticMessageText(error.messageText, " "),
+              file: sourceByPath.get(resolve(error.file.fileName))!.path,
+              line: error.file.getLineAndCharacterOfPosition(error.start ?? 0).line + 1,
+            });
+      }
       const functions = new Map<string, GraphNode>();
       const nodes = new Map<string, GraphNode>();
 
@@ -734,7 +745,7 @@ export function createTypeScriptAdapter(
         if (standardCalls)
           fragment.diagnostics.push({
             code: "STANDARD_LIBRARY_CALLS",
-            message: `${standardCalls} calls resolve to ECMAScript declarations; library implementations are outside the source graph.`,
+            message: `${standardCalls} calls resolve to compiler library declarations selected by this file's tsconfig; implementations are outside the source graph.`,
             file: sourceByPath.get(resolve(file.fileName))!.path,
           });
         fragment.analyzedFiles.push(sourceByPath.get(resolve(file.fileName))!.path);
