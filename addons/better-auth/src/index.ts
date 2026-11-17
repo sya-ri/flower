@@ -6,18 +6,22 @@ import {
 } from "@flower-code-analysis/typescript";
 import { callbackInputs } from "@flower-code-analysis/typescript/callbacks";
 import { createNpmTypesAdapter } from "@flower-code-analysis/npm-types";
+import { authProviders } from "./providers.ts";
 
 /**
  * Better Auth middleware receives a runtime context rather than application callback props.
  */
 export function betterAuthRules(c: TypeScriptContext): TypeScriptRule {
   const inputs = callbackInputs(c);
+  const providers = authProviders(c);
   return {
     id: "better-auth",
+    resolveValue: providers.resolveValue,
     /**
      * Seed only the documented middleware factory's captured first callback parameter.
      */
     prepare() {
+      providers.prepare?.();
       for (const file of c.files)
         walk(file, (node) => {
           if (!ts.isCallExpression(node) || !node.arguments[0]) return;
@@ -44,7 +48,10 @@ export function betterAuthRules(c: TypeScriptContext): TypeScriptRule {
     /**
      * Other SDK-shaped application callback values retain their original uncertainty.
      */
-    call: inputs.call,
+    call(node) {
+      providers.call?.(node);
+      return inputs.call(node);
+    },
   };
 }
 

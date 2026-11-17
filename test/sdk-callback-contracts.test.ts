@@ -8,6 +8,82 @@ import { betterAuthRules } from "../addons/better-auth/src/index.ts";
 import { milkdownRules } from "../addons/milkdown/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
+test("mutated provider inputs and mixed application invocations preserve registry uncertainty", async (t) => {
+  const provider = await sourceWorkspace({
+    "index.d.ts": `declare module 'better-auth'{export interface OAuthProvider{getUserInfo():unknown}export interface Plugin{init(context:{socialProviders:OAuthProvider[]}):{context:{socialProviders:OAuthProvider[]}}}export function betterAuth(options:{plugins:Plugin[]}):unknown}`,
+  });
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "application",
+      dependencies: { "better-auth": "1.0.0" },
+    }),
+    "main.ts": `import{betterAuth}from'better-auth';import type{Plugin,OAuthProvider}from'better-auth';function change(provider:OAuthProvider){provider.getUserInfo=()=>null}const plugin:Plugin={init(ctx){return{context:{socialProviders:ctx.socialProviders.map(provider=>{change(provider);provider.getUserInfo();return provider})}}}};function mapper(provider:OAuthProvider){provider.getUserInfo();return provider}const mixed:Plugin={init(ctx){return{context:{socialProviders:ctx.socialProviders.map(mapper)}}}};betterAuth({plugins:[plugin]});betterAuth({plugins:[mixed]});export function run(){mapper({getUserInfo:()=>null})}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [betterAuthRules],
+        undefined,
+        [],
+        [{ name: "better-auth", root: provider, files: ["index.d.ts"] }],
+      ),
+    ],
+  });
+  assert.ok(snapshot.unresolved.some((item) => item.reason === "mixed-runtime-callback-input"));
+  assert.ok(
+    snapshot.unresolved.some(
+      (item) => item.expression === "provider.getUserInfo" && item.reason === "dynamic-call",
+    ),
+  );
+});
+
+test("registered provider maps retain SDK methods and earlier source overrides while opaque predecessors remain unknown", async (t) => {
+  const provider = await sourceWorkspace({
+    "index.d.ts": `declare module 'better-auth'{export interface OAuthProvider{getUserInfo():unknown;createAuthorizationURL():unknown}export interface Plugin{init(context:{socialProviders:OAuthProvider[]}):{context:{socialProviders:OAuthProvider[]}}}export function betterAuth(options:{plugins:Plugin[]}):unknown}`,
+  });
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "application",
+      dependencies: { "better-auth": "1.0.0" },
+    }),
+    "main.ts": `import{betterAuth}from'better-auth';import type{Plugin,OAuthProvider}from'better-auth';function previous():Plugin{return{init(ctx){return{context:{socialProviders:ctx.socialProviders.map(provider=>({...provider,getUserInfo(){return 'source'}}))}}}}}function wrap(provider:OAuthProvider){return{...provider,createAuthorizationURL(){return provider.createAuthorizationURL()}}}function observed():Plugin{return{init(ctx){return{context:{socialProviders:ctx.socialProviders.map(provider=>{const wrapped=wrap(provider);return{...wrapped,getUserInfo(){return wrapped.getUserInfo()}}})}}}}}betterAuth({plugins:[previous(),observed()]});function unknownPlugin():Plugin{return{init(ctx){return{context:{socialProviders:ctx.socialProviders.map(provider=>{provider.getUserInfo();return provider})}}}}}export function unknown(input){betterAuth({plugins:[...input,unknownPlugin()]})}export function ordinary(provider:OAuthProvider){provider.getUserInfo()}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [betterAuthRules],
+        undefined,
+        [],
+        [{ name: "better-auth", root: provider, files: ["index.d.ts"] }],
+      ),
+    ],
+  });
+  assert.ok(!snapshot.unresolved.some((item) => item.expression === "wrapped.getUserInfo"));
+  assert.ok(
+    !snapshot.unresolved.some((item) => item.expression === "provider.createAuthorizationURL"),
+  );
+  assert.equal(
+    snapshot.unresolved.filter((item) => item.expression === "provider.getUserInfo").length,
+    2,
+  );
+  const forwarded = snapshot.edges.filter((edge) => edge.evidence === "typescript-source-value");
+  assert.ok(
+    forwarded.some((edge) =>
+      snapshot.nodes.some(
+        (node) => node.id === edge.to && node.kind === "function" && node.label === "getUserInfo",
+      ),
+    ),
+  );
+});
+
 test("Better Auth callback contracts preserve runtime operations and reject SDK-typed application callbacks", async (t) => {
   const provider = await sourceWorkspace({
     "index.d.ts": `declare module 'better-auth/api'{export interface Context{redirect(value:string):unknown;onSave:()=>void;context:{logger:{warn(value:string):void};internalAdapter:{createAccount():unknown}}}export function createAuthMiddleware(callback:(context:Context)=>unknown):unknown}`,
