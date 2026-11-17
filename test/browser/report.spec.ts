@@ -182,11 +182,20 @@ test("compact headers reveal search from a single-row icon without moving the gr
   await expect(trigger).toHaveAttribute("aria-expanded", "true");
   await expect(search).toBeFocused();
   await expect(graph).toHaveAttribute("data-viewport", camera!);
+  await expect(page.locator(".brand")).toBeHidden();
+  await expect(trigger).toBeHidden();
+  await expect(page.locator("#close-search")).toBeVisible();
+  const header = (await page.locator(".topbar").boundingBox())!;
+  const field = (await search.boundingBox())!;
+  expect(field.width).toBeGreaterThan(header.width * 0.9);
+  expect(field.y).toBeGreaterThanOrEqual(header.y);
+  expect(field.y + field.height).toBeLessThanOrEqual(header.y + header.height);
   await search.fill("items");
   await expect(page.locator("#search-results")).toBeVisible();
   await search.press("Escape");
   await expect(search).toBeHidden();
   await expect(trigger).toBeFocused();
+  await expect(page.locator(".brand")).toBeVisible();
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
   await trigger.click();
   await expect(search).toHaveValue("items");
@@ -200,8 +209,10 @@ test("compact headers reveal search from a single-row icon without moving the gr
   await search.press("Escape");
   await expect(page.locator("#details")).toBeVisible();
   await trigger.click();
-  await trigger.click();
+  await page.locator("#close-search").click();
   await expect(search).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(page.locator(".brand")).toBeVisible();
   await trigger.click();
   await search.press("Tab");
   await expect(search).toBeHidden();
@@ -213,6 +224,7 @@ test("compact headers reveal search from a single-row icon without moving the gr
     await page.setViewportSize({ width, height: 900 });
     await expect(trigger).toBeHidden();
     await expect(search).toBeVisible();
+    await expect(page.locator("#close-search")).toBeHidden();
   }
   expect((await search.boundingBox())!.width).toBe(600);
   await search.focus();

@@ -115,7 +115,7 @@ function setSettings(open: boolean, restoreFocus = false) {
 }
 
 /**
- * Reveal the existing search field on compact headers without moving the graph.
+ * Replace the compact header's brand with search without moving the graph.
  * Dismissal keeps the query available and can return focus to its trigger.
  */
 function setSearch(open: boolean, restoreFocus = false) {
@@ -1231,6 +1231,8 @@ element("search").addEventListener("input", updateSearch);
 element("search-button").addEventListener("click", () =>
   setSearch(element("search-panel").dataset.open !== "true"),
 );
+
+element("close-search").addEventListener("click", () => setSearch(false, true));
 
 compactHeader.addEventListener("change", () =>
   setSearch(false, element("search-panel").dataset.open === "true"),
