@@ -23,6 +23,7 @@ export function factoryReturns(declaration: ts.Declaration | undefined): ts.Expr
     !(
       ts.isFunctionDeclaration(candidate) ||
       ts.isFunctionExpression(candidate) ||
+      ts.isMethodDeclaration(candidate) ||
       ts.isArrowFunction(candidate)
     ) ||
     !candidate.body
@@ -41,6 +42,47 @@ export function factoryReturns(declaration: ts.Declaration | undefined): ts.Expr
   };
   visit(candidate.body);
   return returned;
+}
+
+/**
+ * A callable factory must return a value on every supported path and preserve Promise semantics.
+ */
+export function completeFactoryReturns(
+  declaration: ts.Declaration | undefined,
+  awaited = false,
+): ts.Expression[] | undefined {
+  const candidate =
+    declaration && ts.isVariableDeclaration(declaration) ? declaration.initializer : declaration;
+  if (
+    !candidate ||
+    !(
+      ts.isFunctionDeclaration(candidate) ||
+      ts.isFunctionExpression(candidate) ||
+      ts.isArrowFunction(candidate) ||
+      ts.isMethodDeclaration(candidate)
+    ) ||
+    !candidate.body ||
+    candidate.asteriskToken ||
+    (!awaited &&
+      candidate.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword))
+  )
+    return;
+  if (ts.isBlock(candidate.body)) {
+    const last = candidate.body.statements.at(-1);
+    if (!last || !ts.isReturnStatement(last) || !last.expression) return;
+  }
+  let empty = false;
+  /**
+   * Nested implementations do not contribute return paths to their containing factory.
+   */
+  const inspect = (node: ts.Node) => {
+    if (node !== candidate.body && (ts.isFunctionLike(node) || ts.isClassLike(node))) return;
+    if (ts.isReturnStatement(node) && !node.expression) empty = true;
+    ts.forEachChild(node, inspect);
+  };
+  inspect(candidate.body);
+  const returned = factoryReturns(candidate);
+  return !empty && returned.length ? returned : undefined;
 }
 
 /**

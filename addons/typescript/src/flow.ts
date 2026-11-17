@@ -1,6 +1,6 @@
 import ts from "typescript";
 import type { GraphNode } from "flower-code-analysis";
-import { factoryReturns } from "./rules.ts";
+import { completeFactoryReturns } from "./rules.ts";
 import { walk, expressionLabel, type TypeScriptContext } from "./index.ts";
 
 /**
@@ -157,31 +157,8 @@ export function sourceValues(c: TypeScriptContext) {
     if (ts.isCallExpression(node)) {
       const target = c.target(node.expression);
       const implementation = target && functions.get(target.id);
-      if (
-        implementation &&
-        !implementation.asteriskToken &&
-        (awaited ||
-          !implementation.modifiers?.some(
-            (modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword,
-          )) &&
-        implementation.body &&
-        (!ts.isBlock(implementation.body) ||
-          (implementation.body.statements.length > 0 &&
-            ts.isReturnStatement(implementation.body.statements.at(-1)!)))
-      ) {
-        const returned = factoryReturns(implementation);
-        let emptyReturn = false;
-        /**
-         * A return without a value is an unknown callable path, excluding nested implementations.
-         */
-        const inspect = (child: ts.Node) => {
-          if (child !== implementation.body && (ts.isFunctionLike(child) || ts.isClassLike(child)))
-            return;
-          if (ts.isReturnStatement(child) && !child.expression) emptyReturn = true;
-          ts.forEachChild(child, inspect);
-        };
-        inspect(implementation.body);
-        if (emptyReturn) return;
+      const returned = completeFactoryReturns(implementation || undefined, awaited);
+      if (returned) {
         const values = returned.map((value) => resolve(value, path, visited, awaited));
         if (values.length && values.every((value) => value !== undefined))
           return values.flatMap((value) => value!);

@@ -3,6 +3,7 @@ import { workspaceModules } from "./modules.ts";
 import { libraryBoundary, libraryCallbacks } from "./libraries.ts";
 import { libraryValueTarget } from "./values.ts";
 import { sourceValues, type SourceValue } from "./flow.ts";
+import { completeFactoryReturns } from "./rules.ts";
 import { readFile } from "node:fs/promises";
 import { listWorkspacePaths } from "flower-code-analysis";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
@@ -189,6 +190,11 @@ export interface TypeScriptRule {
    * Extract framework evidence; return true to suppress a generic unresolved-call record.
    */
   call?(node: ts.CallExpression): boolean | void;
+
+  /**
+   * Contribute framework-derived static strings without executing the analyzed application.
+   */
+  value?(node: ts.Node): string | undefined;
 }
 
 /**
@@ -693,11 +699,24 @@ export function createTypeScriptAdapter(
             .map((signature) => signature.getReturnType());
           if (
             values?.length &&
+            !(values[0].flags & ts.TypeFlags.Any) &&
             values.every(
               (type) => type === values[0] || (type.symbol && type.symbol === values[0].symbol),
             )
           )
             return values[0];
+          const returned = completeFactoryReturns(declaration(node.expression));
+          const inferred = returned?.map((value) => effectiveType(value, visited));
+          if (
+            inferred?.length &&
+            inferred.every(
+              (type) =>
+                type &&
+                !(type.flags & ts.TypeFlags.Any) &&
+                (type === inferred[0] || (type.symbol && type.symbol === inferred[0]?.symbol)),
+            )
+          )
+            return inferred[0];
         }
         if (ts.isAwaitExpression(node)) {
           const value = effectiveType(node.expression, visited);
@@ -1043,6 +1062,11 @@ export function createTypeScriptAdapter(
       /**
        * Evaluate supported static strings and templates without executing expressions.
        */
+      const valueRules: NonNullable<TypeScriptRule["value"]>[] = [];
+      const resolvingRuleValues = new Set<ts.Node>();
+      /**
+       * Combine source literals with exact-occurrence value facts and framework evaluators.
+       */
       const value: TypeScriptContext["value"] = (node, seen = new Set()) => {
         if (!node || seen.has(node)) return;
         const visited = new Set([...seen, node]);
@@ -1068,8 +1092,38 @@ export function createTypeScriptAdapter(
             : `${left ?? "{param}"}${right ?? "{param}"}`;
         }
         const decl = declaration(node);
-        if (decl && ts.isVariableDeclaration(decl) && decl.initializer)
+        if (
+          decl &&
+          ts.isVariableDeclaration(decl) &&
+          decl.initializer &&
+          ts.isVariableDeclarationList(decl.parent) &&
+          decl.parent.flags & ts.NodeFlags.Const
+        )
           return value(decl.initializer, visited);
+        const span = location(node);
+        const facts = [...(workspace.previous?.nodes ?? []), ...fragment.nodes]
+          .filter(
+            (item) =>
+              item.properties?.valueType === "string" &&
+              typeof item.properties.stringValue === "string" &&
+              item.file === span.file &&
+              item.line === span.line &&
+              item.column === span.column &&
+              item.endLine === span.endLine &&
+              item.endColumn === span.endColumn,
+          )
+          .map((item) => String(item.properties!.stringValue));
+        if (resolvingRuleValues.has(node)) return;
+        resolvingRuleValues.add(node);
+        try {
+          const values = new Set([
+            ...facts,
+            ...valueRules.map((rule) => rule(node)).filter((result) => result !== undefined),
+          ]);
+          if (values.size === 1) return [...values][0];
+        } finally {
+          resolvingRuleValues.delete(node);
+        }
       };
       const resolvingLibraryValues = new Set<ts.Node>();
       const context: TypeScriptContext = {
@@ -1182,6 +1236,7 @@ export function createTypeScriptAdapter(
       };
       const flows = sourceValues(context);
       const rules = ruleFactories.map((factory) => factory(context));
+      for (const rule of rules) if (rule.value) valueRules.push(rule.value);
       for (const rule of rules) rule.prepare?.();
       for (const file of parsed.values()) {
         let standardCalls = 0;

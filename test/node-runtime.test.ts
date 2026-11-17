@@ -279,7 +279,7 @@ test("Node and Worker runtime declarations retain concrete Buffer operations tog
         lib: ["ES2023", "ES2024.Promise"],
       },
     }),
-    "main.ts": `import{Buffer as ImportedBuffer}from'node:buffer';export function run(){const bytes=Buffer.from('value');ImportedBuffer.from('value').toString();return bytes.toString()}`,
+    "main.ts": `import{Buffer as ImportedBuffer}from'node:buffer';function decode(){const bytes=ImportedBuffer.from('value');return bytes}export function returned(){return decode().readUInt32BE(0)}export function run(){const bytes=Buffer.from('value');ImportedBuffer.from('value').toString();return bytes.toString()}export function encode(bytes:ImportedBuffer){return bytes.readUInt32BE(0)}`,
   });
   t.after(() => rm(root, { recursive: true, force: true }));
   const snapshot = await analyze(root, {
