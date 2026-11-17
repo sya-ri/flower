@@ -88,6 +88,11 @@ export interface FlowerConfig {
   exclude?: string[];
 
   /**
+   * Exact workspace-relative source files to include even when Git ignores generated inputs.
+   */
+  includeFiles?: string[];
+
+  /**
    * Include test inputs normally excluded during discovery.
    */
   includeTests?: boolean;
@@ -216,6 +221,7 @@ export function parseConfig(input: unknown): FlowerConfig {
   if (
     (input.name !== undefined && typeof input.name !== "string") ||
     (input.exclude !== undefined && !strings(input.exclude)) ||
+    (input.includeFiles !== undefined && !strings(input.includeFiles)) ||
     (input.includeTests !== undefined && typeof input.includeTests !== "boolean")
   )
     throw new Error("Invalid FLOWer config");
@@ -277,6 +283,7 @@ export function parseConfig(input: unknown): FlowerConfig {
   )
     throw new Error("Invalid resolver configuration");
   const config = input as FlowerConfig;
+  if (config.includeFiles) config.includeFiles = config.includeFiles.map(configRoot);
   if (
     input.layers !== undefined &&
     (!Array.isArray(input.layers) ||
@@ -401,7 +408,12 @@ export async function discover(
       "**/e2e/**",
       "**/fixtures/**",
     );
-  const paths = (await listWorkspacePaths(root, diagnostics, patterns))
+  const paths = [
+    ...new Set([
+      ...(await listWorkspacePaths(root, diagnostics, patterns)),
+      ...(config.includeFiles ?? []),
+    ]),
+  ]
     .map(portable)
     .filter(
       (path) =>
