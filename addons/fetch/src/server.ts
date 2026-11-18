@@ -9,7 +9,12 @@ interface Contract {
   /**
    * Package or literal module specifier that owns the boundary.
    */
-  module: string;
+  module?: string;
+
+  /**
+   * Captured module path for a local client contract, relative to the workspace.
+   */
+  file?: string;
 
   /**
    * Imported export name before any local aliasing.
@@ -27,14 +32,24 @@ interface Contract {
   argument?: number;
 
   /**
+   * One-based invocation stage for curried client calls.
+   */
+  call?: number;
+
+  /**
    * Property supplying the exact configured service name.
    */
-  serviceProperty: string;
+  serviceProperty?: string;
 
   /**
    * Property supplying an origin-relative path.
    */
   pathProperty: string;
+
+  /**
+   * Explicit member-access pattern describing the service and operation behind a runtime address.
+   */
+  pathFrom?: string;
 
   /**
    * Known verb of this call when it is fixed by the SDK contract.
@@ -63,13 +78,24 @@ function contracts(input: unknown): Contract[] {
         item &&
         typeof item === "object" &&
         !Array.isArray(item) &&
-        text(item.module) &&
+        (item.file === undefined
+          ? text(item.module)
+          : item.module === undefined &&
+            text(item.file) &&
+            /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w./-]+\.[cm]?[jt]sx?$/.test(item.file)) &&
         text(item.export) &&
-        text(item.serviceProperty) &&
+        (item.pathFrom === undefined
+          ? text(item.serviceProperty)
+          : typeof item.pathFrom === "string" &&
+            /^\*\.(?:[\w$]+\.|\{(?:service|operation)\}\.)*[\w$}{]+$/.test(item.pathFrom) &&
+            item.pathFrom.split(".").filter((part: string) => part === "{service}").length === 1 &&
+            item.pathFrom.split(".").filter((part: string) => part === "{operation}").length ===
+              1) &&
         text(item.pathProperty) &&
         (item.member === undefined || text(item.member)) &&
         (item.argument === undefined ||
           (Number.isSafeInteger(item.argument) && item.argument >= 0)) &&
+        (item.call === undefined || (Number.isSafeInteger(item.call) && item.call > 0)) &&
         (item.method === undefined
           ? text(item.methodProperty)
           : typeof item.method === "string" &&
@@ -78,10 +104,39 @@ function contracts(input: unknown): Contract[] {
     )
   )
     throw new Error("Invalid server HTTP contract");
-  const identities = input.map((item) => JSON.stringify([item.module, item.export, item.member]));
+  const identities = input.map((item) =>
+    JSON.stringify([item.module, item.file, item.export, item.member, item.call ?? 1]),
+  );
   if (new Set(identities).size !== identities.length)
     throw new Error("Duplicate server HTTP contract");
   return input;
+}
+
+/**
+ * Extract logical names from syntax without reading the object storing the actual endpoint.
+ */
+function logicalDestination(c: TypeScriptContext, node: ts.Expression, pattern: string) {
+  const parts: string[] = [];
+  let base = requestExpression(c, node);
+  while (ts.isPropertyAccessExpression(base) || ts.isElementAccessExpression(base)) {
+    const key = ts.isPropertyAccessExpression(base)
+      ? base.name.text
+      : c.value(base.argumentExpression);
+    if (!key || !/^[\w$-]+$/.test(key)) return;
+    parts.unshift(key);
+    base = base.expression;
+  }
+  if (!ts.isIdentifier(base) && base.kind !== ts.SyntaxKind.ThisKeyword) return;
+  const keys = pattern.split(".").slice(1);
+  if (
+    keys.length !== parts.length ||
+    keys.some((key, index) => !key.startsWith("{") && key !== parts[index])
+  )
+    return;
+  return {
+    service: parts[keys.indexOf("{service}")],
+    operation: parts[keys.indexOf("{operation}")],
+  };
 }
 
 /**
@@ -166,6 +221,7 @@ export function serverHttpRules(c: TypeScriptContext, input?: unknown): TypeScri
     destination: string | undefined,
     evidence: string,
     targetServiceId?: string,
+    logicalOperation?: string,
   ) {
     const verb = method && /^[A-Z]+$/i.test(method) ? method.toUpperCase() : "UNKNOWN";
     c.fragment.requests.push({
@@ -175,6 +231,12 @@ export function serverHttpRules(c: TypeScriptContext, input?: unknown): TypeScri
       address: verb !== "UNKNOWN" && destination ? destination : "{dynamic}",
       serviceId: c.source(node).serviceId,
       targetServiceId,
+      ...(logicalOperation
+        ? {
+            logicalOperation,
+            runtimeDestinationEvidence: `The declared client contract identifies operation ${logicalOperation}; its URL comes from runtime configuration.`,
+          }
+        : {}),
       evidence,
       ...c.location(node),
     });
@@ -196,11 +258,21 @@ export function serverHttpRules(c: TypeScriptContext, input?: unknown): TypeScri
       const receiver = access && c.imported(access.expression);
 
       for (const contract of definitions) {
-        const reference = contract.member === undefined ? direct : receiver;
+        let producer: ts.Expression | undefined = node.expression;
+        for (let stage = 1; producer && stage < (contract.call ?? 1); stage++) {
+          const application = requestExpression(c, producer);
+          producer = ts.isCallExpression(application) ? application.expression : undefined;
+        }
+        if (!producer || ts.isCallExpression(producer)) continue;
+        const property = ts.isPropertyAccessExpression(producer) ? producer : undefined;
+        const selected = contract.member === undefined ? producer : property?.expression;
+        const reference = selected && c.imported(selected);
         if (
-          reference?.module !== contract.module ||
-          reference.name !== contract.export ||
-          (contract.member !== undefined && contract.member !== name)
+          !selected ||
+          (contract.file
+            ? !c.isSourceExport(selected, contract.file, contract.export)
+            : reference?.module !== contract.module || reference?.name !== contract.export) ||
+          (contract.member !== undefined && contract.member !== property?.name.text)
         )
           continue;
         const data = node.arguments[contract.argument ?? 0];
@@ -208,10 +280,24 @@ export function serverHttpRules(c: TypeScriptContext, input?: unknown): TypeScri
          * Read one contract property without inspecting unrelated request data.
          */
         const read = (property: string) => c.value(option(c, data, property) ?? undefined);
-        const serviceName = read(contract.serviceProperty);
+        const method = contract.method ?? read(contract.methodProperty!);
+        if (contract.pathFrom) {
+          const address = option(c, data, contract.pathProperty);
+          const logical = address && logicalDestination(c, address, contract.pathFrom);
+          const service =
+            logical && c.workspace.services.find((item) => item.name === logical.service);
+          return emit(
+            node,
+            method,
+            undefined,
+            "configured-http-contract",
+            service?.id,
+            service && logical ? logical.operation : undefined,
+          );
+        }
+        const serviceName = read(contract.serviceProperty!);
         const service = c.workspace.services.find((item) => item.name === serviceName);
         const path = read(contract.pathProperty);
-        const method = contract.method ?? read(contract.methodProperty!);
         return emit(
           node,
           method,

@@ -1,4 +1,6 @@
 import type { RequestResolver } from "flower-code-analysis";
+import { compileRewrite, type HttpRewrite } from "./rewrites.ts";
+export type { HttpRewrite } from "./rewrites.ts";
 
 /**
  * Parameterized route syntax is normalized only by the HTTP resolver.
@@ -40,8 +42,10 @@ function fitsRouteParameters(path: string, route: string): boolean {
 export function createHttpResolver(
   externalOrigins: string[] = [],
   applicationPaths: string[] = [],
+  rewrites: readonly HttpRewrite[] = [],
 ): RequestResolver {
   const external = new Set(externalOrigins.map((origin) => new URL(origin).origin));
+  const gateway = rewrites.map(compileRewrite);
   const scopes = applicationPaths.map((path) => {
     if (!path.startsWith("/") || path.startsWith("//") || /[?#]/.test(path))
       throw new Error(`Invalid application path prefix: ${path}`);
@@ -56,12 +60,38 @@ export function createHttpResolver(
     resolve(request, snapshot) {
       let paths = [request.address.split(/[?#]/)[0]];
       let services = request.targetServiceId ? [request.targetServiceId] : [];
+      let origin: string | undefined;
+      let rewriteEvidence: string | undefined;
       if (
         request.targetServiceId &&
         !snapshot.services.some((service) => service.id === request.targetServiceId)
       )
         return { targets: [], reason: "unknown-target-service" };
       if (/^https?:\/\//.test(request.address)) {
+        try {
+          const url = new URL(request.address);
+          origin = url.origin;
+          paths = [url.pathname];
+        } catch {
+          return { targets: [], reason: "dynamic-or-invalid-url" };
+        }
+      }
+      const rewritten = gateway.flatMap((rule) => {
+        const match = rule.apply(paths[0], origin);
+        return match ? [{ ...match, service: rule.service }] : [];
+      });
+      const distinct = new Set(rewritten.map((item) => JSON.stringify([item.service, item.path])));
+      if (distinct.size > 1) return { targets: [], reason: "ambiguous-http-rewrite" };
+      const translated = rewritten[0];
+      if (translated) {
+        const service = snapshot.services.find((item) => item.name === translated.service);
+        if (!service || (services.length && !services.includes(service.id)))
+          return { targets: [], reason: "unknown-target-service" };
+        paths = [translated.path];
+        services = [service.id];
+        rewriteEvidence = translated.evidence;
+      }
+      if (!translated && origin !== undefined) {
         let url: URL;
         try {
           url = new URL(request.address);
@@ -99,7 +129,7 @@ export function createHttpResolver(
             ? { targets: [], reason: "external-origin", external: true }
             : { targets: [], reason: "unmapped-origin" };
         }
-      } else if (!request.address.startsWith("/"))
+      } else if (!translated && !request.address.startsWith("/"))
         return { targets: [], reason: "dynamic-address" };
       const method = request.method.toUpperCase();
       const dynamic = paths.some(
@@ -111,6 +141,7 @@ export function createHttpResolver(
         : snapshot.nodes.filter((node) => {
             if (
               node.endpoint?.protocol !== "http" ||
+              node.properties?.prefixKnown === false ||
               (request.candidateTargetIds !== undefined &&
                 !request.candidateTargetIds.includes(node.id)) ||
               (services.length && !services.includes(node.serviceId))
@@ -124,7 +155,11 @@ export function createHttpResolver(
             );
           });
       const patterns = paths.map(routePattern);
-      const matches = routes.filter((node) => patterns.includes(routePattern(node.endpoint!.path)));
+      const matches = routes.filter(
+        (node) =>
+          patterns.includes(routePattern(node.endpoint!.path)) ||
+          (!!translated && paths.some((path) => fitsRouteParameters(path, node.endpoint!.path))),
+      );
       const relative =
         request.address.startsWith("/") &&
         !request.address.startsWith("//") &&
@@ -136,7 +171,8 @@ export function createHttpResolver(
         );
       const local = relative ? matches.filter((node) => node.serviceId === request.serviceId) : [];
       const candidates = local.length ? local : matches;
-      if (candidates.length === 1) return { targets: [candidates[0].id] };
+      if (candidates.length === 1)
+        return { targets: [candidates[0].id], evidence: rewriteEvidence };
       if (candidates.length > 1) {
         const [first] = candidates;
         const handler = first.properties?.httpHandlerId;
@@ -148,7 +184,7 @@ export function createHttpResolver(
           )
         ) {
           const exact = candidates.find((node) => paths.includes(node.endpoint!.path));
-          return { targets: [(exact ?? first).id] };
+          return { targets: [(exact ?? first).id], evidence: rewriteEvidence };
         }
         return {
           targets: [],
@@ -176,13 +212,15 @@ export function createHttpResolver(
         .filter((service) => services.includes(service.id))
         .map((service) => service.name)
         .join(", ");
-      const scopeEvidence = serviceNames
-        ? request.targetServiceId
-          ? `The request names the captured target service ${serviceNames}.`
-          : `The request URL matches a configured application service address (${serviceNames}).`
-        : configuredPath
-          ? `The configured application owns the ${configuredPath} route prefix.`
-          : undefined;
+      const scopeEvidence =
+        rewriteEvidence ??
+        (serviceNames
+          ? request.targetServiceId
+            ? `The request names the captured target service ${serviceNames}.`
+            : `The request URL matches a configured application service address (${serviceNames}).`
+          : configuredPath
+            ? `The configured application owns the ${configuredPath} route prefix.`
+            : undefined);
       if (scopeEvidence)
         for (const path of paths) {
           const possible = routes.find((node) => fitsRouteParameters(path, node.endpoint!.path));

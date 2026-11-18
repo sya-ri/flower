@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { completeFactoryReturns } from "@flower-code-analysis/typescript/rules";
 import type { TypeScriptContext } from "@flower-code-analysis/typescript";
 import type { GraphNode } from "flower-code-analysis";
 import { httpInput } from "./http-input.ts";
@@ -8,6 +9,90 @@ export { addHttpInput, type HttpInputEvidence } from "./http-input.ts";
  * Captured call arguments bind request values without joining unrelated callers of a shared helper.
  */
 type RequestBindings = ReadonlyMap<ts.ParameterDeclaration, ts.Expression | undefined>;
+
+/**
+ * Request helpers can be named declarations or functions stored in immutable bindings.
+ */
+function requestHelper(c: TypeScriptContext, node: ts.Expression) {
+  const declaration = c.declaration(node);
+  const resolved =
+    declaration && ts.isVariableDeclaration(declaration)
+      ? ts.isVariableDeclarationList(declaration.parent) &&
+        declaration.parent.flags & ts.NodeFlags.Const
+        ? declaration.initializer
+        : undefined
+      : declaration;
+  return resolved && ts.isFunctionLike(resolved) ? resolved : undefined;
+}
+
+/**
+ * Find one literal property through spreads, rest bindings, and single-return source helpers.
+ * Null means the property is absent, while undefined means its value cannot be established.
+ */
+function property(
+  c: TypeScriptContext,
+  input: ts.Expression,
+  key: string,
+  bindings: RequestBindings,
+  seen: ReadonlySet<ts.Node>,
+): ts.Expression | null | undefined {
+  if (seen.has(input)) return;
+  const node = requestExpression(c, input, new Set(seen), bindings);
+  const visited = new Set([...seen, input, node]);
+  if (ts.isObjectLiteralExpression(node)) {
+    for (const member of [...node.properties].reverse()) {
+      if (ts.isSpreadAssignment(member)) {
+        const value = property(c, member.expression, key, bindings, visited);
+        if (value !== null) return value;
+        continue;
+      }
+      if (!member.name || ts.isComputedPropertyName(member.name)) return;
+      if (
+        (!ts.isIdentifier(member.name) && !ts.isStringLiteralLike(member.name)) ||
+        member.name.text !== key
+      )
+        continue;
+      if (ts.isPropertyAssignment(member))
+        return requestExpression(c, member.initializer, new Set(visited), bindings);
+      if (ts.isShorthandPropertyAssignment(member))
+        return requestExpression(c, member.name, new Set(visited), bindings);
+      return;
+    }
+    return null;
+  }
+  const declaration = c.binding(node);
+  if (
+    declaration &&
+    ts.isBindingElement(declaration) &&
+    declaration.dotDotDotToken &&
+    ts.isObjectBindingPattern(declaration.parent)
+  ) {
+    if (
+      declaration.parent.elements.some(
+        (item) => !item.dotDotDotToken && (item.propertyName ?? item.name).getText() === key,
+      )
+    )
+      return null;
+    const container = declaration.parent.parent;
+    const supplied = ts.isParameter(container)
+      ? bindings.get(container)
+      : ts.isVariableDeclaration(container)
+        ? container.initializer
+        : undefined;
+    if (supplied) return property(c, supplied, key, bindings, visited);
+  }
+  if (ts.isCallExpression(node)) {
+    const signature = requestHelper(c, node.expression);
+    if (!signature || node.arguments.some(ts.isSpreadElement)) return;
+    const returned = completeFactoryReturns(signature);
+    if (returned?.length !== 1) return;
+    const supplied = new Map(bindings);
+    signature.parameters.forEach((parameter, index) =>
+      supplied.set(parameter, node.arguments[index] ?? parameter.initializer),
+    );
+    return property(c, returned[0], key, supplied, visited);
+  }
+}
 
 /**
  * RequestInit inspection distinguishes absence, an explicit undefined value, and uncertainty.
@@ -90,6 +175,30 @@ export function requestExpression(
     declaration.initializer
   )
     return requestExpression(c, declaration.initializer, visited, bindings);
+  if (
+    declaration &&
+    ts.isBindingElement(declaration) &&
+    !declaration.dotDotDotToken &&
+    ts.isObjectBindingPattern(declaration.parent)
+  ) {
+    const key = declaration.propertyName ?? declaration.name;
+    const container = declaration.parent.parent;
+    const supplied = ts.isParameter(container)
+      ? bindings.get(container)
+      : ts.isVariableDeclaration(container)
+        ? container.initializer
+        : undefined;
+    if (supplied && (ts.isIdentifier(key) || ts.isStringLiteralLike(key))) {
+      const value = property(c, supplied, key.text, bindings, visited);
+      if (value) return requestExpression(c, value, visited, bindings);
+      if (value === null && declaration.initializer)
+        return requestExpression(c, declaration.initializer, visited, bindings);
+    }
+  }
+  if (ts.isPropertyAccessExpression(node) && !c.writes(node).length) {
+    const value = property(c, node.expression, node.name.text, bindings, visited);
+    if (value) return requestExpression(c, value, visited, bindings);
+  }
   return node;
 }
 
@@ -121,7 +230,17 @@ function requestValue(
   seen = new Set<ts.Node>(),
 ): string | undefined {
   if (!input || seen.has(input)) return;
-  const node = requestExpression(c, input, new Set(), bindings);
+  let node = requestExpression(c, input, new Set(), bindings);
+  if (ts.isPropertyAccessExpression(node)) {
+    const writes = c.writes(node);
+    if (writes.length) {
+      if (!writes.every((write) => queryAppend(c, node as ts.PropertyAccessExpression, write)))
+        return;
+      const original = property(c, node.expression, node.name.text, bindings, seen);
+      if (!original) return;
+      node = original;
+    }
+  }
   if (node !== input && seen.has(node)) return;
   const visited = new Set([...seen, input, node]);
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
@@ -140,6 +259,47 @@ function requestValue(
         .join("")
     );
   return c.value(node);
+}
+
+/**
+ * Only a captured helper with a proven query or fragment suffix can preserve an overwritten pathname.
+ */
+function queryAppend(
+  c: TypeScriptContext,
+  receiver: ts.PropertyAccessExpression,
+  write: ts.Node | undefined,
+): boolean {
+  if (!write || !ts.isCallExpression(write) || !write.arguments[0]) return false;
+  const argument = write.arguments[0];
+  if (
+    !ts.isPropertyAccessExpression(argument) ||
+    argument.name.text !== receiver.name.text ||
+    !ts.isIdentifier(argument.expression) ||
+    !ts.isIdentifier(receiver.expression) ||
+    !c.binding(receiver.expression) ||
+    c.binding(argument.expression) !== c.binding(receiver.expression)
+  )
+    return false;
+  const declaration = requestHelper(c, write.expression);
+  if (
+    !declaration?.parameters[0] ||
+    !("body" in declaration) ||
+    !declaration.body ||
+    (ts.isBlock(declaration.body) && declaration.body.statements.length !== 1)
+  )
+    return false;
+  const parameter = declaration.parameters[0];
+  const returned = completeFactoryReturns(declaration);
+  return (
+    !!returned?.length &&
+    returned.every(
+      (value) =>
+        ts.isTemplateExpression(value) &&
+        !value.head.text &&
+        c.binding(value.templateSpans[0].expression) === parameter &&
+        /^[?#]/.test(value.templateSpans[0].literal.text),
+    )
+  );
 }
 
 /**
@@ -225,7 +385,12 @@ function methodOverride(
   if (omitted(c, node, bindings)) return { present: false };
   if (node.kind === ts.SyntaxKind.NullKeyword || platformReference(c, node, "undefined"))
     return { present: false };
-  if (!ts.isObjectLiteralExpression(node)) return { present: true };
+  if (!ts.isObjectLiteralExpression(node)) {
+    const value = property(c, node, "method", bindings, seen);
+    return value === null
+      ? { present: false }
+      : { present: true, method: value ? requestValue(c, value, bindings) : undefined };
+  }
   const visited = new Set([...seen, input, node]);
   let result: MethodOverride = { present: false };
   for (const property of node.properties) {
@@ -373,11 +538,12 @@ export function addFetchRequest(
           return;
         }
         const binding = c.binding(value);
+        const parameter = binding && ts.isBindingElement(binding) ? binding.parent.parent : binding;
         if (
-          binding &&
-          ts.isParameter(binding) &&
-          binding.parent === owner &&
-          !bindings.has(binding)
+          parameter &&
+          ts.isParameter(parameter) &&
+          parameter.parent === owner &&
+          !bindings.has(parameter)
         ) {
           found = true;
           return;
@@ -389,9 +555,51 @@ export function addFetchRequest(
     return found;
   };
   /**
+   * Exclude statically unreachable switch cases after all caller bindings have been substituted.
+   */
+  const reachable = (call: ts.Node, bindings: RequestBindings): boolean => {
+    for (
+      let node: ts.Node | undefined = call.parent;
+      node && !ts.isFunctionLike(node);
+      node = node.parent
+    ) {
+      if (!ts.isCaseClause(node) && !ts.isDefaultClause(node)) continue;
+      const block = node.parent;
+      if (!ts.isCaseBlock(block) || !ts.isSwitchStatement(block.parent)) continue;
+      const selected = requestValue(c, block.parent.expression, bindings);
+      if (selected === undefined || selected.includes("{param}")) continue;
+      const cases = block.clauses.filter(ts.isCaseClause);
+      const choices = cases.map((clause) => requestValue(c, clause.expression, bindings));
+      if (choices.some((choice) => choice === undefined || choice.includes("{param}"))) continue;
+      const match = cases[choices.indexOf(selected)] ?? block.clauses.find(ts.isDefaultClause);
+      if (!match) return false;
+      const start = block.clauses.indexOf(match);
+      const end = block.clauses.indexOf(node);
+      if (start > end) return false;
+      if (
+        block.clauses.slice(start, end).some((clause) => {
+          const last = clause.statements.at(-1);
+          return (
+            last &&
+            (ts.isReturnStatement(last) ||
+              ts.isThrowStatement(last) ||
+              (ts.isBreakStatement(last) && !last.label))
+          );
+        })
+      )
+        return false;
+    }
+    return true;
+  };
+  /**
    * Request bindings link a shared transport's destination to the caller that supplied its input.
    */
-  const emit = (bindings: RequestBindings, origin?: ts.CallExpression | ts.NewExpression): void => {
+  const emit = (
+    bindings: RequestBindings,
+    chain: readonly (ts.CallExpression | ts.NewExpression)[],
+  ): void => {
+    if (!reachable(node, bindings) || !chain.every((call) => reachable(call, bindings))) return;
+    const origin = chain.at(-1);
     const input = requestInput(c, node.arguments[0], new Set(), bindings);
     const override = methodOverride(c, node.arguments[1], new Set(), bindings);
     const owner = c.owner(node);
@@ -458,34 +666,34 @@ export function addFetchRequest(
   const collect = (
     owner: ts.SignatureDeclaration | undefined,
     bindings: RequestBindings = new Map(),
-    origin?: ts.CallExpression | ts.NewExpression,
+    chain: readonly (ts.CallExpression | ts.NewExpression)[] = [],
     seen = new Set<ts.SignatureDeclaration>(),
   ): void => {
     const input = requestInput(c, node.arguments[0], new Set(), bindings);
     const override = methodOverride(c, node.arguments[1], new Set(), bindings);
     const method = !override.present || override.method === null ? input.method : override.method;
     const calls = owner && !seen.has(owner) && dependent(owner, bindings) ? c.callSites(owner) : [];
-    if (input.runtimeProvided && calls.length) emit(bindings, origin);
+    if (input.runtimeProvided && calls.length) emit(bindings, chain);
     if (
-      ((input.address !== undefined || input.target) &&
+      (((input.address !== undefined && !input.address.includes("{param}")) || input.target) &&
         method !== undefined &&
         !input.runtimeProvided) ||
       !calls.length ||
       !owner
     ) {
-      emit(bindings, origin);
+      emit(bindings, chain);
       return;
     }
     for (const call of calls) {
       if (call.arguments?.some(ts.isSpreadElement)) {
-        emit(bindings, origin ?? call);
+        emit(bindings, chain.length ? chain : [call]);
         continue;
       }
       const supplied = new Map(bindings);
       owner.parameters.forEach((parameter, index) =>
         supplied.set(parameter, call.arguments?.[index] ?? parameter.initializer),
       );
-      collect(scope(call), supplied, call, new Set([...seen, owner]));
+      collect(scope(call), supplied, [...chain, call], new Set([...seen, owner]));
     }
   };
   collect(scope(node));
