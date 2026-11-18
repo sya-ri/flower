@@ -1,18 +1,60 @@
 """Extract Python syntax and symbol evidence without importing analyzed application code."""
+import argparse
 import ast
 import builtins
 import importlib.util
 import json
+import logging
 import re
 import sys
 from collections import Counter, defaultdict
 from functools import cache
+from pathlib import Path
 from types import SimpleNamespace
 
 try:
     import tomllib
 except ModuleNotFoundError:
     tomllib = None
+
+
+# Public standard-library constructors and factories with a documented return interface.
+STANDARD_FACTORIES = {
+    'argparse.ArgumentParser': argparse.ArgumentParser,
+    'logging.getLogger': logging.Logger,
+    'logging.Logger': logging.Logger,
+    'pathlib.Path': Path,
+    're.compile': re.Pattern,
+}
+
+# The default JSON decoder returns only Python data, without a custom class or object hook.
+JSON_VALUE_TYPES = (dict, list, str, int, float, bool, type(None))
+
+# Methods with a stable return type on a proven standard receiver.
+STANDARD_RETURNS = {
+    dict: { 'copy': dict },
+    list: { 'copy': list },
+    set: { 'copy': set },
+    str: {
+        **dict.fromkeys(('capitalize', 'casefold', 'center', 'format', 'join', 'lower',
+                         'lstrip', 'removeprefix', 'removesuffix', 'replace', 'rstrip',
+                         'strip', 'swapcase', 'title', 'upper'), str),
+        **dict.fromkeys(('rsplit', 'split', 'splitlines'), list),
+        'encode': bytes,
+    },
+    bytes: {
+        **dict.fromkeys(('join', 'lower', 'lstrip', 'removeprefix', 'removesuffix',
+                         'replace', 'rstrip', 'strip', 'upper'), bytes),
+        **dict.fromkeys(('rsplit', 'split', 'splitlines'), list),
+        'decode': str,
+    },
+    Path: {
+        **dict.fromkeys(('absolute', 'expanduser', 'joinpath', 'relative_to', 'resolve',
+                         'with_name', 'with_stem', 'with_suffix'), Path),
+        'read_text': str,
+        'read_bytes': bytes,
+    },
+}
 
 
 def declared_dependencies(manifests, diagnostics):
@@ -426,6 +468,52 @@ def analyze(context):
         return None
 
     @cache
+    def standard_receiver(path, node, seen=frozenset()):
+        """Follow single preceding bindings and documented return types without evaluating calls."""
+        identity = (path, node)
+        if identity in seen:
+            return None
+        seen = seen | {identity}
+        native = native_type(path, node)
+        if native is not None:
+            return native, f'The receiver expression produces a Python {native.__name__}.'
+        if isinstance(node, ast.Name):
+            local = local_value(path, node)
+            instance = None if local else instance_reference(stable_reference(path, node, allow_local=True))
+            if not local and not instance:
+                return None
+            owner, initializer = (path, local[0]) if local else instance[1:]
+            if owner == path and initializer.lineno >= node.lineno:
+                return None
+            supplied = standard_receiver(owner, initializer, seen)
+            if supplied:
+                native, evidence = supplied
+                return native, f'{node.id} is initialized at {owner}:{initializer.lineno}. {evidence}'
+        if isinstance(node, ast.Call):
+            reference = stable_reference(path, node.func, allow_local=True)
+            standard = STANDARD_FACTORIES.get(reference)
+            if standard is not None and reference.split('.', 1)[0] not in captured_roots:
+                return standard, f'{reference} supplies the standard {standard.__name__} interface.'
+            if (reference in ('json.load', 'json.loads') and 'json' not in captured_roots and
+                    len(node.args) == 1 and not node.keywords and not isinstance(node.args[0], ast.Starred)):
+                return JSON_VALUE_TYPES, f'{reference} uses the standard JSON decoder without an override.'
+            if isinstance(node.func, ast.Attribute):
+                receiver = standard_receiver(path, node.func.value, seen)
+                returned = receiver and STANDARD_RETURNS.get(receiver[0], {}).get(node.func.attr)
+                if returned:
+                    return returned, f'{receiver[0].__name__}.{node.func.attr} returns {returned.__name__}. {receiver[1]}'
+        if isinstance(node, ast.Subscript):
+            receiver = standard_receiver(path, node.value, seen)
+            if receiver and (receiver[0] is JSON_VALUE_TYPES or
+                             isinstance(node.slice, ast.Slice) and receiver[0] in (str, bytes, list, tuple)):
+                return receiver
+        if isinstance(node, ast.IfExp):
+            yes, no = standard_receiver(path, node.body, seen), standard_receiver(path, node.orelse, seen)
+            if yes and no and yes[0] is no[0] and isinstance(yes[0], type):
+                return yes[0], f'Both branches produce Python {yes[0].__name__} values.'
+        return None
+
+    @cache
     def local_bindings(path, scope):
         """Retain values assigned once in the same function and reject competing bindings."""
         bindings_in_scope, candidates, other_names = Counter(), {}, set()
@@ -447,6 +535,8 @@ def analyze(context):
                     for target in targets:
                         if isinstance(target, ast.Name):
                             candidates[target.id] = (node.value, node.lineno)
+            if isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+                candidates[node.target.id] = (node.value, node.lineno)
         return {name: item for name, item in candidates.items() if bindings_in_scope[name] == 1 and name not in other_names}
 
     def local_value(path, node):
@@ -458,6 +548,72 @@ def analyze(context):
             return None
         initializer = local_bindings(path, scope).get(node.id)
         return initializer if initializer and initializer[1] < node.lineno else None
+
+    @cache
+    def guarded_bindings(scope):
+        """Index writes that could invalidate a type guard through reassignment or member replacement."""
+        writes = defaultdict(list)
+        escaping = set()
+        for node in ast.walk(scope):
+            if isinstance(node, (ast.Global, ast.Nonlocal)):
+                escaping.update(node.names)
+            if variable_scope(node) is not scope:
+                continue
+            name = lexical_bindings(node) if not isinstance(node, ast.arg) else None
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                name, _ = reference_root(node)
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    writes[alias.asname or alias.name.split('.')[0]].append(node.lineno)
+            if name:
+                writes[name].append(node.lineno)
+        return writes, escaping
+
+    def guard_type(path, test, name, truth=True):
+        """Read a positive builtin type check or invert the condition of an early exit."""
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            return guard_type(path, test.operand, name, not truth)
+        if isinstance(test, ast.BoolOp) and (truth and isinstance(test.op, ast.And) or not truth and isinstance(test.op, ast.Or)):
+            return next((guard for child in test.values if (guard := guard_type(path, child, name, truth))), None)
+        if not truth or not isinstance(test, ast.Call) or not unshadowed_builtin(path, test.func) or test.func.id != 'isinstance' or len(test.args) != 2 or test.keywords:
+            return None
+        receiver, checked = test.args
+        if (isinstance(receiver, ast.Name) and receiver.id == name and unshadowed_builtin(path, checked)
+                and checked.id in ('dict', 'list', 'set', 'tuple', 'str', 'bytes', 'frozenset')):
+            return getattr(builtins, checked.id), test
+        return None
+
+    def guarded_receiver(path, node):
+        """Recover the standard interface established by a dominating, unchanged type check."""
+        if not isinstance(node, ast.Name):
+            return None
+        scope = variable_scope(node)
+        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return None
+        writes, escaping = guarded_bindings(scope)
+        if node.id in escaping:
+            return None
+        child = node
+        while child is not scope:
+            parent = parents.get(id(child))
+            if parent is None:
+                break
+            guards = []
+            if isinstance(parent, ast.If) and child is not parent.test:
+                guards.append(guard_type(path, parent.test, node.id, child in parent.body))
+            for _, body in ast.iter_fields(parent):
+                if not isinstance(body, list) or child not in body:
+                    continue
+                for statement in reversed(body[:body.index(child)]):
+                    if (isinstance(statement, ast.If) and not statement.orelse and
+                            isinstance(statement.body[-1], (ast.Return, ast.Raise, ast.Break, ast.Continue))):
+                        guards.append(guard_type(path, statement.test, node.id, False))
+            for guard in guards:
+                if guard and not any(line >= guard[1].lineno for line in writes.get(node.id, ())):
+                    native, check = guard
+                    return native, f'An isinstance guard at {path}:{check.lineno} checks the standard {native.__name__} interface for {node.id}.'
+            child = parent
+        return None
 
     @cache
     def input_parameters(scope):
@@ -709,10 +865,17 @@ def analyze(context):
             imported = stable_reference(path, node.func)
             standard = standard_call(path, node.func, imported)
             if not standard and isinstance(node.func, ast.Attribute):
-                receiver = local_value(path, node.func.value)
-                native = native_type(path, receiver[0]) if receiver else None
-                if native is not None and callable(getattr(native, node.func.attr, None)):
-                    standard = f'Local {node.func.value.id} is initialized as Python {native.__name__} at {path}:{receiver[1]}.'
+                member = node.func.attr
+                receiver = standard_receiver(path, node.func.value)
+                if receiver and any(callable(getattr(native, member, None))
+                                    for native in (JSON_VALUE_TYPES if receiver[0] is JSON_VALUE_TYPES else (receiver[0],))):
+                    standard = receiver[1]
+                elif not receiver:
+                    guarded = guarded_receiver(path, node.func.value)
+                    if guarded and callable(getattr(guarded[0], member, None)):
+                        target, _ = self.member_target(node.func)
+                        if not target:
+                            standard = guarded[1]
             if standard:
                 root, suffix = reference_root(node.func)
                 target = '.'.join([root, *suffix]) if root else node.func.attr

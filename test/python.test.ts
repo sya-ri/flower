@@ -296,6 +296,91 @@ def read_toml():
   assert.deepEqual(snapshot.unresolved.map((item) => item.expression).sort(), ["dispatch", "eval"]);
 });
 
+test("Python records native producers and dominating type contracts with source evidence", async (t) => {
+  const root = await sourceWorkspace({
+    "suppliers.py": `import logging
+from re import compile as compile_pattern
+LOG = logging.getLogger(__name__)
+pattern = compile_pattern('hello')
+`,
+    "main.py": `import argparse
+import json
+from suppliers import LOG, pattern
+
+def standard(flag, data):
+    LOG.info('message')
+    pattern.findall('hello world')
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--quiet')
+    text = (' x ' if flag else ' y ').strip()
+    text.upper()
+    if (named := dict()):
+        named.keys()
+    payload = json.loads(text)
+    payload.get('active')
+    payload['details'].keys()
+    opted = json.loads(text, object_hook=flag)
+    opted.get('active')
+    if isinstance(data, dict):
+        data.get('value')
+
+def negative_guard(data, flag):
+    if not isinstance(data, list) or not flag:
+        return
+    data.append('value')
+
+def reassigned(data, replacement):
+    if isinstance(data, dict):
+        data = replacement
+        data.get('value')
+
+def outside(data):
+    if isinstance(data, dict):
+        pass
+    data.get('value')
+
+class Custom(dict):
+    def get(self, key):
+        return 1
+
+def captured():
+    value = Custom()
+    if isinstance(value, dict):
+        value.get('value')
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [pythonAdapter] });
+  const sites = snapshot.callBoundaries ?? [];
+  for (const [target, evidence] of [
+    ["LOG.info", "logging.getLogger"],
+    ["pattern.findall", "re.compile"],
+    ["parser.add_argument", "argparse.ArgumentParser"],
+    ["text.upper", "str.strip returns str"],
+    ["named.keys", "initialized at main.py:12"],
+    ["payload.get", "uses the standard JSON decoder without an override"],
+    ["keys", "uses the standard JSON decoder without an override"],
+    ["data.get", "standard dict interface"],
+    ["data.append", "standard list interface"],
+  ])
+    assert.ok(
+      sites.some(
+        (row) =>
+          row.kind === "standard-api" && row.target === target && row.evidence.includes(evidence),
+      ),
+      target,
+    );
+  assert.deepEqual(
+    snapshot.unresolved.map((row) => row.expression),
+    ["opted.get", "data.get", "data.get"],
+  );
+  assert.ok(
+    snapshot.edges.some(
+      (edge) => snapshot.nodes.find((node) => node.id === edge.to)?.label === "Custom.get",
+    ),
+  );
+});
+
 test("FastAPI mounts captured factory routers and router parameters under their supplied prefixes", async (t) => {
   const root = await sourceWorkspace({
     "routes.py": `from fastapi import APIRouter, FastAPI
