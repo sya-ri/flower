@@ -4,11 +4,18 @@ from collections import Counter, defaultdict
 from types import SimpleNamespace
 
 
+# Generative Select methods retain their library identity without executing a statement.
+SELECT_BUILDERS = frozenset((
+    'where', 'filter', 'filter_by', 'limit', 'offset', 'order_by', 'group_by', 'having',
+    'distinct', 'options', 'select_from', 'join', 'outerjoin', 'subquery', 'scalar_subquery',
+))
+
 def create_rule(c):
     """Keep model instances and Session aliases scoped to one analyzer invocation."""
     tables, models, queries, sessions, stack = {}, {}, {}, {}, []
     writes = Counter()
     context_names, linear_names = set(), set()
+    captured_roots = {name.split('.', 1)[0] for name in c.modules.values()}
 
     def sqlmodel_class(path, node, seen=None):
         """Follow local base classes to a SQLModel import without importing the target."""
@@ -311,11 +318,23 @@ def create_rule(c):
                 c.edge(owner(), resource, path, node, "read", "sqlmodel-model-reference", "inferred")
                 return True
         if name in ("get", "add", "delete", "refresh", "select_from") and node.args:
-            if not (selection(path, node.func.value) if name == "select_from" else session(path, node.func.value)):
-                return False
-            resource = model(path, node.args[0])
-            if resource:
-                c.edge(owner(), resource, path, node, "write" if name in ("add", "delete") else "read", "sqlmodel-model-reference", "inferred")
+            receiver = selection(path, node.func.value) if name == "select_from" else session(path, node.func.value)
+            if receiver:
+                resource = model(path, node.args[0])
+                if resource:
+                    c.edge(owner(), resource, path, node, "write" if name in ("add", "delete") else "read", "sqlmodel-model-reference", "inferred")
+                    return True
+        if name in SELECT_BUILDERS and not ({'sqlmodel', 'sqlalchemy'} & captured_roots):
+            query = statement(path, node.func.value)
+            if query and query[0] == 'read':
+                project = c.files[path]['projectId']
+                member = f'Select.{name}'
+                boundary = c.add_node(path, node, 'external', f'sqlalchemy::{member}',
+                                      id=f'library:{project}:python:sqlalchemy.{member}', runtime='library', layer='library',
+                                      properties={'sourceRole': 'reference', 'libraryModule': 'sqlalchemy',
+                                                  'libraryExport': member, 'implementationCaptured': False})
+                producer = 'sqlmodel' if query[2] else 'sqlalchemy'
+                c.edge(owner(), boundary, path, node, 'library', f'{producer}.select constructs a SQLAlchemy Select statement', 'inferred')
                 return True
         return False
 

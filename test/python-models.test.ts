@@ -66,7 +66,7 @@ async def scope() -> AsyncIterator[AsyncSession]:
     yield AsyncSession()
 
 async def read(session: AsyncSession):
-    statement = select(Entry.id).where(Entry.id == 1)
+    statement = select(Entry.id).where(Entry.id == 1).limit(1)
     await session.exec(statement)
 
 async def aggregate(session: AsyncSession):
@@ -92,6 +92,7 @@ async def opaque(session: AsyncSession, other, condition):
     query = select(Entry)
     if condition:
         query = other.query()
+    query.where(Entry.id == 1)
     await session.exec(query)
     await other.exec(select(Entry))
 `,
@@ -124,7 +125,24 @@ async def opaque(session: AsyncSession, other, condition):
       (edge) => snapshot.nodes.find((node) => node.id === edge.to)?.label === "entry",
     ),
   );
+  const builder = snapshot.edges.filter(
+    (edge) => edge.evidence === "sqlmodel.select constructs a SQLAlchemy Select statement",
+  );
+  const read = snapshot.nodes.find((node) => node.label === "read");
+  assert.deepEqual(
+    builder
+      .filter((edge) => edge.from === read?.id)
+      .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)?.label)
+      .sort(),
+    ["sqlalchemy::Select.limit", "sqlalchemy::Select.where"],
+  );
+  assert.ok(builder.every((edge) => edge.kind === "library"));
   const opaque = snapshot.nodes.find((node) => node.label === "opaque");
+  assert.ok(
+    snapshot.unresolved.some(
+      (call) => call.from === opaque?.id && call.expression === "query.where",
+    ),
+  );
   assert.ok(
     snapshot.unresolved.some(
       (call) => call.from === opaque?.id && call.expression === "session.exec",
