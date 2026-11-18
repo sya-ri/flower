@@ -4,6 +4,7 @@ import { readFile, mkdir, copyFile, mkdtemp, writeFile, rm } from "node:fs/promi
 import { resolve, join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 
 /**
  * Resolve local executable add-ons independently of the caller's working directory.
@@ -11,9 +12,30 @@ import { fileURLToPath } from "node:url";
 const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /**
+ * Keep the original FastAPI command and use an explicit name for other public examples.
+ */
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    project: { type: "string", default: "fastapi" },
+    details: { type: "boolean", default: false },
+  },
+});
+if (values.project !== "fastapi" && values.project !== "langflow")
+  throw new Error("Expected --project fastapi or --project langflow");
+if (positionals.length > 1) throw new Error("Expected at most one upstream checkout");
+
+/**
+ * Large reports live below the examples index; the existing FastAPI URLs remain stable.
+ */
+const langflow = values.project === "langflow";
+
+/**
  * Public, immutable upstream provenance and the add-ons required by this example.
  */
-const project = JSON.parse(await readFile(join(checkout, "examples/project.json"), "utf8")) as {
+const project = JSON.parse(
+  await readFile(join(checkout, "examples", langflow ? "langflow.json" : "project.json"), "utf8"),
+) as {
   /**
    * Public upstream Git repository whose code is read without execution.
    */
@@ -33,7 +55,7 @@ const project = JSON.parse(await readFile(join(checkout, "examples/project.json"
   /**
    * Optional analyzers needed by the public example, in overlay order.
    */
-  addons: {
+  addons?: {
     /**
      * Locally built add-on package directory.
      */
@@ -50,7 +72,7 @@ const project = JSON.parse(await readFile(join(checkout, "examples/project.json"
   /**
    * Protocol-specific destination matching after every analyzer finishes.
    */
-  resolvers: {
+  resolvers?: {
     /**
      * Locally built resolver package directory.
      */
@@ -65,7 +87,7 @@ const project = JSON.parse(await readFile(join(checkout, "examples/project.json"
 /**
  * Use a supplied checkout for iteration, or fetch only the pinned public source into a temporary directory.
  */
-const sourceArgument = process.argv.slice(2).find((argument) => !argument.startsWith("--"));
+const sourceArgument = positionals[0];
 
 /**
  * Select the pinned source checkout without treating flags as a local directory.
@@ -102,17 +124,29 @@ if (
 )
   throw new Error("The public example requires a clean upstream checkout");
 
+if (
+  langflow &&
+  execFileSync("git", ["-C", source, "ls-files", "-t", "-z"], {
+    encoding: "utf8",
+    windowsHide: true,
+    maxBuffer: 8 * 1024 * 1024,
+  })
+    .split("\0")
+    .some((file) => file.startsWith("S "))
+)
+  throw new Error("The Langflow example requires a complete checkout");
+
 /**
  * Select only trusted local executables, never commands supplied by the analyzed repository.
  */
 const config = parseConfig({
   ...project.config,
-  addons: project.addons.map((addon) => ({
+  addons: project.addons?.map((addon) => ({
     ...addon,
     id: addon.name,
     command: [process.execPath, join(checkout, "addons", addon.name, "dist/cli.js")],
   })),
-  resolvers: project.resolvers.map((resolver) => ({
+  resolvers: project.resolvers?.map((resolver) => ({
     protocol: resolver.protocol,
     command: [process.execPath, join(checkout, "addons", resolver.name, "dist/cli.js")],
   })),
@@ -123,8 +157,9 @@ const config = parseConfig({
  */
 const snapshot = await analyze(source, {
   config,
+  ...(langflow ? (await import("./langflow-example.ts")).adapters() : {}),
   allowAddons: true,
-  details: process.argv.includes("--details"),
+  details: values.details,
 });
 
 if (snapshot.provenance)
@@ -154,12 +189,26 @@ const assets = {
   style: await readFile(join(checkout, "dist/assets/viewer.css"), "utf8"),
 };
 
-await mkdir(join(checkout, ".site"), { recursive: true });
-await writeFile(join(checkout, ".site/index.html"), renderReport(summary, assets));
-await writeFile(join(checkout, ".site/snapshot.json"), JSON.stringify(summary));
-await writeFile(join(checkout, ".site/inspect.json"), JSON.stringify(inspect(summary)));
+/**
+ * Site paths remain independent of the temporary upstream checkout.
+ */
+const site = join(checkout, ".site");
+
+/**
+ * The full graph is embedded once for the large example; the smaller example keeps its JSON URLs.
+ */
+const output = langflow ? join(site, "examples/langflow") : site;
+
+await mkdir(output, { recursive: true });
+await writeFile(join(output, "index.html"), renderReport(summary, assets));
+if (langflow)
+  await copyFile(join(checkout, "examples/index.html"), join(site, "examples/index.html"));
+else {
+  await writeFile(join(output, "snapshot.json"), JSON.stringify(summary));
+  await writeFile(join(output, "inspect.json"), JSON.stringify(inspect(summary)));
+}
 await writeFile(
-  join(checkout, ".site/provenance.json"),
+  join(output, "provenance.json"),
   JSON.stringify(
     {
       repository: project.repository,
@@ -172,9 +221,9 @@ await writeFile(
     2,
   ),
 );
-if (sources) await writeFile(join(checkout, ".site/details.html"), renderReport(snapshot, assets));
-else await rm(join(checkout, ".site/details.html"), { force: true });
-await copyFile(join(source, "LICENSE"), join(checkout, ".site/LICENSE.txt"));
+if (sources) await writeFile(join(output, "details.html"), renderReport(snapshot, assets));
+else await rm(join(output, "details.html"), { force: true });
+await copyFile(join(source, "LICENSE"), join(output, "LICENSE.txt"));
 console.log(
   JSON.stringify({
     coverage: summary.coverage,

@@ -36,7 +36,7 @@ Reports omit source bodies by default. `--details` embeds analyzed source in HTM
 
 ## Examples and AI guidance
 
-The [public example](https://gh.s7a.dev/flower/) analyzes the actual [Full Stack FastAPI Template](https://github.com/fastapi/full-stack-fastapi-template) at a fixed commit. [Example instructions](https://github.com/sya-ri/flower/tree/main/examples) describe reproduction and provenance. GitHub Pages contains only public upstream material.
+The [public examples](https://gh.s7a.dev/flower/examples/) analyze the Full Stack FastAPI Template and the Langflow repository at pinned commits. [Example instructions](examples/README.md) cover reproduction and provenance.
 
 Private project reports use a separate, access-controlled deployment. Keep their artifacts outside this repository and enable authentication before uploading them.
 
