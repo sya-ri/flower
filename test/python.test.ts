@@ -175,12 +175,23 @@ def configure(callback):
     global mutable
     mutable = callback()
 `,
-    "main.py": `from services import repository, provider, mutable
+    "main.py": `from services import Repository, repository, provider, mutable
 
 def update():
     repository.save()
     provider.send()
     mutable.send()
+
+def local_repository():
+    current = Repository()
+    return current.save()
+
+def target():
+    pass
+
+def alias_call():
+    action = target
+    action()
 `,
     "shadow.py": `from services import provider
 
@@ -194,7 +205,14 @@ def opaque(provider):
   });
   const snapshot = await analyze(root, { adapters: [pythonAdapter] });
   const sourceEdges = snapshot.edges.filter((edge) => edge.evidence === "python-source-member");
-  assert.equal(sourceEdges.length, 3);
+  assert.equal(sourceEdges.length, 4);
+  assert.ok(
+    snapshot.edges.some(
+      (edge) =>
+        edge.evidence === "python-source-alias" &&
+        snapshot.nodes.find((node) => node.id === edge.to)?.label === "target",
+    ),
+  );
   assert.ok(
     sourceEdges.every(
       (edge) => snapshot.nodes.find((node) => node.id === edge.to)?.label === "Base.save",
@@ -208,4 +226,98 @@ def opaque(provider):
   assert.equal(snapshot.unresolved.filter((item) => item.expression === "self.save").length, 2);
   assert.equal(snapshot.unresolved.filter((item) => item.expression === "provider.send").length, 1);
   assert.equal(snapshot.unresolved.filter((item) => item.expression === "mutable.send").length, 1);
+});
+
+test("Python preserves standard, runtime, and unknown calls with independent source evidence", async (t) => {
+  const root = await sourceWorkspace({
+    "main.py": `import httpx
+
+async def run(client: httpx.AsyncClient, url, code, dispatch):
+    items = []
+    items.append(1)
+    options = {'method': 'GET', 'url': url}
+    options['headers'] = {}
+    await client.request(**options)
+    exec(code)
+    dispatch()
+    eval('known source')
+`,
+  });
+  t.after(async () => {
+    assert.ok(root.startsWith(resolve(tmpdir())));
+    await rm(root, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [createPythonAdapter(pythonRules)],
+    resolvers: [httpResolver],
+  });
+  const entries = snapshot.callBoundaries ?? [];
+  assert.ok(
+    entries.some(
+      (item) =>
+        item.kind === "standard-api" &&
+        item.target === "items.append" &&
+        item.evidence.includes("main.py:4"),
+    ),
+  );
+  assert.ok(
+    entries.some(
+      (item) =>
+        item.kind === "runtime-destination" &&
+        item.line === 8 &&
+        item.evidence.includes("parameter url"),
+    ),
+  );
+  assert.ok(
+    entries.some(
+      (item) =>
+        item.kind === "runtime-destination" &&
+        item.target === "exec" &&
+        item.evidence.includes("parameter code"),
+    ),
+  );
+  assert.deepEqual(snapshot.unresolved.map((item) => item.expression).sort(), ["dispatch", "eval"]);
+});
+
+test("FastAPI mounts captured factory routers and router parameters under their supplied prefixes", async (t) => {
+  const root = await sourceWorkspace({
+    "routes.py": `from fastapi import APIRouter, FastAPI
+
+app = FastAPI()
+outer = APIRouter(prefix='/v1')
+reports = APIRouter(prefix='/reports')
+
+@reports.get('/')
+def report():
+    pass
+
+def attach(target, enabled):
+    if enabled:
+        target.include_router(reports)
+
+def build(prefix='/items'):
+    router = APIRouter(prefix=prefix)
+
+    @router.get('/')
+    def items():
+        pass
+
+    return router
+
+attach(outer, True)
+outer.include_router(build())
+outer.include_router(build(prefix='/reviews'))
+app.include_router(outer)
+`,
+  });
+  t.after(async () => {
+    assert.ok(root.startsWith(resolve(tmpdir())));
+    await rm(root, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, { adapters: [createPythonAdapter(pythonRules)] });
+  assert.deepEqual(snapshot.nodes.flatMap((node) => node.endpoint?.path ?? []).sort(), [
+    "/v1/items/",
+    "/v1/reports/",
+    "/v1/reviews/",
+  ]);
 });

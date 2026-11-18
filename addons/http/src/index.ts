@@ -25,8 +25,16 @@ function routePattern(path: string): string {
 /**
  * Static HTTP patterns remain inferred; configured origins disambiguate services.
  */
-export function createHttpResolver(externalOrigins: string[] = []): RequestResolver {
+export function createHttpResolver(
+  externalOrigins: string[] = [],
+  applicationPaths: string[] = [],
+): RequestResolver {
   const external = new Set(externalOrigins.map((origin) => new URL(origin).origin));
+  const scopes = applicationPaths.map((path) => {
+    if (!path.startsWith("/") || path.startsWith("//") || /[?#]/.test(path))
+      throw new Error(`Invalid application path prefix: ${path}`);
+    return path.replace(/\/$/, "") || "/";
+  });
   return {
     protocol: "http",
 
@@ -93,9 +101,33 @@ export function createHttpResolver(externalOrigins: string[] = []): RequestResol
         request.address.startsWith("/") &&
         !request.address.startsWith("//") &&
         !request.targetServiceId;
+      const configuredPath =
+        relative &&
+        scopes.find(
+          (scope) => scope === "/" || paths[0] === scope || paths[0].startsWith(`${scope}/`),
+        );
       const local = relative ? matches.filter((node) => node.serviceId === request.serviceId) : [];
       const candidates = local.length ? local : matches;
       if (candidates.length === 1) return { targets: [candidates[0].id] };
+      if (candidates.length > 1) {
+        const [first] = candidates;
+        const handler = first.properties?.httpHandlerId;
+        if (
+          typeof handler === "string" &&
+          candidates.every(
+            (node) =>
+              node.serviceId === first.serviceId && node.properties?.httpHandlerId === handler,
+          )
+        ) {
+          const exact = candidates.find((node) => paths.includes(node.endpoint!.path));
+          return { targets: [(exact ?? first).id] };
+        }
+        return {
+          targets: [],
+          reason: `ambiguous-endpoint:${candidates.map((node) => node.id).join(",")}`,
+          applicationEvidence: "The captured application registers distinct matching routes.",
+        };
+      }
       if (!candidates.length) {
         const dispatchers = snapshot.nodes.filter(
           (node) =>
@@ -113,10 +145,17 @@ export function createHttpResolver(externalOrigins: string[] = []): RequestResol
       if (dynamic) return { targets: [], reason: "dynamic-address" };
       return {
         targets: [],
-        reason:
-          candidates.length > 1
-            ? `ambiguous-endpoint:${candidates.map((node) => node.id).join(",")}`
-            : "endpoint-not-found",
+        reason: "endpoint-not-found",
+        ...(services.length
+          ? {
+              applicationEvidence:
+                "The destination is mapped to a captured service by configuration.",
+            }
+          : configuredPath
+            ? {
+                applicationEvidence: `The configured application owns the ${configuredPath} route prefix.`,
+              }
+            : {}),
       };
     },
   };

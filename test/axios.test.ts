@@ -74,13 +74,15 @@ test("Axios options override instance defaults while unrelated clients and mutab
       declare const setting:string;
       alias.defaults.baseURL=setting;
       export function get(){return api.get("/items?unused=1");}
+      export function search(){return api.get(\`/items\${setting ? \`?filter=\${setting}\` : ""}\`);}
+      export function choose(){return api.get(\`/\${setting ? "items" : "archive"}\`);}
       export function edit(){return api.request({url:"/items",baseURL:"/v2",method:"PATCH"});}
       export function remove(){return api({url:"/items",method:"DELETE"});}
       export function mutable(){return change.get("/items");}
       export function matchingName(){const api={get(url:string){return url;}};return api.get("/items");}
     `,
     "routes.py":
-      "from fastapi import FastAPI\napp=FastAPI()\n@app.get('/v1/items')\ndef read(): pass\n@app.patch('/v2/items')\ndef edit(): pass\n@app.delete('/v1/items')\ndef remove(): pass\n",
+      "from fastapi import FastAPI\napp=FastAPI()\n@app.get('/v1/items')\ndef read(): pass\n@app.get('/v1/archive')\ndef archive(): pass\n@app.patch('/v2/items')\ndef edit(): pass\n@app.delete('/v1/items')\ndef remove(): pass\n",
   });
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
   const snapshot = await analyze(root, {
@@ -100,6 +102,7 @@ test("Axios options override instance defaults while unrelated clients and mutab
       ["edit", "PATCH /v2/items"],
       ["get", "GET /v1/items"],
       ["remove", "DELETE /v1/items"],
+      ["search", "GET /v1/items"],
     ],
   );
   assert.ok(
@@ -108,4 +111,13 @@ test("Axios options override instance defaults while unrelated clients and mutab
     ),
   );
   assert.ok(!snapshot.unresolved.some((item) => byId.get(item.from) === "matchingName"));
+  assert.deepEqual(
+    snapshot.edges
+      .filter(
+        (edge) => byId.get(edge.from) === "choose" && edge.evidence === "axios-finite-destinations",
+      )
+      .map((edge) => byId.get(edge.to))
+      .sort(),
+    ["GET /v1/archive", "GET /v1/items"],
+  );
 });

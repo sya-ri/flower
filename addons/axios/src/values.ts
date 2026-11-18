@@ -25,8 +25,76 @@ type Bindings = Map<ts.Declaration, Value | undefined>;
  * Dependencies are read from source; only a small set of deterministic expressions is interpreted.
  */
 export function stringValue(context: TypeScriptContext, input: ts.Expression | undefined) {
+  return evaluateString(context, input);
+}
+
+/**
+ * Evaluate an address once per captured conditional choice, bounded independently of source size.
+ */
+export function stringAddresses(context: TypeScriptContext, input: ts.Expression | undefined) {
+  const pending = [new Map<ts.ConditionalExpression, boolean>()];
+  const texts = new Set<string>();
+  let conditional = false;
+  for (let step = 0; step < 15 && pending.length; step++) {
+    const choices = pending.pop()!;
+    let split: ts.ConditionalExpression | undefined;
+    const visited = evaluateString(context, input, choices, (node) => {
+      split ??= node;
+    });
+    if (split) {
+      pending.push(new Map([...choices, [split, false]]), new Map([...choices, [split, true]]));
+    } else if (visited) {
+      texts.add(visited.text);
+      conditional ||= visited.conditional;
+    } else conditional = true;
+  }
+  const fallback = texts.size > 1 ? stringValue(context, input) : undefined;
+  return texts.size
+    ? {
+        texts: [...texts],
+        conditional: conditional || pending.length > 0 || !!fallback?.conditional,
+      }
+    : undefined;
+}
+
+/**
+ * Interpret static expressions without executing any application or dependency code.
+ */
+function evaluateString(
+  context: TypeScriptContext,
+  input: ts.Expression | undefined,
+  choices?: ReadonlyMap<ts.ConditionalExpression, boolean>,
+  onSplit?: (node: ts.ConditionalExpression) => void,
+) {
   let budget = 2048;
   const active = new Set<ts.Node>();
+
+  /**
+   * Recognize a branch that can only append query or fragment data, regardless of interpolation values.
+   */
+  function queryOnly(expression: ts.Expression, depth = 0): boolean {
+    if (depth > 8) return false;
+    if (ts.isStringLiteralLike(expression))
+      return expression.text === "" || /^[?#]/.test(expression.text);
+    if (ts.isTemplateExpression(expression)) return /^[?#]/.test(expression.head.text);
+    if (ts.isParenthesizedExpression(expression))
+      return queryOnly(expression.expression, depth + 1);
+    if (ts.isIdentifier(expression)) {
+      const declaration = context.binding(expression);
+      return (
+        !!declaration &&
+        ts.isVariableDeclaration(declaration) &&
+        !!declaration.initializer &&
+        (declaration.parent.flags & ts.NodeFlags.Const) !== 0 &&
+        queryOnly(declaration.initializer, depth + 1)
+      );
+    }
+    return (
+      ts.isConditionalExpression(expression) &&
+      queryOnly(expression.whenTrue, depth + 1) &&
+      queryOnly(expression.whenFalse, depth + 1)
+    );
+  }
 
   /**
    * Interpret simple string builders with literal values and bounded local control flow.
@@ -97,7 +165,13 @@ export function stringValue(context: TypeScriptContext, input: ts.Expression | u
       if (ts.isTemplateExpression(node)) {
         let data = node.head.text;
         let conditional = false;
-        for (const span of node.templateSpans) {
+        for (const [index, span] of node.templateSpans.entries()) {
+          if (
+            index === node.templateSpans.length - 1 &&
+            span.literal.text === "" &&
+            queryOnly(span.expression)
+          )
+            continue;
           const part = evaluate(span.expression, bindings);
           data +=
             (part && !(part.data instanceof Map) ? String(part.data) : "{param}") +
@@ -110,6 +184,11 @@ export function stringValue(context: TypeScriptContext, input: ts.Expression | u
         const condition = evaluate(node.condition, bindings);
         if (condition && !condition.conditional)
           return evaluate(condition.data ? node.whenTrue : node.whenFalse, bindings);
+        if (choices) {
+          const choice = choices.get(node);
+          if (choice === undefined) onSplit?.(node);
+          return evaluate(choice === false ? node.whenFalse : node.whenTrue, bindings);
+        }
         const left = evaluate(node.whenTrue, bindings);
         const right = evaluate(node.whenFalse, bindings);
         if (left && right)

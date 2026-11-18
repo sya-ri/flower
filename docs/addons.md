@@ -90,6 +90,8 @@ The Python add-on follows unambiguous source class aliases, single-base method l
 
 The SQLModel add-on connects typed session executions to the tables in captured statements, including simple statement aliases and sessions yielded by annotated context managers. Literal table identity stays separate from physical database identity.
 
+Analyzers may record `callBoundaries` with the source location, owning node, target label, and evidence. Use `standard-api` for a standard declaration or a proven native receiver. Use `runtime-destination` when source evidence identifies the runtime input that supplies the destination. Protocol analyzers can express the same evidence as `runtimeDestinationEvidence` on a request. A resolver may attach `applicationEvidence` when a missing destination belongs to the analyzed application. Calls with insufficient evidence remain unclassified.
+
 Select `web-platform` when a shared Web runtime supplies standard APIs not included in the target's compiler libraries. It uses TypeScript's bundled worker declarations and retains source occurrences as library boundaries. It does not add browser document APIs, replace network destination extraction, or resolve shadowed application methods. A composed adapter can receive `webPlatformLibraries` as its third argument; separate executables merge the same evidence through the add-on protocol.
 
 Select `node` for Node.js globals and typed runtime values. Its installed `@types/node` and `undici-types` declarations provide compiler evidence without installing or executing target dependencies. A composed adapter can receive `nodeDeclarations` as its fourth argument. These declarations do not count as captured application source, and standard boundary nodes explicitly retain `implementationCaptured: false`.
@@ -191,6 +193,8 @@ Targets are existing graph node IDs. Return an empty target list and a reason fo
 An analyzer can constrain a request with `candidateTargetIds`, for example from a typed RPC client's app type. Resolvers must intersect their matches with this scope; an empty scope permits no destination. The core rejects targets outside it.
 
 An empty result is uncertain by default. Set `external: true` only with positive evidence of an external integration. The HTTP resolver treats an origin absent from service configuration as `unmapped-origin`, not a confirmed external service. Explicitly confirmed origins can be passed to `createHttpResolver(origins)` or repeated `--external-origin https://provider.example` executable arguments.
+
+Pass known relative application prefixes as the second argument to `createHttpResolver` or repeat `--application-path /api` in the resolver command. This establishes application scope for an unmatched path. Endpoint resolution still requires a corresponding captured handler.
 
 `serveResolver(resolver)` implements executable framing for an in-process `RequestResolver`. Custom RPC, IPC, and messaging resolvers use the same contract as HTTP.
 

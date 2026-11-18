@@ -6,7 +6,7 @@ import {
   type TypeScriptRule,
 } from "@flower-code-analysis/typescript";
 import { platformReference, requestExpression } from "@flower-code-analysis/fetch/request";
-import { stringValue } from "./values.ts";
+import { stringAddresses, stringValue } from "./values.ts";
 
 /**
  * Only public request aliases describe an HTTP method. Form aliases share the same routes.
@@ -141,7 +141,7 @@ export function axiosRules(c: TypeScriptContext): TypeScriptRule {
       if (!instance) return;
       const defaults = instance === "default" ? undefined : instance.arguments[0];
       const first = node.arguments[0];
-      const direct = stringValue(c, first);
+      const direct = stringAddresses(c, first);
       const options = alias
         ? node.arguments[["POST", "PUT", "PATCH"].includes(alias) ? 2 : 1]
         : direct || node.arguments.length > 1
@@ -155,7 +155,7 @@ export function axiosRules(c: TypeScriptContext): TypeScriptRule {
         return scoped === undefined ? option(c, defaults, key) : scoped;
       };
       const urlOption = alias || direct ? undefined : setting("url");
-      const url = direct ?? (urlOption && stringValue(c, urlOption));
+      const url = direct ?? (urlOption && stringAddresses(c, urlOption));
       const base = setting("baseURL");
       const baseValue = base && stringValue(c, base);
       const methodOption = alias ? undefined : setting("method");
@@ -174,24 +174,41 @@ export function axiosRules(c: TypeScriptContext): TypeScriptRule {
         (absolute === undefined ||
           allowAbsolute?.kind === ts.SyntaxKind.TrueKeyword ||
           allowAbsolute?.kind === ts.SyntaxKind.FalseKeyword)
-          ? address(url.text, baseValue?.text, allowAbsolute?.kind !== ts.SyntaxKind.FalseKeyword)
-          : undefined;
+          ? [
+              ...new Set(
+                url.texts
+                  .map((item) =>
+                    address(
+                      item,
+                      baseValue?.text,
+                      allowAbsolute?.kind !== ts.SyntaxKind.FalseKeyword,
+                    ),
+                  )
+                  .filter((item): item is string => item !== undefined),
+              ),
+            ]
+          : [];
       const location = c.location(node);
       const owner = c.owner(node);
       const conditional =
         (url && url.conditional) ||
         (baseValue && baseValue.conditional) ||
         (methodValue && methodValue.conditional);
-      c.fragment.requests.push({
-        from: owner.id,
-        protocol: "http",
-        method: method ?? "UNKNOWN",
-        address: destination ?? "{dynamic}",
-        serviceId: c.source(node).serviceId,
-        evidence: conditional ? "axios-conditional-request" : "axios-request",
-        ...location,
-      });
-      if (destination && conditional)
+      for (const candidate of destination.length ? destination : ["{dynamic}"])
+        c.fragment.requests.push({
+          from: owner.id,
+          protocol: "http",
+          method: method ?? "UNKNOWN",
+          address: candidate,
+          serviceId: c.source(node).serviceId,
+          evidence: conditional
+            ? "axios-conditional-request"
+            : destination.length > 1
+              ? "axios-finite-destinations"
+              : "axios-request",
+          ...location,
+        });
+      if (destination.length && conditional)
         c.fragment.unresolved.push({
           from: owner.id,
           expression: "Axios request with an opaque alternative",

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { httpResolver } from "../addons/http/src/index.ts";
+import { createHttpResolver, httpResolver } from "../addons/http/src/index.ts";
 import type { BoundaryRequest } from "../src/analysis-types.ts";
 import type { GraphNode } from "../src/model.ts";
 import { fixture } from "./helpers.ts";
@@ -141,4 +141,42 @@ test("relative HTTP URLs prefer caller-owned routes while explicit scopes and am
   const ambiguous = httpResolver.resolve(request, snapshot);
   assert.deepEqual(ambiguous.targets, []);
   assert.equal(ambiguous.reason, "ambiguous-endpoint:local,duplicate");
+  assert.ok(ambiguous.applicationEvidence);
+});
+
+test("HTTP alias registrations with one captured handler select the literal route", () => {
+  const snapshot = fixture();
+  const route: GraphNode = {
+    ...snapshot.nodes[0],
+    kind: "api",
+    id: "root-route",
+    endpoint: { protocol: "http", method: "POST", path: "/entries" },
+    properties: { httpHandlerId: snapshot.nodes[0].id },
+  };
+  snapshot.nodes.push(route, {
+    ...route,
+    id: "slash-route",
+    endpoint: { ...route.endpoint!, path: "/entries/" },
+  });
+  const request: BoundaryRequest = {
+    from: snapshot.nodes[0].id,
+    protocol: "http",
+    method: "POST",
+    address: "/entries/",
+    serviceId: route.serviceId,
+    file: "main.ts",
+    line: 1,
+    evidence: "test",
+  };
+  assert.deepEqual(httpResolver.resolve(request, snapshot).targets, ["slash-route"]);
+  snapshot.nodes.at(-1)!.properties = { httpHandlerId: "some-other-handler" };
+  assert.ok(httpResolver.resolve(request, snapshot).applicationEvidence);
+  const scoped = createHttpResolver([], ["/entries"]);
+  assert.ok(
+    scoped.resolve({ ...request, address: "/entries/missing" }, snapshot).applicationEvidence,
+  );
+  assert.equal(
+    scoped.resolve({ ...request, address: "/entries-new" }, snapshot).applicationEvidence,
+    undefined,
+  );
 });
