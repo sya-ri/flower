@@ -1,6 +1,6 @@
 """Infer SQLModel resource dependencies from known model and Session declarations."""
 import ast
-from collections import Counter
+from collections import Counter, defaultdict
 from types import SimpleNamespace
 
 
@@ -8,6 +8,7 @@ def create_rule(c):
     """Keep model instances and Session aliases scoped to one analyzer invocation."""
     tables, models, queries, sessions, stack = {}, {}, {}, set(), []
     writes = Counter()
+    context_names, linear_names = set(), set()
 
     def sqlmodel_class(path, node, seen=None):
         """Follow local base classes to a SQLModel import without importing the target."""
@@ -111,7 +112,7 @@ def create_rule(c):
         sessions.discard(target.id)
         queries.pop(target.id, None)
         models.pop(target.id, None)
-        if not isinstance(context, ast.Call) or writes[target.id] != 1:
+        if not isinstance(context, ast.Call) or target.id not in context_names:
             return
         if session_type(path, context.func):
             sessions.add(target.id)
@@ -131,6 +132,11 @@ def create_rule(c):
         yielded = annotation.slice.elts[0] if isinstance(annotation.slice, ast.Tuple) and annotation.slice.elts else annotation.slice
         if session_type(origin, yielded):
             sessions.add(target.id)
+
+    def unbind_context(path, item):
+        """Discard session ownership when leaving its managed context."""
+        if isinstance(item.optional_vars, ast.Name):
+            sessions.discard(item.optional_vars.id)
 
     def model(path, node):
         """Identify a declared table or an instance produced by known model and Session operations."""
@@ -170,12 +176,38 @@ def create_rule(c):
         queries.clear()
         stack.clear()
         writes.clear()
+        context_names.clear()
+        linear_names.clear()
+
+    def binding_suites(node):
+        """Count writes and identify repeated declarations within a single statement suite."""
+        sites, context_writes = defaultdict(list), Counter()
+        for target in ast.walk(node):
+            if not isinstance(target, ast.Name) or not isinstance(target.ctx, (ast.Store, ast.Del)):
+                continue
+            name = target.id
+            writes[name] += 1
+            parent = c.parents.get(id(target))
+            if c.variable_scope(target) is not node:
+                continue
+            if isinstance(parent, ast.withitem) and parent.optional_vars is target:
+                context_writes[name] += 1
+            if isinstance(parent, (ast.Assign, ast.AnnAssign)):
+                block = c.parents.get(id(parent))
+                for field, statements in ast.iter_fields(block) if block is not None else ():
+                    if isinstance(statements, list) and parent in statements:
+                        sites[name].append((id(block), field))
+                        break
+        context_names.update(name for name, count in context_writes.items() if count == writes[name])
+        linear_names.update(name for name, items in sites.items() if len(items) == writes[name] and len(set(items)) == 1)
 
     def enter_function(path, node):
         """Preserve captured aliases and apply the function's parameter annotations."""
-        stack.append((dict(models), dict(queries), set(sessions), writes.copy()))
+        stack.append((dict(models), dict(queries), set(sessions), writes.copy(), set(context_names), set(linear_names)))
         writes.clear()
-        writes.update(item.id for item in ast.walk(node) if isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)))
+        context_names.clear()
+        linear_names.clear()
+        binding_suites(node)
         for name in writes:
             queries.pop(name, None)
             sessions.discard(name)
@@ -193,8 +225,8 @@ def create_rule(c):
 
     def leave_function(path, node):
         """Restore the aliases owned by the surrounding lexical scope."""
-        outer_models, outer_queries, outer_sessions, outer_writes = stack.pop()
-        for current, outer in ((models, outer_models), (queries, outer_queries), (sessions, outer_sessions), (writes, outer_writes)):
+        outer_models, outer_queries, outer_sessions, outer_writes, outer_context, outer_linear = stack.pop()
+        for current, outer in ((models, outer_models), (queries, outer_queries), (sessions, outer_sessions), (writes, outer_writes), (context_names, outer_context), (linear_names, outer_linear)):
             current.clear()
             current.update(outer)
 
@@ -213,8 +245,8 @@ def create_rule(c):
                 if writes[target.id] <= 1:
                     if is_session:
                         sessions.add(target.id)
-                    if query:
-                        queries[target.id] = query
+                if query and (writes[target.id] <= 1 or target.id in linear_names):
+                    queries[target.id] = query
 
     def call(path, node, owner):
         """Emit query and Session resource evidence while avoiding unrelated get/add methods."""
@@ -241,4 +273,4 @@ def create_rule(c):
                 return True
         return False
 
-    return SimpleNamespace(prepare=prepare, begin_file=begin_file, enter_function=enter_function, leave_function=leave_function, assign=assign, bind_context=bind_context, call=call)
+    return SimpleNamespace(prepare=prepare, begin_file=begin_file, enter_function=enter_function, leave_function=leave_function, assign=assign, bind_context=bind_context, unbind_context=unbind_context, call=call)

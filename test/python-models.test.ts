@@ -73,6 +73,16 @@ async def write_with_scope():
     async with scope() as connection:
         await connection.execute(statement=update(Entry).values(id=2))
 
+async def repeat():
+    async with scope() as connection:
+        await connection.exec(select(Entry))
+    async with scope() as connection:
+        query = select(Entry)
+        await connection.exec(query)
+        query = update(Entry).values(id=2)
+        await connection.execute(query)
+    await connection.exec(select(Entry))
+
 async def opaque(session: AsyncSession, other, condition):
     query = select(Entry)
     if condition:
@@ -90,12 +100,14 @@ async def opaque(session: AsyncSession, other, condition):
     (edge) => edge.evidence === "sqlmodel-statement-execution",
   );
   assert.deepEqual(
-    executions.map((edge) => [
-      snapshot.nodes.find((node) => node.id === edge.from)?.label,
-      edge.kind,
-    ]),
+    executions
+      .map((edge) => [snapshot.nodes.find((node) => node.id === edge.from)?.label, edge.kind])
+      .sort(),
     [
       ["read", "read"],
+      ["repeat", "read"],
+      ["repeat", "read"],
+      ["repeat", "write"],
       ["write_with_scope", "write"],
     ],
   );
@@ -114,5 +126,12 @@ async def opaque(session: AsyncSession, other, condition):
     snapshot.unresolved.some(
       (call) => call.from === opaque?.id && call.expression === "other.exec",
     ),
+  );
+  const repeat = snapshot.nodes.find((node) => node.label === "repeat");
+  assert.equal(
+    snapshot.unresolved.filter(
+      (call) => call.from === repeat?.id && call.expression === "connection.exec",
+    ).length,
+    1,
   );
 });
