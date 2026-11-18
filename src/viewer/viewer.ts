@@ -30,6 +30,13 @@ const kindLabels: Record<NodeKind, string> = {
 };
 
 /**
+ * Preserve the runtime label in lists and connection badges as well as the diagram.
+ */
+function kindLabel(node: GraphNode): string {
+  return node.properties?.runtimeDestination === true ? "実行時に決定" : kindLabels[node.kind];
+}
+
+/**
  * Built-in execution labels remain readable; add-on runtime names pass through.
  */
 function runtimeLabel(runtime: string): string {
@@ -826,7 +833,7 @@ function select(id: string) {
           : item.from === id && item.to === related.id,
       )!;
       relation.textContent =
-        edge.kind === "read" ? "READ" : edge.kind === "write" ? "WRITE" : kindLabels[related.kind];
+        edge.kind === "read" ? "READ" : edge.kind === "write" ? "WRITE" : kindLabel(related);
       const label = document.createElement("span");
       label.textContent = related.label;
       button.append(relation, label);
@@ -910,7 +917,7 @@ function fillGroupItems(container: HTMLElement, nodes: GraphNode[]) {
     context.className = "relation";
     context.textContent =
       container.id === "members" || ["store", "external", "boundary"].includes(node.kind)
-        ? kindLabels[node.kind]
+        ? kindLabel(node)
         : (snapshot.services.find((item) => item.id === node.serviceId)?.name ?? node.projectId);
     const label = document.createElement("span");
     label.textContent = displayLabel(node);
@@ -1123,7 +1130,7 @@ function updateSearch() {
     button.tabIndex = -1;
     const kind = document.createElement("span");
     kind.className = "kind";
-    kind.textContent = kindLabels[node.kind];
+    kind.textContent = kindLabel(node);
     const label = document.createElement("span");
     label.className = "result-label";
     label.textContent = node.label;
