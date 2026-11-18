@@ -135,6 +135,7 @@ export function parseFragment(response: unknown, context: AnalysisContext): Anal
     ],
     diagnostics: fragment.diagnostics,
     unresolved: fragment.unresolved,
+    callBoundaries: fragment.callBoundaries,
     coverage: { files: 0, analyzed: 0, languages: {} },
   });
   const nodeIds = new Set(combinedNodes.map((node) => node.id));
@@ -150,6 +151,8 @@ export function parseFragment(response: unknown, context: AnalysisContext): Anal
         typeof request.method === "string" &&
         typeof request.address === "string" &&
         typeof request.evidence === "string" &&
+        (request.runtimeDestinationEvidence === undefined ||
+          typeof request.runtimeDestinationEvidence === "string") &&
         context.services.some((service) => service.id === request.serviceId) &&
         (request.targetServiceId === undefined ||
           context.services.some((service) => service.id === request.targetServiceId)) &&

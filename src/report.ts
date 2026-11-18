@@ -76,6 +76,7 @@ export function renderReport(
         <label class="method-toggle"><input id="show-functions" type="checkbox">メソッドを表示</label>
         <label class="method-toggle"><input id="hide-disconnected" type="checkbox">つながりのない項目を隠す</label>
         <p id="analysis-coverage" class="analysis-coverage"></p>
+        <button id="explain-analysis" class="analysis-evidence-button" type="button">判定根拠を見る</button>
       </div>
     </div>
     </div>
@@ -92,7 +93,7 @@ export function renderReport(
       </div>
       <button id="close-details" class="tool-button close-button" aria-label="詳細を閉じて選択を解除">閉じる <span aria-hidden="true">×</span></button>
     </div>
-    <div class="source-location"><code id="detail-location"></code><span id="detail-confidence"></span></div>
+    <div class="source-location"><code id="detail-location"></code><span id="detail-confidence"></span><button id="explain-selection" class="analysis-evidence-button" type="button">判定根拠</button></div>
     <div id="connections-panel" class="connections-panel" role="tabpanel" aria-labelledby="connections-tab">
       <section><h2>呼び出し元</h2><div id="incoming" class="connection-items"></div></section>
       <section><h2>呼び出し先</h2><div id="outgoing" class="connection-items"></div></section>
@@ -105,6 +106,13 @@ export function renderReport(
   </section>
   </section>
 </main>
+<dialog id="analysis-evidence" class="analysis-evidence" aria-labelledby="analysis-evidence-title">
+  <div class="settings-heading">
+    <h2 id="analysis-evidence-title">判定根拠</h2>
+    <form method="dialog"><button class="icon-button" type="submit" aria-label="判定根拠を閉じる" autofocus><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></form>
+  </div>
+  <div id="analysis-evidence-groups"></div>
+</dialog>
 <div id="announcement" class="visually-hidden" role="status" aria-live="polite"></div>
 <script id="flower-data" type="application/json">${data}</script>
 <script>${script}</script>

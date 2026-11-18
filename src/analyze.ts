@@ -94,6 +94,7 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     edges: [],
     diagnostics: [...workspace.diagnostics],
     unresolved: [],
+    callBoundaries: [],
     coverage: { files: workspace.files.length, analyzed: 0, languages: {} },
   };
   const requests: BoundaryRequest[] = [];
@@ -122,6 +123,7 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     snapshot.edges.push(...fragment.edges);
     snapshot.diagnostics.push(...fragment.diagnostics);
     snapshot.unresolved.push(...fragment.unresolved);
+    if (fragment.callBoundaries) snapshot.callBoundaries!.push(...fragment.callBoundaries);
     requests.push(...fragment.requests);
     for (const file of fragment.analyzedFiles) analyzed.add(file);
   }
@@ -202,7 +204,7 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     });
   }
   const occurrences = new Set(
-    [...snapshot.edges, ...requests].map((item) =>
+    [...snapshot.edges, ...requests, ...snapshot.callBoundaries!].map((item) =>
       [
         item.from,
         item.file,
@@ -235,6 +237,9 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
       ]),
   );
   snapshot.unresolved = [...unresolved.values()];
+  snapshot.callBoundaries = [
+    ...new Map(snapshot.callBoundaries!.map((item) => [JSON.stringify(item), item])).values(),
+  ];
   snapshot.diagnostics = [
     ...new Map(snapshot.diagnostics.map((item) => [JSON.stringify(item), item])).values(),
   ];

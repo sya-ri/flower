@@ -26,6 +26,8 @@ The proposed disclosure opens only the owner's sidebar entries. Selecting an ent
 
 When a hovered dependency path extends outside the canvas, temporarily pack its visible nodes into the viewport. Preserve the graph-hovered node beneath the pointer, keep architectural column order, and animate the positions and camera for 180 ms using Cytoscape's native `ease-in-out-quart` curve. Leaving restores the original map and camera. Superseding hovers retarget from current positions rather than queueing movements. Keyboard actions remain immediate; coarse pointers do not trigger hover packing, and reduced motion applies the result without spatial animation.
 
+Open analysis evidence from the display settings or the selected flow's details. Each category lists call sites and the evidence used to classify them. The report counts confirmed application gaps and unclassified sites independently. A zero application-gap count is conclusive only when there are no unreviewed sites that could still be application calls.
+
 ## Basis and validation
 
 [NN/g's progressive disclosure guidance](https://www.nngroup.com/articles/progressive-disclosure/) recommends keeping the first level manageable and making access to subsequent detail clear. Applying that guidance to graph data is a design choice, not a measured usability result for FLOWer.

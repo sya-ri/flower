@@ -100,6 +100,9 @@ function boundary(value: unknown, snapshot: Snapshot): BoundaryRequest {
     evidence: field(value, "evidence"),
     file: field(value, "file"),
     line: value.line,
+    ...(typeof value.runtimeDestinationEvidence === "string"
+      ? { runtimeDestinationEvidence: value.runtimeDestinationEvidence }
+      : {}),
     ...(candidates !== undefined ? { candidateTargetIds: candidates } : {}),
     ...(typeof value.targetServiceId === "string"
       ? { targetServiceId: value.targetServiceId }
@@ -208,6 +211,8 @@ export async function configuredResolvers(
         !Array.isArray(value.targets) ||
         !value.targets.every((target: unknown) => typeof target === "string") ||
         (value.reason !== undefined && typeof value.reason !== "string") ||
+        (value.applicationEvidence !== undefined &&
+          typeof value.applicationEvidence !== "string") ||
         (value.external !== undefined && typeof value.external !== "boolean")
       )
         throw new Error("Invalid resolver decision");

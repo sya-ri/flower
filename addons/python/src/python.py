@@ -81,7 +81,7 @@ def lexical_bindings(node):
 
 def analyze(context):
     """Coordinate optional Python rule modules around one language-only AST and symbol index."""
-    result = {key: [] for key in ('nodes', 'edges', 'requests', 'diagnostics', 'unresolved', 'analyzedFiles')}
+    result = {key: [] for key in ('nodes', 'edges', 'requests', 'diagnostics', 'unresolved', 'callBoundaries', 'analyzedFiles')}
     nodes, functions, names, imports, assignments = ({}, {}, {}, {}, {})
     modules, trees, files = ({}, {}, {item['path']: item for item in context['files']})
     projects = {item['id']: item for item in context['projects']}
@@ -363,19 +363,84 @@ def analyze(context):
 
     def standard_call(path, node, imported):
         """Classify interpreter builtins and explicit standard-library namespaces."""
-        if isinstance(node, ast.Name) and path not in wildcard_files and node.id not in all_imports[path] and not bound[path][node.id]:
-            return node.id not in {'eval', 'exec', '__import__'} and callable(getattr(builtins, node.id, None))
+        if unshadowed_builtin(path, node) and node.id not in {'eval', 'exec', '__import__'}:
+            return f'Python builtin {node.id} has no captured lexical shadow.'
         if isinstance(node, ast.Attribute):
-            receiver = node.value
-            native = next((owner for kind, owner in ((ast.List, list), (ast.Tuple, tuple), (ast.Dict, dict), (ast.Set, set)) if isinstance(receiver, kind)), None)
-            if isinstance(receiver, ast.Constant):
-                native = type(receiver.value)
+            native = native_type(path, node.value)
             if native is not None and callable(getattr(native, node.attr, None)):
-                return True
+                return f'The receiver expression constructs a Python {native.__name__}.'
         if imported and '.' in imported:
             root = imported.split('.', 1)[0]
-            return root in sys.stdlib_module_names and root not in captured_roots
-        return False
+            if root in sys.stdlib_module_names and root not in captured_roots:
+                return f'Explicit import {imported} belongs to the interpreter standard library.'
+        return None
+
+    def unshadowed_builtin(path, node):
+        """Check the ownership of an interpreter builtin independently of its behavior."""
+        return (isinstance(node, ast.Name) and path not in wildcard_files and node.id not in all_imports[path]
+                and not bound[path][node.id] and callable(getattr(builtins, node.id, None)))
+
+    def native_type(path, node):
+        """Recognize exact native values constructed by syntax or a builtin type."""
+        for kinds, native in (((ast.List, ast.ListComp), list), ((ast.Dict, ast.DictComp), dict),
+                              ((ast.Set, ast.SetComp), set), ((ast.Tuple,), tuple), ((ast.JoinedStr,), str)):
+            if isinstance(node, kinds):
+                return native
+        if isinstance(node, ast.Constant):
+            return type(node.value)
+        if isinstance(node, ast.Call) and unshadowed_builtin(path, node.func) and node.func.id in ('list', 'dict', 'set', 'tuple', 'str', 'bytes', 'frozenset'):
+            return getattr(builtins, node.func.id)
+        return None
+
+    @cache
+    def local_bindings(path, scope):
+        """Retain values assigned once in the same function and reject competing bindings."""
+        bindings_in_scope, candidates, other_names = Counter(), {}, set()
+        for node in ast.walk(scope):
+            if isinstance(node, ast.Nonlocal):
+                other_names.update(node.names)
+            if variable_scope(node) is not scope:
+                continue
+            name = lexical_bindings(node)
+            if name:
+                bindings_in_scope[name] += 1
+            if isinstance(node, (ast.Global, ast.Nonlocal)):
+                other_names.update(node.names)
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                other_names.update(import_aliases(path, node))
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                if node.value is not None:
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    for target in targets:
+                        if isinstance(target, ast.Name):
+                            candidates[target.id] = (node.value, node.lineno)
+        return {name: item for name, item in candidates.items() if bindings_in_scope[name] == 1 and name not in other_names}
+
+    def local_value(path, node):
+        """Recover a name's single initializer before this exact occurrence."""
+        if not isinstance(node, ast.Name):
+            return None
+        scope = variable_scope(node)
+        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return None
+        initializer = local_bindings(path, scope).get(node.id)
+        return initializer if initializer and initializer[1] < node.lineno else None
+
+    @cache
+    def input_parameters(scope):
+        """Identify caller-supplied values whose name is never rebound in the captured function."""
+        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return frozenset()
+        parameters = {arg.arg for arg in [*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs]}
+        for node in ast.walk(scope):
+            if isinstance(node, ast.Nonlocal):
+                parameters.difference_update(node.names)
+            if variable_scope(node) is scope and not isinstance(node, ast.arg):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    parameters.difference_update(item.asname or item.name.split('.')[0] for item in node.names)
+                else:
+                    parameters.discard(lexical_bindings(node))
+        return frozenset(parameters)
 
     def counts(node):
         """Count syntax metrics while excluding nested implementations from the current function."""
@@ -466,7 +531,7 @@ def analyze(context):
     for path in trees:
         definitions(path, trees[path])
     captured_roots = {module.split('.', 1)[0] for module in modules.values()}
-    shared = SimpleNamespace(context=context, result=result, nodes=nodes, functions=functions, names=names, imports=imports, assignments=assignments, modules=modules, trees=trees, files=files, projects=projects, bindings=bindings, classes=classes, declarations=declarations, span=span, add_node=add_node, edge=edge, qualified=qualified, value=value, symbol=symbol, stable_reference=stable_reference)
+    shared = SimpleNamespace(context=context, result=result, nodes=nodes, functions=functions, names=names, imports=imports, assignments=assignments, modules=modules, trees=trees, files=files, projects=projects, bindings=bindings, classes=classes, declarations=declarations, parents=parents, span=span, add_node=add_node, edge=edge, qualified=qualified, value=value, symbol=symbol, stable_reference=stable_reference, variable_scope=variable_scope, input_parameters=input_parameters)
     for tree in trees.values():
         for parent in ast.walk(tree):
             for child in ast.iter_child_nodes(parent):
@@ -508,6 +573,7 @@ def analyze(context):
                     rule.enter_function(self.path, node)
             for statement in node.body:
                 self.visit(statement)
+
             for rule in reversed(rules):
                 if hasattr(rule, 'leave_function'):
                     rule.leave_function(self.path, node)
@@ -521,6 +587,15 @@ def analyze(context):
                     rule.assign(self.path, node)
             self.generic_visit(node)
 
+        def visit_AnnAssign(self, node):
+            """Provide assignment evidence for annotated values as well as plain assignments."""
+            if node.value is not None:
+                assignment = ast.copy_location(ast.Assign(targets=[node.target], value=node.value), node)
+                for rule in rules:
+                    if hasattr(rule, 'assign'):
+                        rule.assign(self.path, assignment)
+            self.generic_visit(node)
+
         def visit_With(self, node):
             """Make context-manager values available only after their expressions have been visited."""
             for item in node.items:
@@ -530,6 +605,10 @@ def analyze(context):
                         rule.bind_context(self.path, item, isinstance(node, ast.AsyncWith))
             for statement in node.body:
                 self.visit(statement)
+            for item in reversed(node.items):
+                for rule in reversed(rules):
+                    if hasattr(rule, 'unbind_context'):
+                        rule.unbind_context(self.path, item)
 
         visit_AsyncWith = visit_With
 
@@ -565,9 +644,29 @@ def analyze(context):
                 edge(self.owner, target, path, node, 'call', 'python-class-construction', 'inferred')
                 return True
             imported = stable_reference(path, node.func)
-            if standard_call(path, node.func, imported):
+            standard = standard_call(path, node.func, imported)
+            if not standard and isinstance(node.func, ast.Attribute):
+                receiver = local_value(path, node.func.value)
+                native = native_type(path, receiver[0]) if receiver else None
+                if native is not None and callable(getattr(native, node.func.attr, None)):
+                    standard = f'Local {node.func.value.id} is initialized as Python {native.__name__} at {path}:{receiver[1]}.'
+            if standard:
+                root, suffix = reference_root(node.func)
+                target = '.'.join([root, *suffix]) if root else node.func.attr
+                result['callBoundaries'].append({'from': self.owner['id'], 'kind': 'standard-api', 'target': target[:180], 'evidence': standard, **span(path, node)})
                 self.standard_calls += 1
                 return True
+            if (unshadowed_builtin(path, node.func) and node.func.id in ('eval', 'exec') and node.args
+                    and isinstance(node.args[0], ast.Name) and node.args[0].id in input_parameters(variable_scope(node))):
+                result['callBoundaries'].append({'from': self.owner['id'], 'kind': 'runtime-destination', 'target': node.func.id,
+                                                 'evidence': f'Python evaluates source passed in parameter {node.args[0].id}.', **span(path, node)})
+                return True
+            alias = local_value(path, node.func)
+            if alias:
+                target = names.get(stable_reference(path, alias[0], allow_local=True))
+                if target:
+                    edge(self.owner, target, path, node, 'call', 'python-source-alias', 'inferred')
+                    return True
             package_identity = external_package(path, imported)
             if not package_identity and isinstance(node.func, ast.Attribute):
                 target, package_identity = self.member_target(node.func)
@@ -601,6 +700,11 @@ def analyze(context):
                     static = any(isinstance(item, ast.Name) and item.id == 'staticmethod' for item in method.decorator_list)
                     if not static and arguments and (super_receiver or arguments[0].arg == receiver.id):
                         return class_member(f'{modules[path]}.{label}', member, super_receiver), None
+            local = local_value(path, receiver)
+            if local and isinstance(local[0], ast.Call):
+                declaration = source_class(path, local[0].func)
+                if declaration:
+                    return class_member(declaration[0], member), None
             identity = stable_reference(path, receiver, allow_local=True)
             external = library_instance(identity)
             if external:

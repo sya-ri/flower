@@ -449,6 +449,7 @@ button {
 }
 .source-location {
   display: flex;
+  flex-wrap: wrap;
   gap: 24px;
   align-items: center;
   padding: 13px 26px 10px;
@@ -463,6 +464,39 @@ button {
 #detail-confidence {
   margin-left: auto;
   white-space: nowrap;
+}
+.analysis-evidence-button {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.analysis-evidence {
+  width: min(42rem, calc(100% - 2rem));
+  max-height: min(42rem, calc(100% - 2rem));
+  padding: 18px 22px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: Canvas;
+  color: CanvasText;
+  overflow: auto;
+}
+.analysis-evidence::backdrop {
+  background: rgb(19 29 46 / 32%);
+}
+.analysis-evidence details {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+.analysis-evidence summary {
+  padding: 5px 0;
+  cursor: pointer;
+}
+.analysis-evidence li {
+  margin-bottom: 10px;
+}
+.analysis-evidence li > * {
+  display: block;
 }
 .connections-panel {
   overflow: auto;

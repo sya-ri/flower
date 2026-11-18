@@ -456,6 +456,7 @@ export function createTypeScriptAdapter(
      */
     async analyze(workspace) {
       const fragment = emptyFragment();
+      fragment.callBoundaries = [];
       /**
        * Compiler configuration and package metadata affect interpretation without counting as source coverage.
        */
@@ -1676,6 +1677,18 @@ export function createTypeScriptAdapter(
                     "resolved",
                     "typescript-platform-library",
                   );
+                } else {
+                  const declarationFile = callee.getSourceFile();
+                  const declarationLine =
+                    declarationFile.getLineAndCharacterOfPosition(callee.getStart(declarationFile))
+                      .line + 1;
+                  fragment.callBoundaries!.push({
+                    from: owner(node).id,
+                    kind: "standard-api",
+                    target: expressionLabel(node.expression).slice(0, 180),
+                    evidence: `Compiler declaration ${library}:${declarationLine}`,
+                    ...location(node),
+                  });
                 }
                 return;
               }

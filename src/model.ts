@@ -56,6 +56,11 @@ export interface Snapshot {
   unresolved: UnresolvedReference[];
 
   /**
+   * Classified call sites whose implementation or runtime destination lies outside the captured graph.
+   */
+  callBoundaries?: CallBoundary[];
+
+  /**
    * File-level reading coverage, independent of whether every call was resolved.
    */
   coverage: {
@@ -450,6 +455,36 @@ export interface UnresolvedReference extends SourceLocation {
    * Explanation for retaining a call or destination as unresolved.
    */
   reason: string;
+
+  /**
+   * Positive evidence that the missing destination belongs to the captured application.
+   */
+  applicationEvidence?: string;
+}
+
+/**
+ * Portable evidence about a call that need not create an implementation node.
+ */
+export interface CallBoundary extends SourceLocation {
+  /**
+   * Captured definition owning the call site.
+   */
+  from: string;
+
+  /**
+   * A known standard API or a destination selected by runtime input.
+   */
+  kind: "standard-api" | "runtime-destination";
+
+  /**
+   * Callee or destination label without argument bodies.
+   */
+  target: string;
+
+  /**
+   * Source witness explaining the classification.
+   */
+  evidence: string;
 }
 
 /**
@@ -697,10 +732,25 @@ export function parseSnapshot(value: unknown): Snapshot {
         ids.has(item.from as string) &&
         text(item.expression) &&
         text(item.reason) &&
+        (item.applicationEvidence === undefined || text(item.applicationEvidence)) &&
         (item.fallback === undefined || typeof item.fallback === "boolean"),
     )
   )
     throw new Error("Invalid unresolved references");
+  if (
+    value.callBoundaries !== undefined &&
+    (!Array.isArray(value.callBoundaries) ||
+      !value.callBoundaries.every(
+        (item: unknown) =>
+          record(item) &&
+          span(item) &&
+          ids.has(item.from as string) &&
+          (item.kind === "standard-api" || item.kind === "runtime-destination") &&
+          text(item.target) &&
+          text(item.evidence),
+      ))
+  )
+    throw new Error("Invalid call boundaries");
   if (
     value.sources !== undefined &&
     (!record(value.sources) || !Object.values(value.sources).every(text))

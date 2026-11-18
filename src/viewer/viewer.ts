@@ -1,6 +1,6 @@
 import cytoscape from "cytoscape";
 import type { Core, ElementDefinition, Position, StylesheetStyle } from "cytoscape";
-import { neighbors, trace } from "../graph.ts";
+import { boundaryGroups, neighbors, trace } from "../graph.ts";
 import { layoutGraph, routeBelow, viewGroups, viewLayers } from "./layout.ts";
 import { primaryNode, projectView } from "./projection.ts";
 import { createHoverLayout } from "./hover-layout.ts";
@@ -58,6 +58,7 @@ function locationLabel(location: SourceLocation): string {
  * An unresolved internal target must not look like a confirmed external system.
  */
 function unresolvedTarget(node: GraphNode): boolean {
+  if (node.properties?.runtimeDestination === true) return false;
   return (
     node.kind === "boundary" ||
     (node.kind === "external" &&
@@ -70,6 +71,7 @@ function unresolvedTarget(node: GraphNode): boolean {
  * Keep uncertainty visible in the diagram, navigation and selected title.
  */
 function displayLabel(node: GraphNode): string {
+  if (node.properties?.runtimeDestination === true) return `実行時に決定: ${node.label}`;
   return unresolvedTarget(node) ? `未解決: ${node.label}` : node.label;
 }
 
@@ -78,6 +80,70 @@ function displayLabel(node: GraphNode): string {
  */
 function element<T extends HTMLElement = HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
+}
+
+/**
+ * Keep confirmed boundaries and remaining gaps visible as separate rows.
+ */
+const boundaryLabels: Record<keyof ReturnType<typeof boundaryGroups>, string> = {
+  "application-unresolved": "アプリ内の接続先が未解決",
+  unclassified: "接続先の種類を未判定",
+  "standard-api": "標準 API",
+  "external-library": "既知の外部ライブラリ",
+  "runtime-destination": "実行時に決まる接続先",
+};
+
+/**
+ * Open the same evidence browser for the entire workspace or the selected flow.
+ */
+function openBoundaryReport(scope?: ReadonlySet<string>) {
+  const dialog = element<HTMLDialogElement>("analysis-evidence");
+  element("analysis-evidence-title").textContent = scope
+    ? "選択したフローの判定根拠"
+    : "全体の判定根拠";
+  const container = element("analysis-evidence-groups");
+  const groups = boundaryGroups(snapshot, scope);
+  container.replaceChildren();
+  for (const key of Object.keys(boundaryLabels) as (keyof typeof boundaryLabels)[]) {
+    const entries = groups[key];
+    const group = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = `${boundaryLabels[key]}  ${entries.length.toLocaleString("ja-JP")} 件`;
+    group.append(summary);
+    if (entries.length) {
+      const list = document.createElement("ol");
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "analysis-evidence-button";
+      more.textContent = "さらに表示";
+      let shown = 0;
+      /**
+       * Add one page at a time so the complete project does not create thousands of DOM rows.
+       */
+      const appendPage = () => {
+        for (const record of entries.slice(shown, shown + 40)) {
+          const item = document.createElement("li");
+          const target = document.createElement("strong");
+          target.textContent = record.target;
+          const location = document.createElement("code");
+          location.textContent = locationLabel(record);
+          const evidence = document.createElement("span");
+          evidence.textContent = record.evidence;
+          item.append(target, location, evidence);
+          list.append(item);
+        }
+        shown = list.childElementCount;
+        more.hidden = shown === entries.length;
+      };
+      group.addEventListener("toggle", () => {
+        if (group.open && !shown) appendPage();
+      });
+      more.addEventListener("click", appendPage);
+      group.append(list, more);
+    }
+    container.append(group);
+  }
+  dialog.showModal();
 }
 
 /**
@@ -745,6 +811,8 @@ function select(id: string) {
       : inferred
         ? "推定を含む"
         : "定義・参照を特定";
+  if (node.properties?.runtimeDestination === true)
+    element("detail-confidence").textContent = "実行時に決定";
   for (const side of ["up", "down"] as const) {
     const container = element(side === "up" ? "incoming" : "outgoing");
     container.replaceChildren();
@@ -1113,6 +1181,15 @@ function chooseSearch(id: string) {
 
 element("analysis-coverage").textContent =
   `解析済み ${snapshot.coverage.analyzed} / ${snapshot.coverage.files} ファイル ・ 未解決 ${snapshot.unresolved.length}`;
+element("explain-analysis").addEventListener("click", () => openBoundaryReport());
+element("explain-selection").addEventListener("click", () => {
+  if (!pinned) return;
+  const group = groups().find((item) => item.id === pinned);
+  const scope = group
+    ? new Set(group.members.map((item) => item.id))
+    : trace(snapshot, pinned, "down").nodes;
+  openBoundaryReport(scope);
+});
 graph = cytoscape({
   container: element("graph"),
   elements: [],
@@ -1273,6 +1350,7 @@ document.addEventListener("focusin", (event) => {
   if (!(event.target as HTMLElement).closest(".navigation-tools")) setSearch(false);
 });
 document.addEventListener("keydown", (event) => {
+  if (element<HTMLDialogElement>("analysis-evidence").open) return;
   if (event.key === "Escape") {
     if (!element("view-settings").hidden) {
       setSettings(false, true);

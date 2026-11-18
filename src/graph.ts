@@ -1,4 +1,82 @@
-import type { DisplayEdge, GraphEdge, GraphNode, Snapshot } from "./model.ts";
+import type { DisplayEdge, GraphEdge, GraphNode, Snapshot, SourceLocation } from "./model.ts";
+
+/**
+ * A report row ties one classification to a call site and its proof.
+ */
+interface CallSiteEvidence extends SourceLocation {
+  /**
+   * Definition owning the occurrence.
+   */
+  from: string;
+
+  /**
+   * Callee or destination label shown in the report.
+   */
+  target: string;
+
+  /**
+   * Recorded source or declaration evidence.
+   */
+  evidence: string;
+}
+
+/**
+ * Count classifications independently so an unclassified call cannot disappear into a known boundary.
+ */
+export function boundaryGroups(snapshot: Snapshot, scope?: ReadonlySet<string>) {
+  const groups = {
+    "application-unresolved": [],
+    unclassified: [],
+    "standard-api": [],
+    "external-library": [],
+    "runtime-destination": [],
+  } as Record<
+    | "application-unresolved"
+    | "unclassified"
+    | "standard-api"
+    | "external-library"
+    | "runtime-destination",
+    CallSiteEvidence[]
+  >;
+  for (const boundary of snapshot.callBoundaries ?? []) {
+    if (!scope || scope.has(boundary.from)) groups[boundary.kind].push(boundary);
+  }
+  for (const reference of snapshot.unresolved) {
+    if (scope && !scope.has(reference.from)) continue;
+    const key = reference.applicationEvidence ? "application-unresolved" : "unclassified";
+    groups[key].push({
+      ...reference,
+      target: reference.expression,
+      evidence: reference.applicationEvidence
+        ? `${reference.applicationEvidence} ${reference.reason}`
+        : reference.reason,
+    });
+  }
+  const libraries = new Map(
+    snapshot.nodes
+      .filter(
+        (node) =>
+          node.kind === "external" &&
+          typeof node.properties?.libraryModule === "string" &&
+          node.properties.implementationCaptured === false,
+      )
+      .map((node) => [node.id, node]),
+  );
+  for (const edge of snapshot.edges) {
+    if (scope && !scope.has(edge.from)) continue;
+    const target = libraries.get(edge.to);
+    if (!target) continue;
+    const key = target.properties?.standardLibrary ? "standard-api" : "external-library";
+    const provider = target.properties?.declarationPackage ?? target.properties?.libraryModule;
+    const version = target.properties?.declarationVersion;
+    groups[key].push({
+      ...edge,
+      target: target.label,
+      evidence: `${edge.evidence ?? "library reference"} · ${provider}${version ? `@${version}` : ""}`,
+    });
+  }
+  return groups;
+}
 
 /**
  * Older snapshots recorded the endpoint protocol as the relationship kind.
@@ -208,6 +286,9 @@ export function inspect(snapshot: Snapshot) {
     coverage: snapshot.coverage,
     diagnostics: snapshot.diagnostics,
     unresolved: snapshot.unresolved.length,
+    callClassification: Object.fromEntries(
+      Object.entries(boundaryGroups(snapshot)).map(([key, items]) => [key, items.length]),
+    ),
     unresolvedByReason: unresolvedSummary(snapshot),
     symbols: snapshot.nodes
       .filter((node) => node.metrics)

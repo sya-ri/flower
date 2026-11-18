@@ -28,6 +28,11 @@ export interface RequestResolver {
     reason?: string;
 
     /**
+     * Justification for treating a failed match as an application destination.
+     */
+    applicationEvidence?: string;
+
+    /**
      * Explicit protocol evidence that the destination is external to the analyzed system.
      */
     external?: boolean;
@@ -78,7 +83,11 @@ export function linkRequests(
       if (!source) throw new Error(`Request source is missing: ${request.from}`);
       const address = publicAddress(request.address);
       const kind = resolution.external ? "external" : "boundary";
-      const id = `${kind}:${request.protocol}:${request.method}:${address}:${request.serviceId}`;
+      const runtime =
+        !resolution.external && !resolution.applicationEvidence
+          ? request.runtimeDestinationEvidence
+          : undefined;
+      const id = `${kind}:${request.protocol}:${request.method}:${address}:${request.serviceId}${runtime ? ":runtime" : ""}`;
       if (!byId.has(id)) {
         const node: GraphNode = {
           id,
@@ -95,6 +104,7 @@ export function linkRequests(
             protocol: request.protocol,
             address,
             resolution: resolution.reason ?? "unresolved",
+            ...(runtime ? { runtimeDestination: true } : {}),
             sourceRole: "reference",
           },
         };
@@ -102,13 +112,29 @@ export function linkRequests(
         byId.set(id, node);
       }
       targets = [id];
-      if (!resolution.external)
+      const occurrence = {
+        from: request.from,
+        file: request.file,
+        line: request.line,
+        column: request.column,
+        endLine: request.endLine,
+        endColumn: request.endColumn,
+      };
+      if (runtime) {
+        (snapshot.callBoundaries ??= []).push({
+          ...occurrence,
+          kind: "runtime-destination",
+          target: `${request.protocol}:${request.method} ${address}`,
+          evidence: runtime,
+        });
+      } else if (!resolution.external)
         snapshot.unresolved.push({
-          from: request.from,
-          file: request.file,
-          line: request.line,
+          ...occurrence,
           expression: `${request.protocol}:${request.method} ${address}`,
           reason: resolution.reason ?? "unresolved-request",
+          ...(resolution.applicationEvidence
+            ? { applicationEvidence: resolution.applicationEvidence }
+            : {}),
         });
     }
     for (const target of targets) {

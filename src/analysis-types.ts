@@ -67,6 +67,11 @@ export interface BoundaryRequest extends SourceLocation {
   address: string;
 
   /**
+   * Explain which runtime input supplies a destination when its implementation cannot be linked.
+   */
+  runtimeDestinationEvidence?: string;
+
+  /**
    * Owning deployment identity used for grouping and request resolution.
    */
   serviceId: string;
@@ -91,6 +96,11 @@ export interface BoundaryRequest extends SourceLocation {
  * The fragment boundary contains portable evidence, never parser-owned AST nodes.
  */
 export interface AnalysisFragment {
+  /**
+   * Classified call occurrences that do not need additional graph nodes.
+   */
+  callBoundaries?: import("./model.ts").CallBoundary[];
+
   /**
    * Overlay analyzers can annotate previously registered definitions without duplicating their identities.
    */
