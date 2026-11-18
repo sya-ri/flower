@@ -47,6 +47,12 @@ test.beforeAll(async () => {
     resolvers: [createHttpResolver([], ["/api"])],
     details: true,
   });
+  snapshot.diagnostics.push({
+    code: "TEST_ROUTE_DIAGNOSTIC",
+    file: "api/main.ts",
+    line: 2,
+    message: "A captured route requires review.",
+  });
   const assets = {
     script: await readFile("dist/assets/viewer.js", "utf8"),
     style: await readFile("dist/assets/viewer.css", "utf8"),
@@ -345,6 +351,25 @@ test("collapsed sidebar leaves no rail; settings open above the bottom-right but
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+test("diagnostic locations open the corresponding lines only when code is included", async ({
+  page,
+}) => {
+  for (const report of ["normal.html", "details.html"]) {
+    await page.goto(pathToFileURL(join(root, report)).href);
+    await page.getByRole("button", { name: "表示設定", exact: true }).click();
+    await page.getByRole("button", { name: "判定根拠を見る" }).click();
+    await page.locator("#analysis-diagnostics-label").click();
+    const diagnostic = page.getByRole("listitem").filter({ hasText: "TEST_ROUTE_DIAGNOSTIC" });
+    await expect(diagnostic).toContainText("api/main.ts:2");
+    await expect(diagnostic).toContainText("A captured route requires review.");
+    if (report === "details.html") {
+      await diagnostic.locator("summary").click();
+      await expect(diagnostic.locator("pre")).toBeVisible();
+      await expect(diagnostic.locator("pre")).toContainText("2  app.get('/api/items'");
+    } else await expect(diagnostic.locator("pre")).toHaveCount(0);
+  }
+});
+
 test("analysis evidence keeps the settings control available and returns keyboard focus", async ({
   page,
 }) => {
@@ -354,7 +379,7 @@ test("analysis evidence keeps the settings control available and returns keyboar
   await opener.click();
   const dialog = page.getByRole("dialog", { name: "全体の判定根拠" });
   await expect(dialog).toBeVisible();
-  await expect(dialog.locator("summary")).toHaveCount(6);
+  await expect(dialog.locator("#analysis-evidence-groups summary")).toHaveCount(6);
   const missing = dialog.locator("summary").filter({ hasText: "対応する API 定義が見つからない" });
   await expect(missing).toContainText("1 件");
   await missing.click();

@@ -138,6 +138,12 @@ function openBoundaryReport(scope?: ReadonlySet<string>, target?: string) {
   const container = element("analysis-evidence-groups");
   const groups = boundaryGroups(snapshot, scope);
   container.replaceChildren();
+  const diagnostics = element<HTMLDetailsElement>("analysis-diagnostics");
+  diagnostics.hidden = !!scope || snapshot.diagnostics.length === 0;
+  diagnostics.open = false;
+  element("analysis-diagnostics-list").replaceChildren();
+  element("analysis-diagnostics-label").textContent =
+    `解析診断  ${snapshot.diagnostics.length.toLocaleString("ja-JP")} 件`;
   for (const key of Object.keys(boundaryLabels) as (keyof typeof boundaryLabels)[]) {
     const entries = target ? groups[key].filter((item) => item.target === target) : groups[key];
     const group = document.createElement("details");
@@ -179,6 +185,57 @@ function openBoundaryReport(scope?: ReadonlySet<string>, target?: string) {
   }
   dialog.showModal();
 }
+
+/**
+ * Lists are paged independently so diagnostics do not expand the graph or load omitted code.
+ */
+function showDiagnosticPage() {
+  const list = element("analysis-diagnostics-list");
+  for (const diagnostic of snapshot.diagnostics.slice(
+    list.childElementCount,
+    list.childElementCount + 40,
+  )) {
+    const item = document.createElement("li");
+    const label = document.createElement("strong");
+    label.textContent = diagnostic.code;
+    item.append(label);
+    if (diagnostic.file) {
+      const location = document.createElement("code");
+      location.textContent = diagnostic.line
+        ? `${diagnostic.file}:${diagnostic.line}`
+        : diagnostic.file;
+      const source = diagnostic.line && snapshot.sources?.[diagnostic.file];
+      if (source) {
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        const excerpt = document.createElement("pre");
+        const lines = source.split("\n");
+        const start = Math.max(0, diagnostic.line! - 3);
+        excerpt.textContent = lines
+          .slice(start, diagnostic.line! + 2)
+          .map((text, index) => `${index + start + 1}  ${text}`)
+          .join("\n");
+        summary.append(location);
+        details.append(summary, excerpt);
+        item.append(details);
+      } else item.append(location);
+    }
+    const message = document.createElement("span");
+    message.textContent = diagnostic.message;
+    item.append(message);
+    list.append(item);
+  }
+  element("more-diagnostics").hidden = list.childElementCount >= snapshot.diagnostics.length;
+}
+
+element<HTMLDetailsElement>("analysis-diagnostics").addEventListener("toggle", (event) => {
+  if (
+    (event.currentTarget as HTMLDetailsElement).open &&
+    !element("analysis-diagnostics-list").children.length
+  )
+    showDiagnosticPage();
+});
+element("more-diagnostics").addEventListener("click", showDiagnosticPage);
 
 /**
  * Reserve space for the expanded sidebar and preserve any pinned path.

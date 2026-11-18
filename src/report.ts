@@ -112,6 +112,11 @@ export function renderReport(
     <form method="dialog"><button class="icon-button" type="submit" aria-label="判定根拠を閉じる" autofocus><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></form>
   </div>
   <div id="analysis-evidence-groups"></div>
+  <details id="analysis-diagnostics" hidden>
+    <summary id="analysis-diagnostics-label">解析診断</summary>
+    <ol id="analysis-diagnostics-list"></ol>
+    <button id="more-diagnostics" class="analysis-evidence-button" type="button">さらに表示</button>
+  </details>
 </dialog>
 <div id="announcement" class="visually-hidden" role="status" aria-live="polite"></div>
 <script id="flower-data" type="application/json">${data}</script>
