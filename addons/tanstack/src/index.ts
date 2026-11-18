@@ -21,6 +21,16 @@ export function tanstackRules(c: TypeScriptContext): TypeScriptRule {
      * Route contexts and complete environment builders preserve independent source alternatives.
      */
     resolveValue(node, path) {
+      if (ts.isCallExpression(node) && path[0] === "fetch" && node.arguments.length === 1) {
+        const imported = c.imported(node.expression);
+        if (
+          imported?.name === "createServerEntry" &&
+          ["@tanstack/react-start/server", "@tanstack/react-start/server-entry"].includes(
+            imported.module,
+          )
+        )
+          return c.values(node.arguments[0], path);
+      }
       return contexts.resolveValue?.(node, path) ?? isomorphic(node, path);
     },
     /**

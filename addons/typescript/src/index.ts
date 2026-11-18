@@ -107,6 +107,11 @@ export interface TypeScriptContext {
   moduleExport(node: ts.CallExpression, name: string): GraphNode | undefined;
 
   /**
+   * Find a captured constant or default expression exported by a literal dynamic import.
+   */
+  moduleExportValue(node: ts.CallExpression, name: string): ts.Expression | undefined;
+
+  /**
    * Follow captured source arguments and object values while retaining their supplying callers.
    */
   values(node: ts.Node, path?: readonly string[]): SourceValue[] | undefined;
@@ -1267,6 +1272,27 @@ export function createTypeScriptAdapter(
         }
       };
       const resolvingLibraryValues = new Set<ts.Node>();
+
+      /**
+       * Preserve both the public export and its aliased declaration in the owning compiler scope.
+       */
+      const literalExport = (node: ts.CallExpression, name: string) => {
+        if (
+          node.expression.kind !== ts.SyntaxKind.ImportKeyword ||
+          !node.arguments[0] ||
+          !ts.isStringLiteralLike(node.arguments[0])
+        )
+          return;
+        const checker = checkers.get(node.getSourceFile());
+        const type = checker?.getAwaitedType(checker.getTypeAtLocation(node));
+        const exported = type?.getProperty(name);
+        if (!exported) return;
+        const symbol =
+          exported.flags & ts.SymbolFlags.Alias ? checker!.getAliasedSymbol(exported) : exported;
+        const declaration = symbol.declarations?.find(implemented) ?? symbol.valueDeclaration;
+        return { exported, declaration: declaration && canonical(declaration) };
+      };
+
       const context: TypeScriptContext = {
         workspace,
         files: [...parsed.values()],
@@ -1380,20 +1406,10 @@ export function createTypeScriptAdapter(
          * Module exports use the captured compiler graph and preserve workspace source ownership.
          */
         moduleExport(node, name) {
-          if (
-            node.expression.kind !== ts.SyntaxKind.ImportKeyword ||
-            !node.arguments[0] ||
-            !ts.isStringLiteralLike(node.arguments[0])
-          )
-            return;
-          const checker = checkers.get(node.getSourceFile());
-          const type = checker?.getAwaitedType(checker.getTypeAtLocation(node));
-          let symbol = type?.getProperty(name);
-          const exported = symbol;
-          if (symbol && symbol.flags & ts.SymbolFlags.Alias)
-            symbol = checker!.getAliasedSymbol(symbol);
-          const declaration = symbol?.declarations?.find(implemented) ?? symbol?.valueDeclaration;
-          const captured = declaration ? target(canonical(declaration)) : undefined;
+          const resolved = literalExport(node, name);
+          if (!resolved) return;
+          const { exported, declaration } = resolved;
+          const captured = declaration ? target(declaration) : undefined;
           if (captured) return captured;
           for (const item of exported?.declarations ?? []) {
             if (!sourceByPath.has(resolve(item.getSourceFile().fileName))) continue;
@@ -1401,6 +1417,23 @@ export function createTypeScriptAdapter(
               "name" in item && item.name ? context.dependency(item.name as ts.Node) : undefined;
             if (value) return value;
           }
+        },
+        /**
+         * Let the ordinary value resolver inspect captured SDK values and wrapped objects without importing them.
+         */
+        moduleExportValue(node, name) {
+          const declaration = literalExport(node, name)?.declaration;
+          if (!declaration || !parsed.has(resolve(declaration.getSourceFile().fileName))) return;
+          if (ts.isExportAssignment(declaration) && !declaration.isExportEquals)
+            return declaration.expression;
+          if (
+            ts.isVariableDeclaration(declaration) &&
+            ts.isIdentifier(declaration.name) &&
+            declaration.initializer &&
+            ts.isVariableDeclarationList(declaration.parent) &&
+            declaration.parent.flags & ts.NodeFlags.Const
+          )
+            return declaration.name;
         },
         /**
          * Source value flow is shared with framework add-ons without exposing compiler execution.

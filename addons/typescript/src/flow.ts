@@ -470,6 +470,76 @@ export function sourceValues(
   }
 
   /**
+   * Recover positional destructuring only when every step has a static key and no default or rest.
+   */
+  function bindingSource(
+    binding: ts.BindingElement,
+    path: readonly string[],
+    seen: Set<string>,
+  ): SourceValue[] | undefined {
+    if (binding.dotDotDotToken || binding.initializer) return;
+    const pattern = binding.parent;
+    const key = ts.isArrayBindingPattern(pattern)
+      ? String(pattern.elements.indexOf(binding))
+      : name(binding.propertyName ?? binding.name);
+    if (key === undefined) return;
+    const parent = pattern.parent;
+    const nested = [key, ...path];
+    if (ts.isBindingElement(parent)) return bindingSource(parent, nested, seen);
+    if (ts.isParameter(parent)) return parameter(parent, nested, seen);
+    if (ts.isVariableDeclaration(parent) && immutable(parent) && parent.initializer)
+      return resolve(parent.initializer, nested, seen);
+  }
+
+  /**
+   * Native Promise.all preserves literal input positions after fulfillment.
+   * Reject local implementations, captured method overrides, and arrays with unknown positions.
+   */
+  function fulfilledTupleElement(call: ts.CallExpression, key: string): ts.Expression | undefined {
+    const expression = call.expression;
+    if (
+      !ts.isPropertyAccessExpression(expression) ||
+      !ts.isIdentifier(expression.expression) ||
+      expression.expression.text !== "Promise" ||
+      expression.name.text !== "all" ||
+      call.arguments.length !== 1 ||
+      !/^(0|[1-9][0-9]*)$/.test(key) ||
+      runtimeMemberWrites(expression)
+    )
+      return;
+    const declaration = c.declaration(expression);
+    if (
+      !declaration ||
+      !ts.isMethodSignature(declaration) ||
+      !ts.isInterfaceDeclaration(declaration.parent) ||
+      declaration.parent.name.text !== "PromiseConstructor"
+    )
+      return;
+    const provider = c.declarationProvider(declaration);
+    const promise = c.declaration(expression.expression);
+    const constructorProvider = promise && c.declarationProvider(promise);
+    if (
+      !provider?.standard ||
+      !provider.name.startsWith("lib.") ||
+      !promise ||
+      !ts.isVariableDeclaration(promise) ||
+      !constructorProvider?.standard ||
+      !constructorProvider.name.startsWith("lib.")
+    )
+      return;
+    let array = call.arguments[0];
+    while (
+      ts.isParenthesizedExpression(array) ||
+      ts.isAsExpression(array) ||
+      ts.isSatisfiesExpression(array)
+    )
+      array = array.expression;
+    if (!ts.isArrayLiteralExpression(array) || array.elements.some(ts.isSpreadElement)) return;
+    const element = array.elements[Number(key)];
+    return element && !ts.isOmittedExpression(element) ? element : undefined;
+  }
+
+  /**
    * Preserve only supported immutable paths; cycles and unknown branches remain explicit gaps.
    */
   function resolve(
@@ -579,6 +649,8 @@ export function sourceValues(
           : undefined;
       }
       if (binding && ts.isParameter(binding)) return parameter(binding, path, visited);
+      if (binding && ts.isBindingElement(binding) && !binding.initializer)
+        return bindingSource(binding, path, visited);
       if (
         binding &&
         ts.isBindingElement(binding) &&
@@ -593,6 +665,16 @@ export function sourceValues(
           return resolve(container.initializer, [key, ...path], visited);
       }
       if (ts.isCallExpression(node)) {
+        if (awaited && path.length) {
+          if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+            const exported = c.moduleExport(node, path[0]);
+            if (exported && path.length === 1) return [{ node, target: exported }];
+            const value = c.moduleExportValue(node, path[0]);
+            return value && resolve(value, path.slice(1), visited);
+          }
+          const element = fulfilledTupleElement(node, path[0]);
+          if (element) return resolve(element, path.slice(1), visited, true);
+        }
         const direct = c.target(node.expression);
         const callees = direct
           ? [{ node: node.expression, target: direct }]
