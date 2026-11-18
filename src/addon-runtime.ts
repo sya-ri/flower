@@ -221,6 +221,7 @@ export async function configuredResolvers(
         (value.applicationEvidence !== undefined &&
           typeof value.applicationEvidence !== "string") ||
         (value.evidence !== undefined && typeof value.evidence !== "string") ||
+        (value.confidence !== undefined && value.confidence !== "candidate") ||
         (value.external !== undefined && typeof value.external !== "boolean")
       )
         throw new Error("Invalid resolver decision");

@@ -125,7 +125,7 @@ For a captured client, replace `module` with a workspace-relative `file` and nam
 
 ## Gateway rewrites
 
-Pass `--rewrite-config rewrites.json` to `flower-http`, or pass the rewrites array as the third argument to `createHttpResolver`. A source template can capture named path segments and a terminal `{rest*}` tail. A new variable in the destination describes a segment supplied by the gateway. Set `origin` to the gateway's exact origin for absolute URLs. Rules without an origin match relative requests.
+Pass `--rewrite-config rewrites.json` to `flower-http`, or pass the rewrites array as the third argument to `createHttpResolver`. A source template can capture named path segments and a terminal `{rest*}` tail. A new variable in the destination describes a segment supplied by the gateway. Set `origin` to the gateway's exact origin for absolute URLs. Rules without an origin accept relative requests or a captured path after an opaque URL base.
 
 ```json
 {
@@ -138,6 +138,8 @@ Pass `--rewrite-config rewrites.json` to `flower-http`, or pass the rewrites arr
   ]
 }
 ```
+
+Enable `--suffix-match` or the fourth argument of `createHttpResolver` to inspect candidate links when a prefix is unknown. The resolver requires compatible verbs and at least two matching literal path segments. It retains every compatible route as a `candidate` edge and keeps the original request gap, with a separate reason when more than one route matches.
 
 ## Available packages
 

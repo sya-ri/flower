@@ -23,11 +23,19 @@ const args = process.argv.slice(2);
  */
 let rewrites: HttpRewrite[] | undefined;
 
-for (let index = 0; index < args.length; index += 2) {
-  const value = args[index + 1];
-  if (args[index] === "--external-origin" && value) origins.push(value);
-  else if (args[index] === "--application-path" && value) applicationPaths.push(value);
-  else if (args[index] === "--rewrite-config" && value && !rewrites) {
+/** Permit explicit suffix candidates only when requested. */
+let suffixMatch = false;
+
+for (let index = 0; index < args.length; index++) {
+  const flag = args[index];
+  if (flag === "--suffix-match") {
+    suffixMatch = true;
+    continue;
+  }
+  const value = args[++index];
+  if (flag === "--external-origin" && value) origins.push(value);
+  else if (flag === "--application-path" && value) applicationPaths.push(value);
+  else if (flag === "--rewrite-config" && value && !rewrites) {
     const config: unknown = JSON.parse(await readFile(value, "utf8"));
     if (
       !config ||
@@ -39,7 +47,7 @@ for (let index = 0; index < args.length; index += 2) {
     rewrites = config.rewrites;
   } else
     throw new Error(
-      "Usage: flower-http [--external-origin https://service.example] [--application-path /api] [--rewrite-config rewrites.json]",
+      "Usage: flower-http [--external-origin https://service.example] [--application-path /api] [--rewrite-config rewrites.json] [--suffix-match]",
     );
 }
-await serveResolver(createHttpResolver(origins, applicationPaths, rewrites));
+await serveResolver(createHttpResolver(origins, applicationPaths, rewrites, suffixMatch));

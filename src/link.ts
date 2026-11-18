@@ -34,6 +34,11 @@ export interface RequestResolver {
     evidence?: string;
 
     /**
+     * Candidate targets do not establish a destination and leave the original gap visible.
+     */
+    confidence?: "candidate";
+
+    /**
      * Justification for treating a failed match as an application destination.
      */
     applicationEvidence?: string;
@@ -79,12 +84,13 @@ export function linkRequests(
       reason: `unsupported-protocol:${request.protocol}`,
     };
     let targets = resolution.targets;
+    const candidates = new Set(resolution.confidence === "candidate" ? targets : []);
     if (
       request.candidateTargetIds &&
       targets.some((id) => !request.candidateTargetIds!.includes(id))
     )
       throw new Error("Resolver returned a target outside the analyzer's destination scope");
-    if (!targets.length) {
+    if (!targets.length || candidates.size) {
       const source = byId.get(request.from);
       if (!source) throw new Error(`Request source is missing: ${request.from}`);
       const logical =
@@ -134,7 +140,7 @@ export function linkRequests(
         // A shared placeholder may only advertise evidence held by every use of that destination.
         delete previous.properties.missingApiDefinition;
       }
-      targets = [id];
+      targets = [...targets, id];
       const occurrence = {
         from: request.from,
         file: request.file,
@@ -167,7 +173,7 @@ export function linkRequests(
         to: target,
         kind: request.protocol,
         protocol: request.protocol,
-        confidence: "inferred" as const,
+        confidence: candidates.has(target) ? ("candidate" as const) : ("inferred" as const),
         evidence: [request.evidence, resolution.evidence].filter(Boolean).join(" · "),
         invocation: request.invocation,
         file: request.file,

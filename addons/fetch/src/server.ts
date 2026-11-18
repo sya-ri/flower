@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { posix, win32 } from "node:path";
 import { type TypeScriptContext, type TypeScriptRule } from "@flower-code-analysis/typescript";
 import { requestExpression } from "./request.ts";
 
@@ -82,7 +83,11 @@ function contracts(input: unknown): Contract[] {
           ? text(item.module)
           : item.module === undefined &&
             text(item.file) &&
-            /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w./-]+\.[cm]?[jt]sx?$/.test(item.file)) &&
+            !posix.isAbsolute(item.file) &&
+            !win32.parse(item.file).root &&
+            !item.file.includes("\0") &&
+            !item.file.split(/[/\\]/).includes("..") &&
+            /\.[cm]?[jt]sx?$/.test(item.file)) &&
         text(item.export) &&
         (item.pathFrom === undefined
           ? text(item.serviceProperty)
@@ -270,7 +275,7 @@ export function serverHttpRules(c: TypeScriptContext, input?: unknown): TypeScri
         if (
           !selected ||
           (contract.file
-            ? !c.isSourceExport(selected, contract.file, contract.export)
+            ? !c.isSourceExport(selected, contract.file.replaceAll("\\", "/"), contract.export)
             : reference?.module !== contract.module || reference?.name !== contract.export) ||
           (contract.member !== undefined && contract.member !== property?.name.text)
         )

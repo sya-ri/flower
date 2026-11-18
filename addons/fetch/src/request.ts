@@ -258,7 +258,59 @@ function requestValue(
         )
         .join("")
     );
+  if (ts.isConditionalExpression(node)) {
+    const branch = condition(c, node.condition, bindings, visited);
+    if (branch !== undefined)
+      return requestValue(c, branch ? node.whenTrue : node.whenFalse, bindings, visited);
+    const yes = requestValue(c, node.whenTrue, bindings, visited);
+    const no = requestValue(c, node.whenFalse, bindings, visited);
+    return yes === no ? yes : undefined;
+  }
+  if (ts.isCallExpression(node) && !node.arguments.some(ts.isSpreadElement)) {
+    const signature = requestHelper(c, node.expression);
+    const returned = signature && completeFactoryReturns(signature);
+    if (signature && returned?.length) {
+      const supplied = new Map(bindings);
+      signature.parameters.forEach((parameter, index) =>
+        supplied.set(parameter, node.arguments[index] ?? parameter.initializer),
+      );
+      const values = returned.map((expression) => requestValue(c, expression, supplied, visited));
+      if (values.every((value) => value === values[0])) return values[0];
+    }
+  }
   return c.value(node);
+}
+
+/**
+ * Decide only comparisons backed by complete caller-bound literals.
+ */
+function condition(
+  c: TypeScriptContext,
+  input: ts.Expression,
+  bindings: RequestBindings,
+  seen = new Set<ts.Node>(),
+): boolean | undefined {
+  if (seen.has(input)) return;
+  const node = requestExpression(c, input, new Set(), bindings);
+  if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+  if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
+  if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) {
+    const value = condition(c, node.operand, bindings, new Set([...seen, input]));
+    return value === undefined ? undefined : !value;
+  }
+  if (!ts.isBinaryExpression(node)) return;
+  const operator = node.operatorToken.kind;
+  if (
+    operator !== ts.SyntaxKind.EqualsEqualsEqualsToken &&
+    operator !== ts.SyntaxKind.ExclamationEqualsEqualsToken
+  )
+    return;
+  const visited = new Set([...seen, input]);
+  const left = requestValue(c, node.left, bindings, visited);
+  const right = requestValue(c, node.right, bindings, visited);
+  if (left === undefined || right === undefined || /\{(?:param|origin)\}/.test(left + right))
+    return;
+  return operator === ts.SyntaxKind.EqualsEqualsEqualsToken ? left === right : left !== right;
 }
 
 /**
@@ -493,9 +545,10 @@ function requestInput(
     const receiver = requestInput(c, node.expression.expression, visited, bindings);
     return receiver.request ? receiver : {};
   }
-  const address = requestValue(c, node, bindings);
+  const supplied = requestValue(c, node, bindings);
+  const address = supplied?.replace(/^\{param\}(?=\/)/, "{origin}");
   const runtimeDestinationEvidence =
-    address === undefined || /^(?:https?:\/\/)?\{param\}/i.test(address)
+    address === undefined || /^(?:https?:\/\/)?\{(?:param|origin)\}/i.test(address)
       ? environmentOrigin(c, node, bindings)
       : undefined;
   if (runtimeDestinationEvidence) return { address, method: "GET", runtimeDestinationEvidence };
@@ -522,7 +575,11 @@ export function addFetchRequest(
   /**
    * Expand only unresolved values that actually depend on this caller's parameters.
    */
-  const dependent = (owner: ts.SignatureDeclaration, bindings: RequestBindings): boolean => {
+  const dependent = (
+    owner: ts.SignatureDeclaration,
+    bindings: RequestBindings,
+    chain: readonly (ts.CallExpression | ts.NewExpression)[],
+  ): boolean => {
     const seen = new Set<ts.Node>();
     let found = false;
     /**
@@ -552,17 +609,38 @@ export function addFetchRequest(
       if (!ts.isFunctionLike(value)) ts.forEachChild(value, visit);
     };
     for (const argument of node.arguments) visit(argument);
+    for (const call of [node, ...chain])
+      for (
+        let parent: ts.Node | undefined = call.parent;
+        parent && !ts.isFunctionLike(parent);
+        parent = parent.parent
+      )
+        if (
+          ts.isSwitchStatement(parent) ||
+          ts.isIfStatement(parent) ||
+          ts.isConditionalExpression(parent)
+        )
+          visit(ts.isConditionalExpression(parent) ? parent.condition : parent.expression);
     return found;
   };
   /**
    * Exclude statically unreachable switch cases after all caller bindings have been substituted.
    */
   const reachable = (call: ts.Node, bindings: RequestBindings): boolean => {
+    let child: ts.Node = call;
     for (
       let node: ts.Node | undefined = call.parent;
       node && !ts.isFunctionLike(node);
-      node = node.parent
+      child = node, node = node.parent
     ) {
+      if (ts.isIfStatement(node) || ts.isConditionalExpression(node)) {
+        const test = ts.isIfStatement(node) ? node.expression : node.condition;
+        const selected = condition(c, test, bindings);
+        const yes = ts.isIfStatement(node) ? node.thenStatement : node.whenTrue;
+        const no = ts.isIfStatement(node) ? node.elseStatement : node.whenFalse;
+        if ((selected === true && child === no) || (selected === false && child === yes))
+          return false;
+      }
       if (!ts.isCaseClause(node) && !ts.isDefaultClause(node)) continue;
       const block = node.parent;
       if (!ts.isCaseBlock(block) || !ts.isSwitchStatement(block.parent)) continue;
@@ -670,17 +748,10 @@ export function addFetchRequest(
     seen = new Set<ts.SignatureDeclaration>(),
   ): void => {
     const input = requestInput(c, node.arguments[0], new Set(), bindings);
-    const override = methodOverride(c, node.arguments[1], new Set(), bindings);
-    const method = !override.present || override.method === null ? input.method : override.method;
-    const calls = owner && !seen.has(owner) && dependent(owner, bindings) ? c.callSites(owner) : [];
+    const calls =
+      owner && !seen.has(owner) && dependent(owner, bindings, chain) ? c.callSites(owner) : [];
     if (input.runtimeProvided && calls.length) emit(bindings, chain);
-    if (
-      (((input.address !== undefined && !input.address.includes("{param}")) || input.target) &&
-        method !== undefined &&
-        !input.runtimeProvided) ||
-      !calls.length ||
-      !owner
-    ) {
+    if (!calls.length || !owner) {
       emit(bindings, chain);
       return;
     }

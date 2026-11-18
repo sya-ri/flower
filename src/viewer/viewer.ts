@@ -1,6 +1,12 @@
 import cytoscape from "cytoscape";
 import type { Core, ElementDefinition, Position, StylesheetStyle } from "cytoscape";
-import { boundaryGroups, isMissingApiDefinition, neighbors, trace } from "../graph.ts";
+import {
+  boundaryGroups,
+  isMissingApiDefinition,
+  neighbors,
+  trace,
+  unresolvedInScope,
+} from "../graph.ts";
 import { layoutGraph, routeBelow, viewGroups, viewLayers } from "./layout.ts";
 import { primaryNode, projectView } from "./projection.ts";
 import { createHoverLayout } from "./hover-layout.ts";
@@ -891,10 +897,14 @@ function select(id: string) {
   element("detail-runtime").textContent = runtimeLabel(node.runtime);
   element("detail-location").textContent = locationLabel(node);
   const path = trace(snapshot, id, "down");
-  const gaps = callGapLabels(snapshot.unresolved.filter((item) => path.nodes.has(item.from)));
-  const inferred = snapshot.edges.some(
-    (edge) => path.edges.has(edge.id) && edge.confidence === "inferred",
+  const gaps = callGapLabels(
+    snapshot.unresolved.filter((item) => unresolvedInScope(item, path.nodes)),
   );
+  const inferred = snapshot.edges.some(
+    (edge) => path.edges.has(edge.id) && edge.confidence !== "resolved",
+  );
+  if (snapshot.edges.some((edge) => path.edges.has(edge.id) && edge.confidence === "candidate"))
+    gaps.push("接続先候補あり");
   element("detail-confidence").textContent =
     node.properties?.missingApiDefinition === true
       ? missingApiLabel
@@ -1095,7 +1105,7 @@ function selectCallsite(edge: GraphEdge) {
   const evidence = element("callsite-evidence");
   evidence.hidden = !edge.evidence;
   evidence.textContent = edge.evidence
-    ? `${edge.confidence === "inferred" ? "推定" : "特定"} ${edge.evidence}`
+    ? `${edge.confidence === "candidate" ? "候補" : edge.confidence === "inferred" ? "推定" : "特定"} ${edge.evidence}`
     : "";
   const caller = snapshot.nodes.find((node) => node.id === edge.from)!;
   element("detail-project").textContent =

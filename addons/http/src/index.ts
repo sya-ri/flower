@@ -37,12 +37,80 @@ function fitsRouteParameters(path: string, route: string): boolean {
 }
 
 /**
+ * Unbounded prefixes leave a suffix that cannot by itself establish a deployment or route.
+ */
+function knownSuffix(path: string) {
+  const prefix = /^(?:\{(?:param|origin|runtime-origin|dynamic)\})+(?=\/)/.exec(path);
+  const segments = routePattern(prefix ? path.slice(prefix[0].length) : path)
+    .split("/")
+    .filter(Boolean);
+  const raw = (prefix ? path.slice(prefix[0].length) : path).split("/").filter(Boolean);
+  const unknown = raw.lastIndexOf("{dynamic}");
+  return { segments: segments.slice(unknown + 1), partial: !!prefix || unknown >= 0 };
+}
+
+/**
+ * Retain every compatible suffix with at least two matching literal segments.
+ */
+function suffixResolution(
+  request: Parameters<RequestResolver["resolve"]>[0],
+  snapshot: Parameters<RequestResolver["resolve"]>[1],
+  paths: string[],
+  services: string[],
+): ReturnType<RequestResolver["resolve"]> | undefined {
+  const method = request.method.toUpperCase();
+  const inbound = paths.map(knownSuffix);
+  const candidates = new Map<string, number>();
+  for (const target of snapshot.nodes) {
+    const endpoint = target.endpoint;
+    if (
+      endpoint?.protocol !== "http" ||
+      endpoint.path === "*" ||
+      (services.length && !services.includes(target.serviceId)) ||
+      (request.candidateTargetIds && !request.candidateTargetIds.includes(target.id))
+    )
+      continue;
+    const verb = endpoint.method.toUpperCase();
+    if (method && method !== "UNKNOWN" && verb !== "ANY" && verb !== "ALL" && method !== verb)
+      continue;
+    const route = knownSuffix(endpoint.path);
+    for (const path of inbound) {
+      if (!path.partial && !route.partial && target.properties?.prefixKnown !== false) continue;
+      const count = Math.min(path.segments.length, route.segments.length);
+      let literals = 0;
+      let compatible = true;
+      for (let offset = 1; offset <= count; offset++) {
+        const left = path.segments.at(-offset);
+        const right = route.segments.at(-offset);
+        if (left === ":param" || right === ":param") continue;
+        if (left !== right) {
+          compatible = false;
+          break;
+        }
+        literals++;
+      }
+      if (compatible && literals >= 2)
+        candidates.set(target.id, Math.max(candidates.get(target.id) ?? 0, count));
+    }
+  }
+  if (!candidates.size) return;
+  const spans = [...new Set(candidates.values())].sort((a, b) => a - b);
+  return {
+    targets: [...candidates.keys()],
+    confidence: "candidate",
+    reason: candidates.size > 1 ? "ambiguous-http-suffix" : "http-suffix-candidate",
+    evidence: `HTTP suffix match (${spans.join(", ")} matching segments; ${candidates.size} candidate route(s)); prefix remains unknown.`,
+  };
+}
+
+/**
  * Static HTTP patterns remain inferred; configured origins disambiguate services.
  */
 export function createHttpResolver(
   externalOrigins: string[] = [],
   applicationPaths: string[] = [],
   rewrites: readonly HttpRewrite[] = [],
+  suffixMatch = false,
 ): RequestResolver {
   const external = new Set(externalOrigins.map((origin) => new URL(origin).origin));
   const gateway = rewrites.map(compileRewrite);
@@ -77,7 +145,10 @@ export function createHttpResolver(
         }
       }
       const rewritten = gateway.flatMap((rule) => {
-        const match = rule.apply(paths[0], origin);
+        const match = rule.apply(
+          paths[0].replace(/^\{(?:origin|runtime-origin)\}(?=\/)/, ""),
+          origin,
+        );
         return match ? [{ ...match, service: rule.service }] : [];
       });
       const distinct = new Set(rewritten.map((item) => JSON.stringify([item.service, item.path])));
@@ -130,7 +201,12 @@ export function createHttpResolver(
             : { targets: [], reason: "unmapped-origin" };
         }
       } else if (!translated && !request.address.startsWith("/"))
-        return { targets: [], reason: "dynamic-address" };
+        return (
+          (suffixMatch ? suffixResolution(request, snapshot, paths, services) : undefined) ?? {
+            targets: [],
+            reason: "dynamic-address",
+          }
+        );
       const method = request.method.toUpperCase();
       const dynamic = paths.some(
         (path) => path === "/{param}" || path === "/:param" || path.includes("{dynamic}"),
@@ -205,6 +281,10 @@ export function createHttpResolver(
               : relative && node.serviceId === request.serviceId),
         );
         if (dispatchers.length === 1) return { targets: [dispatchers[0].id] };
+      }
+      if (suffixMatch) {
+        const suffix = suffixResolution(request, snapshot, paths, services);
+        if (suffix) return suffix;
       }
       if (dynamic) return { targets: [], reason: "dynamic-address" };
       if (unknownMethod) return { targets: [], reason: "dynamic-method" };

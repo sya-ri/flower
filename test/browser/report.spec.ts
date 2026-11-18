@@ -63,6 +63,10 @@ test.beforeAll(async () => {
     renderReport({ ...snapshot, sources: undefined }, assets),
   );
   await writeFile(join(root, "native.html"), renderReport(fixture(), assets));
+  const candidate = fixture();
+  candidate.edges[0].confidence = "candidate";
+  candidate.edges[0].evidence = "HTTP suffix match (3 matching segments)";
+  await writeFile(join(root, "candidate.html"), renderReport(candidate, assets));
   const large = fixture();
   large.layers = [
     { id: "ui", name: "Presentation", depth: 0 },
@@ -349,6 +353,19 @@ test("collapsed sidebar leaves no rail; settings open above the bottom-right but
   await expect(button).toBeFocused();
   await page.setViewportSize({ width: 430, height: 932 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("candidate links stay visibly distinct from confirmed calls", async ({ page }) => {
+  await page.goto(pathToFileURL(join(root, "candidate.html")).href);
+  const list = page.locator("#graph-list");
+  await list.getByRole("button", { name: "event", exact: true }).click();
+  await expect(page.locator("#detail-confidence")).toContainText("接続先候補あり");
+  await page.getByRole("combobox").fill("handler");
+  await page.getByRole("option", { name: /handler/ }).click();
+  await page.getByRole("tab", { name: "呼び出し箇所", exact: true }).click();
+  await expect(page.locator("#callsite-evidence")).toHaveText(
+    "候補 HTTP suffix match (3 matching segments)",
+  );
 });
 
 test("diagnostic locations open the corresponding lines only when code is included", async ({
