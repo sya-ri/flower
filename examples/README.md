@@ -2,10 +2,10 @@
 
 Open the [examples index](https://gh.s7a.dev/flower/examples/) to explore either project.
 
-| Report                                                    | Upstream revision                                                                                                 |
-| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| [Full Stack FastAPI Template](https://gh.s7a.dev/flower/) | [`aabb901`](https://github.com/fastapi/full-stack-fastapi-template/tree/aabb90126964a164e02aff39e7c385bb0598236d) |
-| [Langflow](https://gh.s7a.dev/flower/examples/langflow/)  | [`21381e5`](https://github.com/langflow-ai/langflow/tree/21381e5b2964fb4c714dc91fcd5187d4cfc2a67f)                |
+| Report                                                                     | Upstream revision                                                                                                 |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| [Full Stack FastAPI Template](https://gh.s7a.dev/flower/examples/fastapi/) | [`aabb901`](https://github.com/fastapi/full-stack-fastapi-template/tree/aabb90126964a164e02aff39e7c385bb0598236d) |
+| [Langflow](https://gh.s7a.dev/flower/examples/langflow/)                   | [`21381e5`](https://github.com/langflow-ai/langflow/tree/21381e5b2964fb4c714dc91fcd5187d4cfc2a67f)                |
 
 The Langflow report covers TypeScript, JavaScript, and Python source across the editor, API, execution engine, SDK, and bundles. Tests and build outputs are excluded. Search for `FlowPage` or `PATCH /api/v1/flows/{flow_id}` to explore the save operation and its storage dependencies. URL prefixes supplied at runtime can remain unresolved.
 
@@ -19,6 +19,6 @@ mise exec -- pnpm run examples --project langflow
 
 The generator fetches each pinned public revision into a temporary directory, reads its sources without executing the application, and writes the site under `.site`. Append a local checkout path to reuse it. The checkout must match the pinned commit and have a clean worktree. The Langflow example requires a complete checkout.
 
-Each report is a standalone HTML file accompanied by upstream provenance and its MIT license. The FastAPI example also supplies `snapshot.json`, `inspect.json`, and a [report with source details](https://gh.s7a.dev/flower/details.html). The published Langflow report embeds source locations and the complete dependency graph.
+Each report is a standalone HTML file accompanied by upstream provenance and its MIT license. The FastAPI example also supplies `snapshot.json`, `inspect.json`, and a [report with source details](https://gh.s7a.dev/flower/examples/fastapi/details.html). The published Langflow report embeds source locations and the complete dependency graph.
 
 The `Public examples` workflow publishes the generated site to GitHub Pages after main-branch changes or manual dispatch. Keep private reports outside `.site` and the repository.

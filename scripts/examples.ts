@@ -26,7 +26,7 @@ if (values.project !== "fastapi" && values.project !== "langflow")
 if (positionals.length > 1) throw new Error("Expected at most one upstream checkout");
 
 /**
- * Large reports live below the examples index; the existing FastAPI URLs remain stable.
+ * Identify the larger example that composes its language analyzers.
  */
 const langflow = values.project === "langflow";
 
@@ -197,13 +197,13 @@ const site = join(checkout, ".site");
 /**
  * The full graph is embedded once for the large example; the smaller example keeps its JSON URLs.
  */
-const output = langflow ? join(site, "examples/langflow") : site;
+const output = join(site, "examples", values.project);
 
 await mkdir(output, { recursive: true });
 await writeFile(join(output, "index.html"), renderReport(summary, assets));
-if (langflow)
-  await copyFile(join(checkout, "examples/index.html"), join(site, "examples/index.html"));
-else {
+await copyFile(join(checkout, "examples/index.html"), join(site, "examples/index.html"));
+await copyFile(join(checkout, "examples/home.html"), join(site, "index.html"));
+if (!langflow) {
   await writeFile(join(output, "snapshot.json"), JSON.stringify(summary));
   await writeFile(join(output, "inspect.json"), JSON.stringify(inspect(summary)));
 }
