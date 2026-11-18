@@ -416,9 +416,9 @@ export interface InvocationCondition extends SourceLocation {
  */
 export interface Invocation {
   /**
-   * Direct await/return/discard evidence, or capture by a surrounding expression.
+   * Immediate result handling reported by the analyzer, such as awaited, returned, or discarded.
    */
-  completion: "awaited" | "returned" | "discarded" | "captured" | "unknown";
+  completion: string;
 
   /**
    * Lexical guards inside the containing function, excluding nested callback registration conditions.
@@ -658,9 +658,8 @@ export function parseSnapshot(value: unknown): Snapshot {
           (Array.isArray(item.executionContexts) && item.executionContexts.every(text))) &&
         (item.invocation === undefined ||
           (record(item.invocation) &&
-            ["awaited", "returned", "discarded", "captured", "unknown"].includes(
-              item.invocation.completion as string,
-            ) &&
+            text(item.invocation.completion) &&
+            item.invocation.completion.trim().length > 0 &&
             Array.isArray(item.invocation.conditions) &&
             item.invocation.conditions.every(
               (condition) => record(condition) && span(condition) && text(condition.branch),

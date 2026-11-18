@@ -21,12 +21,14 @@ const help = `FLOWer
   flower trace <snapshot.json> <node-id> [--direction up|down|both]
   flower inspect <snapshot.json> [--node node-id | --unresolved]
   flower freshness <snapshot.json> [root] [--config flower.config.json]
-  flower explore <snapshot.json> [--path prefix] [--in-loop] [--awaited] [--limit 20] [--offset 0]
+  flower explore <snapshot.json> [--path prefix] [--branch label] [--completion label]
+                 [--limit 20] [--offset 0]
   flower investigate <snapshot.json> <node-id> [--target node-id] [--direction up|down|both]
                      [--depth 4] [--max-nodes 80] [--max-edges 160] [--details] [--root path]
 
 Analyzers and protocol resolvers are optional add-ons; see docs/addons.md.
 --details embeds analyzed source. Default reports and JSON contain locations only.
+Use --in-loop for branch loop and --awaited for completion awaited.
 `;
 
 /**
@@ -48,6 +50,8 @@ function argumentsFor(args: string[]) {
     "max-edges",
     "root",
     "path",
+    "branch",
+    "completion",
     "limit",
     "offset",
   ]);
@@ -125,7 +129,7 @@ async function main(args: string[]) {
             : command === "investigate"
               ? ["target", "direction", "depth", "max-nodes", "max-edges", "details", "root"]
               : command === "explore"
-                ? ["path", "in-loop", "awaited", "limit", "offset"]
+                ? ["path", "branch", "completion", "in-loop", "awaited", "limit", "offset"]
                 : command === "freshness"
                   ? ["config"]
                   : [];
@@ -178,6 +182,8 @@ async function main(args: string[]) {
     if (positionals.length !== 1) throw new Error("explore accepts one snapshot file");
     const result = explore(snapshot, {
       path: flags.get("path") as string | undefined,
+      branch: flags.get("branch") as string | undefined,
+      completion: flags.get("completion") as string | undefined,
       inLoop: flags.has("in-loop"),
       awaited: flags.has("awaited"),
       limit: flags.has("limit") ? Number(flags.get("limit")) : undefined,

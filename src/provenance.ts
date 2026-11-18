@@ -198,7 +198,11 @@ export async function checkFreshness(snapshot: Snapshot, root: string, config?: 
   }
   const discovered = await discover(
     root,
-    { exclude: captured.selection.exclude, includeFiles: captured.selection.includeFiles },
+    {
+      exclude: captured.selection.exclude,
+      includeFiles: captured.selection.includeFiles,
+      includeTests: captured.selection.includeTests,
+    },
     captured.selection.extensions,
   );
   const sources = new Set(

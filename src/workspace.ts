@@ -98,6 +98,11 @@ export interface FlowerConfig {
   includeTests?: boolean;
 
   /**
+   * Additional workspace-relative globs for test sources, ignored when tests are included.
+   */
+  testPatterns?: string[];
+
+  /**
    * Explicit project roots and optional execution metadata.
    */
   projects?: {
@@ -221,6 +226,7 @@ export function parseConfig(input: unknown): FlowerConfig {
   if (
     (input.name !== undefined && typeof input.name !== "string") ||
     (input.exclude !== undefined && !strings(input.exclude)) ||
+    (input.testPatterns !== undefined && !strings(input.testPatterns)) ||
     (input.includeFiles !== undefined && !strings(input.includeFiles)) ||
     (input.includeTests !== undefined && typeof input.includeTests !== "boolean")
   )
@@ -407,6 +413,7 @@ export async function discover(
       "**/__tests__/**",
       "**/e2e/**",
       "**/fixtures/**",
+      ...(config.testPatterns ?? []),
     );
   const paths = [
     ...new Set([

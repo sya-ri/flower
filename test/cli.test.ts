@@ -85,7 +85,13 @@ test("explore finds loop call sites with bounded source paths and caller-specifi
   handler.line = 5;
   handler.endLine = 19;
   const save = { ...snapshot.edges[3], from: handler.id, line: 10 };
-  const write = { ...save, id: "write", from: shared.id, line: 20 };
+  const write = {
+    ...save,
+    id: "write",
+    from: shared.id,
+    line: 20,
+    invocation: { completion: "blocking", conditions: [] },
+  };
   const loop = { file: handler.file, line: 7, column: 3, endLine: 14, branch: "loop" };
   const condition = { file: handler.file, line: 11, branch: "then" };
   const relay = {
@@ -114,6 +120,8 @@ test("explore finds loop call sites with bounded source paths and caller-specifi
     sameSite,
     save,
     write,
+    { ...write, id: "read", line: 21, invocation: undefined },
+    { ...write, id: "audit", line: 22, invocation: undefined },
     secondWrite,
     { ...snapshot.edges[2], executes: true },
   ];
@@ -168,6 +176,7 @@ test("explore finds loop call sites with bounded source paths and caller-specifi
   assert.equal(lead.seed, handler.id);
   assert.equal(lead.loop?.line, 7);
   assert.equal(lead.awaitedCalls, 1);
+  assert.deepEqual(lead.completions, { captured: 1, awaited: 1 });
   assert.equal(lead.callSites, 2);
   assert.deepEqual(
     lead.calls.map((call) => call.path.map((edge) => edge.id)),
@@ -190,11 +199,66 @@ test("explore finds loop call sites with bounded source paths and caller-specifi
   );
   assert.equal(second.leads[0].loop.line, 16);
   assert.equal(second.nextOffset, undefined);
+  const conditional = JSON.parse(
+    (await cli("explore", file, "--branch", "then", "--completion", "awaited")).stdout,
+  );
+  assert.equal(conditional.total, 1);
+  assert.equal(conditional.leads[0].region.branch, "then");
+  assert.equal(conditional.leads[0].callSites, 1);
+  const blocking = JSON.parse((await cli("explore", file, "--completion", "blocking")).stdout);
+  assert.equal(blocking.total, 1);
+  assert.equal(blocking.leads[0].seed, shared.id);
+  assert.deepEqual(blocking.leads[0].completions, { blocking: 1 });
+  await assert.rejects(cli("explore", file, "--awaited", "--completion", "blocking"), /completion/);
   const all: ReturnType<typeof explore> = JSON.parse((await cli("explore", file)).stdout);
+  assert.equal(all.leads[0].seed, shared.id);
+  assert.equal(all.leads[0].callSites, 4);
   assert.ok(!all.leads.some((item) => item.seed === event.id));
   const detailed = JSON.parse(
     (await cli("investigate", file, lead.seed, "--target", store.id)).stdout,
   );
   assert.equal(detailed.targetReached, true);
   await assert.rejects(cli("explore", file, "--limit", "0"), /limit/);
+});
+
+test("the same CLI discovers Python tests and explores synchronous call evidence", async (t) => {
+  const root = await sourceWorkspace({
+    "worker.py":
+      "def load(connection, ready):\n    if ready:\n        return connection.execute('SELECT * FROM jobs')\n",
+    "test_worker.py": "def test_first(): pass\n",
+    "worker_test.py": "def test_second(): pass\n",
+    "specimen.py": "def test_named_by_config(): pass\n",
+  });
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const configPath = join(root, "flower.config.json");
+  const config = {
+    addons: [
+      {
+        id: "python-sql",
+        command: [process.execPath, resolve("addons/python-sql/dist/cli.js")],
+        extensions: [".py"],
+        discovery: true,
+      },
+    ],
+    testPatterns: ["**/specimen.py"],
+  };
+  await writeFile(configPath, JSON.stringify(config));
+  const run = await cli("analyze", root, "--allow-addons", "--out", join(root, "report.html"));
+  assert.deepEqual(JSON.parse(run.stdout).coverage.languages, { ".py": 1 });
+  const file = join(root, "report.json");
+  const evidence = await cli("explore", file, "--branch", "then", "--completion", "returned");
+  const result: ReturnType<typeof explore> = JSON.parse(evidence.stdout);
+  assert.equal(result.total, 1);
+  assert.equal(result.leads[0].label, "load");
+  assert.equal(result.leads[0].calls[0].target.label, "jobs");
+  await writeFile(join(root, "test_added.py"), "def test_added(): pass\n");
+  assert.equal(JSON.parse((await cli("freshness", file, root)).stdout).status, "unchanged");
+
+  await writeFile(configPath, JSON.stringify({ ...config, includeTests: true }));
+  const all = await cli("analyze", root, "--allow-addons", "--out", join(root, "all.html"));
+  assert.deepEqual(JSON.parse(all.stdout).coverage.languages, { ".py": 5 });
+  const allFile = join(root, "all.json");
+  assert.equal(JSON.parse((await cli("freshness", allFile, root)).stdout).status, "unchanged");
+  await writeFile(join(root, "test_later.py"), "def test_later(): pass\n");
+  await assert.rejects(cli("freshness", allFile, root), { code: 2 });
 });

@@ -36,6 +36,8 @@ Run language and syntax analyzers before framework overlays. The TypeScript exec
 
 Use `includeFiles: ["generated/routes.ts"]` to select exact source files that Git ignores. Generate them with the target project's matching tool version before analysis; FLOWer does not run generators. Exclusions, extension selection, file-size limits, and workspace boundaries still apply. Missing files remain visible as source-read diagnostics.
 
+An add-on's discovery hints can supply `testPatterns` for its ecosystem. Add workspace-specific test globs with the same configuration key. Set `includeTests: true` to disable test exclusions while retaining ordinary `exclude` globs. The snapshot records the effective selection for `freshness`.
+
 TypeScript uses each source scope's `tsconfig` compiler libraries, including explicit `lib` and `noLib` settings. Calls resolved to these declarations appear as `STANDARD_LIBRARY_CALLS` diagnostics rather than unknown application calls. Library implementations are not captured, and framework rules still extract HTTP or storage evidence before this classification. Dependency implementation files are never loaded through this mechanism.
 
 Declared external imports and Node built-ins appear as library boundary nodes with `implementationCaptured: false`. These edges identify a dependency, not its internal behavior. Workspace packages, missing relative imports, computed members, and opaque factory returns remain unresolved. Middleware registration also retains source callbacks as separate inferred paths. Framework overlays take precedence when they can extract a more specific API or storage relationship.
@@ -167,7 +169,7 @@ The TypeScript add-on resolves workspace package exports back to captured source
 
 Awaited native `Promise.all` can preserve literal array positions through nested destructuring. A captured export can retain its local implementation or a callable provided by a selected library declaration. Local wrappers with the same name, variable import targets, and unknown tuple positions keep their uncertainty. The TanStack add-on follows source `fetch` handlers forwarded through the official [server entry wrapper](https://tanstack.com/start/latest/docs/framework/react/guide/server-entry-point).
 
-When `discovery: true` is configured, the executable first receives `{ protocolVersion: 1, action: 'discover', root }`. Return `{ protocolVersion: 1, discovery: { projects, exclude } }`. Discovery is owned by the add-on; it must not execute the target's configuration.
+When `discovery: true` is configured, the executable first receives `{ protocolVersion: 1, action: 'discover', root }`. Return `{ protocolVersion: 1, discovery: { projects, exclude, testPatterns } }` with any applicable hints. Discovery must avoid executing target configuration.
 
 `serveAnalyzer(adapter)` implements executable framing for an in-process `LanguageAdapter`. Its `discover` method is optional. TypeScript framework add-ons can implement `TypeScriptRuleFactory` from the TypeScript add-on, reusing compiler symbols while keeping framework knowledge outside the core.
 

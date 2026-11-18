@@ -17,12 +17,22 @@ export interface ExploreOptions {
   path?: string;
 
   /**
-   * Include only call sites with a captured lexical loop.
+   * Filter by a captured lexical branch label, such as loop, then, or catch.
+   */
+  branch?: string;
+
+  /**
+   * Filter by a captured invocation result-handling label, such as returned or awaited.
+   */
+  completion?: string;
+
+  /**
+   * Shorthand for selecting the loop branch.
    */
   inLoop?: boolean;
 
   /**
-   * Restrict results to calls written directly inside an await expression.
+   * Shorthand for selecting awaited result handling.
    */
   awaited?: boolean;
 
@@ -149,10 +159,16 @@ type RelatedTiming = ReturnType<typeof timingFact> & {
 };
 
 /**
- * Find compact review leads from a saved graph. The ordering favors groups with more captured awaits.
+ * Find compact review leads ranked by the number of distinct source call sites.
  */
 export function explore(snapshot: Snapshot, options: ExploreOptions = {}) {
-  const { path, inLoop = false, awaited = false, limit = 20, offset = 0 } = options;
+  const { path, inLoop, awaited, limit = 20, offset = 0 } = options;
+  const branch = options.branch ?? (inLoop ? "loop" : undefined);
+  const completion = options.completion ?? (awaited ? "awaited" : undefined);
+  if (branch !== undefined && (!branch.trim() || (inLoop && branch !== "loop")))
+    throw new Error("Explore branch must be nonempty and agree with inLoop");
+  if (completion !== undefined && (!completion.trim() || (awaited && completion !== "awaited")))
+    throw new Error("Explore completion must be nonempty and agree with awaited");
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
     throw new Error("Explore limit must be an integer between 1 and 100");
   if (!Number.isSafeInteger(offset) || offset < 0)
@@ -201,9 +217,9 @@ export function explore(snapshot: Snapshot, options: ExploreOptions = {}) {
        */
       caller: GraphNode;
       /**
-       * Innermost captured loop shared by these call sites.
+       * Innermost matching branch, or the innermost loop when no branch is selected.
        */
-      loop?: InvocationCondition;
+      region?: InvocationCondition;
       /**
        * Each path starts at this owner and ends at one captured communication or storage occurrence.
        */
@@ -219,36 +235,45 @@ export function explore(snapshot: Snapshot, options: ExploreOptions = {}) {
         : undefined;
     if (!path) continue;
     if (prefix && edge.file !== prefix && !edge.file.startsWith(prefix + "/")) continue;
-    if (awaited && edge.invocation?.completion !== "awaited") continue;
-    const loop = edge.invocation?.conditions.findLast((condition) => condition.branch === "loop");
-    if (inLoop && !loop) continue;
-    const key = JSON.stringify([edge.from, loop && occurrence(loop)]);
-    const group = groups.get(key) ?? { caller: nodes.get(edge.from)!, loop, paths: [] };
+    if (completion !== undefined && edge.invocation?.completion !== completion) continue;
+    const region = edge.invocation?.conditions.findLast(
+      (condition) => condition.branch === (branch ?? "loop"),
+    );
+    if (branch !== undefined && !region) continue;
+    const key = JSON.stringify([edge.from, region && occurrence(region)]);
+    const group = groups.get(key) ?? { caller: nodes.get(edge.from)!, region, paths: [] };
     group.paths.push(path);
     groups.set(key, group);
   }
 
   const ranked = [...groups.values()]
-    .map((group) => ({
-      ...group,
-      awaitedCalls: new Set(
-        group.paths
-          .filter(([edge]) => edge.invocation?.completion === "awaited")
-          .map(([edge]) => callSite(edge)),
-      ).size,
-      callSites: new Set(group.paths.map(([edge]) => callSite(edge))).size,
-    }))
+    .map((group) => {
+      const sites = new Set<string>();
+      const sitesByCompletion = new Map<string, Set<string>>();
+      for (const [edge] of group.paths) {
+        const site = callSite(edge);
+        sites.add(site);
+        const completion = edge.invocation?.completion;
+        if (completion === undefined) continue;
+        const matching = sitesByCompletion.get(completion) ?? new Set<string>();
+        matching.add(site);
+        sitesByCompletion.set(completion, matching);
+      }
+      const completions = Object.fromEntries(
+        [...sitesByCompletion].map(([kind, matching]) => [kind, matching.size]),
+      );
+      return { ...group, completions, callSites: sites.size };
+    })
     .sort(
       (a, b) =>
-        b.awaitedCalls - a.awaitedCalls ||
         b.callSites - a.callSites ||
-        compareLocation(a.loop ?? a.caller, b.loop ?? b.caller) ||
+        compareLocation(a.region ?? a.caller, b.region ?? b.caller) ||
         a.caller.id.localeCompare(b.caller.id),
     );
 
   const leads = ranked
     .slice(offset, offset + limit)
-    .map(({ caller, loop, paths, awaitedCalls, callSites }) => {
+    .map(({ caller, region, paths, completions, callSites }) => {
       const selected = paths.slice(0, 8);
       const timings = new Map<string, RelatedTiming>();
       for (const fact of timingsByOwner.get(caller.id) ?? [])
@@ -270,8 +295,10 @@ export function explore(snapshot: Snapshot, options: ExploreOptions = {}) {
         file: caller.file,
         line: caller.line,
         column: caller.column,
-        loop,
-        awaitedCalls,
+        region,
+        loop: region?.branch === "loop" ? region : undefined,
+        completions,
+        awaitedCalls: completions.awaited ?? 0,
         callSites,
         calls: selected.map((path) => {
           const target = nodes.get(path.at(-1)!.to)!;
@@ -287,7 +314,15 @@ export function explore(snapshot: Snapshot, options: ExploreOptions = {}) {
   return {
     format: "flower-exploration" as const,
     version: 1 as const,
-    selection: { path: prefix, inLoop, awaited, offset, limit },
+    selection: {
+      path: prefix,
+      branch,
+      completion,
+      inLoop: branch === "loop",
+      awaited: completion === "awaited",
+      offset,
+      limit,
+    },
     revision: snapshot.provenance?.revision,
     total: ranked.length,
     nextOffset: offset + leads.length < ranked.length ? offset + leads.length : undefined,

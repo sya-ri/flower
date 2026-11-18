@@ -63,7 +63,7 @@ flower inspect /path/to/results/snapshot.json --unresolved
 flower trace /path/to/results/snapshot.json node-id --direction down
 flower trace /path/to/results/snapshot.json node-id --direction up
 flower inspect /path/to/results/snapshot.json --node node-id
-flower explore /path/to/results/snapshot.json --in-loop --awaited
+flower explore /path/to/results/snapshot.json --path src --limit 10
 flower investigate /path/to/results/snapshot.json node-id --depth 4 --max-nodes 80 --max-edges 160
 flower investigate /path/to/results/snapshot.json node-id --target destination-id
 flower freshness /path/to/results/snapshot.json /path/to/project --config /path/to/analysis-config.json

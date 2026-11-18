@@ -163,7 +163,7 @@ export interface LanguageAdapter {
   analyze(context: AnalysisContext): Promise<AnalysisFragment>;
 
   /**
-   * Optional source ownership hints supplied by this analyzer rather than the core.
+   * Optional source ownership and selection hints supplied by this analyzer.
    */
   discover?(root: string): Promise<{
     /**
@@ -191,6 +191,10 @@ export interface LanguageAdapter {
      * Input exclusions relevant to the analyzer's ecosystem.
      */
     exclude?: string[];
+    /**
+     * Ecosystem test globs excluded only when the workspace does not include tests.
+     */
+    testPatterns?: string[];
   }>;
 }
 

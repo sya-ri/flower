@@ -25,7 +25,7 @@ mise exec -- node dist/cli.js analyze /path/to/project --config /path/to/analysi
 mise exec -- node dist/cli.js inspect /path/to/results/project.json
 mise exec -- node dist/cli.js inspect /path/to/results/project.json --unresolved
 mise exec -- node dist/cli.js trace /path/to/results/project.json node-id --direction down
-mise exec -- node dist/cli.js explore /path/to/results/project.json --in-loop --awaited
+mise exec -- node dist/cli.js explore /path/to/results/project.json --path src --limit 10
 mise exec -- node dist/cli.js investigate /path/to/results/project.json node-id --depth 4
 mise exec -- node dist/cli.js freshness /path/to/results/project.json /path/to/project
 ```

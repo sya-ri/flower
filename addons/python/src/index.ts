@@ -10,7 +10,7 @@ export function createPythonAdapter(ruleFiles: readonly string[] = []): Language
   return {
     id: "python",
     /**
-     * Locate Python package scopes through declarative project markers.
+     * Locate Python package scopes and report common Python test filename patterns.
      */
     async discover(root) {
       const paths = await listWorkspacePaths(root, [], ["**/.venv/**", "**/__pycache__/**"]);
@@ -22,6 +22,7 @@ export function createPythonAdapter(ruleFiles: readonly string[] = []): Language
             runtime: "python",
           })),
         exclude: ["**/.venv/**", "**/__pycache__/**"],
+        testPatterns: ["**/test_*.py", "**/*_test.py"],
       };
     },
     extensions: [".py"],

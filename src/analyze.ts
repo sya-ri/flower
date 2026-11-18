@@ -57,23 +57,31 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     hints.flatMap((hint) => hint?.projects ?? []).map((project) => [project.root, project]),
   );
   for (const project of config.projects ?? []) scopes.set(project.root, project);
+  const extensions = [...new Set(adapters.flatMap((adapter) => [...adapter.extensions]))].sort();
+  const exclude = [...hints.flatMap((hint) => hint?.exclude ?? []), ...(config.exclude ?? [])];
+  const testPatterns = [
+    ...hints.flatMap((hint) => hint?.testPatterns ?? []),
+    ...(config.testPatterns ?? []),
+  ];
   const workspace = await discover(
     root,
     {
       ...config,
       projects: [...scopes.values()],
-      exclude: [...hints.flatMap((hint) => hint?.exclude ?? []), ...(config.exclude ?? [])],
+      exclude,
+      testPatterns,
     },
-    adapters.flatMap((adapter) => [...adapter.extensions]),
+    extensions,
   );
   const snapshot: Snapshot = {
     provenance: await captureProvenance(
       workspace,
       config,
       {
-        extensions: [...new Set(adapters.flatMap((adapter) => [...adapter.extensions]))].sort(),
-        exclude: [...hints.flatMap((hint) => hint?.exclude ?? []), ...(config.exclude ?? [])],
+        extensions,
+        exclude: config.includeTests ? exclude : [...exclude, ...testPatterns],
         includeFiles: config.includeFiles ?? [],
+        includeTests: config.includeTests ?? false,
       },
       adapters,
     ),

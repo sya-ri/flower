@@ -86,6 +86,10 @@ export interface SnapshotProvenance {
      * Explicit source files that may be ignored by version control.
      */
     includeFiles: string[];
+    /**
+     * Preserve whether default test exclusions were disabled during capture.
+     */
+    includeTests?: boolean;
   };
   /**
    * Source and configuration fingerprints supplied by the coordinator and optional analyzers.
@@ -144,6 +148,7 @@ export function validProvenance(value: unknown): value is SnapshotProvenance {
     strings(selection.extensions) &&
     strings(selection.exclude) &&
     strings(selection.includeFiles) &&
+    (selection.includeTests === undefined || typeof selection.includeTests === "boolean") &&
     Array.isArray(p.analyzers) &&
     p.analyzers.every(
       (item) =>
