@@ -23,6 +23,8 @@ mise exec -- pnpm run examples --project langflow
 
 The generator fetches each pinned public revision into a temporary directory, reads its sources without executing the application, and writes the site under `.site`. Append a local checkout path to reuse it. The checkout must match the pinned commit and have a clean worktree. The Langflow example requires a complete checkout.
 
+To compare Python boundary classifications with additional type stubs, repeat the Langflow command with `--python-stub-root /path/to/stubs` and compare the two reports. Specify an import root as described in [Python type evidence](../docs/addons.md#python-type-evidence). The published example uses source annotations and has no external stub dependency.
+
 Each report is a standalone HTML file accompanied by upstream provenance and its MIT license. The FastAPI example also supplies `snapshot.json`, `inspect.json`, and a [report with source details](https://gh.s7a.dev/flower/examples/fastapi/details.html). The published Langflow report embeds source locations and the complete dependency graph.
 
 The `Public examples` workflow publishes the generated site to GitHub Pages after main-branch changes or manual dispatch. Keep private reports outside `.site` and the repository.

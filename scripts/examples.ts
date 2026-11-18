@@ -19,6 +19,7 @@ const { values, positionals } = parseArgs({
   options: {
     project: { type: "string", default: "fastapi" },
     details: { type: "boolean", default: false },
+    "python-stub-root": { type: "string", multiple: true },
   },
 });
 if (values.project !== "fastapi" && values.project !== "langflow")
@@ -29,6 +30,8 @@ if (positionals.length > 1) throw new Error("Expected at most one upstream check
  * Identify the larger example that composes its language analyzers.
  */
 const langflow = values.project === "langflow";
+if (!langflow && values["python-stub-root"]?.length)
+  throw new Error("--python-stub-root requires the in-process Python analyzer");
 
 /**
  * Public, immutable upstream provenance and the add-ons required by this example.
@@ -161,7 +164,11 @@ const config = parseConfig({
  */
 const snapshot = await analyze(source, {
   config,
-  ...(langflow ? (await import("./langflow-example.ts")).adapters(project.applicationPaths) : {}),
+  ...(langflow
+    ? (await import("./langflow-example.ts")).adapters(project.applicationPaths, {
+        stubRoots: values["python-stub-root"]?.map((path) => resolve(path)),
+      })
+    : {}),
   allowAddons: true,
   details: values.details,
 });

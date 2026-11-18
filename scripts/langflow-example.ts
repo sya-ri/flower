@@ -5,6 +5,7 @@ import { reactQueryRules } from "../addons/react-query/src/index.ts";
 import { fetchRules } from "../addons/fetch/src/index.ts";
 import { axiosRules } from "../addons/axios/src/index.ts";
 import { createPythonAdapter } from "../addons/python/src/index.ts";
+import type { PythonOptions } from "../addons/python/src/index.ts";
 import { fastapiRules } from "../addons/fastapi/src/index.ts";
 import { sqlmodelRules } from "../addons/sqlmodel/src/index.ts";
 import { sqlalchemyRules } from "../addons/sqlalchemy/src/index.ts";
@@ -20,6 +21,7 @@ import type { AnalyzeOptions } from "../src/index.ts";
  */
 export function adapters(
   applicationPaths: string[] = [],
+  pythonOptions: PythonOptions = {},
 ): Pick<AnalyzeOptions, "adapters" | "resolvers"> {
   return {
     adapters: [
@@ -29,13 +31,10 @@ export function adapters(
         webPlatformLibraries,
         [...webPlatformDeclarations, ...nodeDeclarations],
       ),
-      createPythonAdapter([
-        fastapiRules,
-        sqlmodelRules,
-        sqlalchemyRules,
-        pythonSqlRules,
-        pythonHttpRules,
-      ]),
+      createPythonAdapter(
+        [fastapiRules, sqlmodelRules, sqlalchemyRules, pythonSqlRules, pythonHttpRules],
+        pythonOptions,
+      ),
     ],
     resolvers: [createHttpResolver([], applicationPaths)],
   };

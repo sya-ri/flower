@@ -381,6 +381,100 @@ def captured():
   );
 });
 
+test("Python resolves annotated receivers and records the stub behind a library boundary", async (t) => {
+  const root = await sourceWorkspace({
+    "worker.py": `from typing import Any, Annotated, TYPE_CHECKING
+from collections.abc import Mapping
+from transport import create
+if TYPE_CHECKING:
+    from transport import Client
+
+class Task:
+    def run(self): ...
+
+def produce() -> list[Task]: ...
+
+def read(payload: Mapping[str, list[str]], client: "Client", task: Task, dynamic: Any, maybe: Task | None):
+    payload.get('work')
+    payload['work'][0].strip()
+    client.send()
+    client.missing()
+    create().send()
+    create().name()
+    local: Annotated[dict[str, str], 'local'] = dynamic
+    local.keys()
+    task.run()
+    produce()[0].run()
+    dynamic.keys()
+    maybe.run()
+
+def replaced(client: Client, dynamic):
+    client = dynamic
+    client.send()
+
+def sliced(tasks: list[Task], index: slice):
+    tasks[index].run()
+`,
+    "shadow.py": `def shadow(dict):
+    def inner(payload: dict):
+        payload.keys()
+`,
+    "interfaces/transport/__init__.pyi": `from .client import Client as Client, create as create\n`,
+    "interfaces/transport/client.pyi": `raise RuntimeError('stubs are never executed')
+
+class Sender:
+    def send(self) -> None: ...
+
+class Client(Sender):
+    @property
+    def name(self) -> str: ...
+
+def create() -> Client: ...
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createPythonAdapter([], { stubRoots: ["interfaces"] })],
+  });
+  const standard = snapshot.callBoundaries ?? [];
+  for (const target of ["collections.abc.Mapping.get", "builtins.str.strip", "builtins.dict.keys"])
+    assert.ok(
+      standard.some(
+        (row) => row.target === target && /annotation at worker\.py:\d+/.test(row.evidence),
+      ),
+      target,
+    );
+  const sender = snapshot.nodes.find((item) => item.label === "transport::client.Client.send");
+  assert.ok(sender);
+  const libraryCalls = snapshot.edges.filter((edge) => edge.to === sender.id);
+  assert.equal(libraryCalls.length, 2);
+  assert.ok(
+    libraryCalls.every(
+      (edge) =>
+        edge.confidence === "inferred" &&
+        /interfaces\/transport\/client\.pyi:4 \(SHA-256 [a-f0-9]{64}\)/.test(edge.evidence ?? ""),
+    ),
+  );
+  const task = snapshot.nodes.find((item) => item.label === "Task.run");
+  assert.ok(task);
+  assert.equal(
+    snapshot.edges.filter((edge) => edge.to === task.id && edge.confidence === "inferred").length,
+    2,
+  );
+  assert.deepEqual(snapshot.unresolved.map((row) => row.expression).sort(), [
+    "client.missing",
+    "client.send",
+    "create().name",
+    "dynamic.keys",
+    "maybe.run",
+    "payload.keys",
+    "tasks[index].run",
+  ]);
+  assert.ok(
+    snapshot.provenance?.inputs.some((item) => item.file === "interfaces/transport/client.pyi"),
+  );
+});
+
 test("FastAPI mounts captured factory routers and router parameters under their supplied prefixes", async (t) => {
   const root = await sourceWorkspace({
     "routes.py": `from fastapi import APIRouter, FastAPI

@@ -90,6 +90,14 @@ Select installed rules, declaration providers, and compiler libraries inside a s
 
 The rule selections load trusted analyzer modules. `--rule-options` reads JSON keyed by the exact `module#export` string and passes each selected value to that rule factory. Omit this flag when the rules use their defaults.
 
+## Python type evidence
+
+The Python adapter uses parameter and variable annotations, concrete return signatures, and supported container element types to identify receiver methods. Source-owned methods contribute inferred call edges. Standard interfaces and stub-declared classes, functions, and methods contribute boundary evidence with the declaration location. Dynamic dispatch, ambiguous types, and missing declarations can still leave calls unclassified. The HTTP and storage rules identify their resources independently.
+
+Pass `--stub-root <directory>` to `flower-python`, or pass `{ stubRoots: [directory] }` as the second argument to `createPythonAdapter`. Each path is absolute or relative to the analyzed checkout. Use a Python import root, such as the directory containing `example_sdk/__init__.pyi`. Repeat the option for additional roots. FLOWer reads the declarations as text without installing packages or executing them. Put one definition per import module across the roots to avoid ambiguous declarations.
+
+Stub-backed evidence includes the declaration's SHA-256 and line number. Stubs inside the checkout also appear among the snapshot's freshness inputs. Pin external stub roots separately when reproducing an analysis.
+
 ## Server HTTP clients
 
 The `fetch` executable includes recognition of Got calls, verb shortcuts, and `extend({ prefixUrl })`, as well as Undici's `request` and `Client` or `Pool` requests. A composed adapter can select `serverHttpRules` for these server clients, `fetchRules` for global `fetch`, and `axiosRules` for Axios. Select the HTTP resolver and configure service addresses to link known HTTP origins to captured routes. Opaque options and destinations remain visible as boundary evidence.

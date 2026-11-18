@@ -8,6 +8,7 @@ import logging
 import re
 import sys
 from collections import Counter, defaultdict
+from collections import abc
 from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,6 +56,132 @@ STANDARD_RETURNS = {
         'read_bytes': bytes,
     },
 }
+
+
+# Recognized standard interfaces, including the equivalent legacy typing names.
+STANDARD_TYPES = {f'builtins.{item.__name__}': item for item in (*JSON_VALUE_TYPES, bytes, tuple, set, frozenset, complex, range)}
+STANDARD_TYPES.update({'typing.Dict': dict, 'typing.List': list, 'typing.Tuple': tuple,
+                       'typing.Set': set, 'typing.FrozenSet': frozenset})
+STANDARD_TYPES.update({f'collections.abc.{name}': getattr(abc, name) for name in
+                       ('Mapping', 'MutableMapping', 'Sequence', 'MutableSequence', 'Iterable', 'Iterator', 'Collection', 'Set', 'MutableSet')})
+STANDARD_TYPES.update({f'typing.{name}': native for identity, native in list(STANDARD_TYPES.items())
+                       if identity.startswith('collections.abc.') and (name := identity.rsplit('.', 1)[1]) != 'Set'})
+STANDARD_TYPES.update({f'{item.__module__}.{item.__name__}': item for item in STANDARD_FACTORIES.values()})
+
+
+def type_syntax(node, reference):
+    """Read a single concrete type expression without evaluating forward references or unions."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        try:
+            node = ast.parse(node.value, mode='eval').body
+        except SyntaxError:
+            return None
+    base = node.value if isinstance(node, ast.Subscript) else node
+    identity = reference(base)
+    if not identity:
+        return None
+    arguments = []
+    if isinstance(node, ast.Subscript):
+        arguments = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+    if identity in ('typing.Annotated', 'typing_extensions.Annotated') and arguments:
+        return type_syntax(arguments[0], reference)
+    return identity, tuple(type_syntax(item, reference) for item in arguments)
+
+
+class StubIndex:
+    """Index declared stub members, relative imports, and re-exports without loading any package."""
+
+    def __init__(self, stubs, diagnostics):
+        """Exclude duplicate modules and report stubs that the configured interpreter cannot parse."""
+        occurrences = Counter(item['module'] for item in stubs)
+        self.classes, self.functions, self.aliases = {}, defaultdict(list), {}
+        for item in stubs:
+            path, module = item['file'], item['module']
+            if occurrences[module] != 1:
+                diagnostics.append({'code': 'PYTHON_STUB_AMBIGUOUS', 'message': f'Multiple stubs declare {module}; omitted {path}.'})
+                continue
+            try:
+                tree = ast.parse(item['text'], filename=path)
+            except SyntaxError as error:
+                diagnostics.append({'code': 'PYTHON_STUB_SYNTAX', 'message': f'{path}:{error.lineno or 1}: {error.msg}'})
+                continue
+            aliases = {}
+            for statement in tree.body:
+                if isinstance(statement, ast.Import):
+                    for imported in statement.names:
+                        name = imported.asname or imported.name.split('.')[0]
+                        aliases[name] = imported.name if imported.asname else name
+                elif isinstance(statement, ast.ImportFrom):
+                    base = statement.module or ''
+                    if statement.level:
+                        package = module if item['package'] else module.rpartition('.')[0]
+                        parents = package.split('.') if package else []
+                        if statement.level > len(parents):
+                            continue
+                        base = '.'.join([*parents[:len(parents) + 1 - statement.level], *([base] if base else [])])
+                    for imported in statement.names:
+                        if imported.name != '*':
+                            aliases[imported.asname or imported.name] = f'{base}.{imported.name}'.strip('.')
+            for name, imported in aliases.items():
+                self.aliases[f'{module}.{name}'] = imported
+            for statement in tree.body:
+                if isinstance(statement, ast.ClassDef):
+                    identity = f'{module}.{statement.name}'
+                    self.classes[identity] = (module, item, statement)
+                    for method in statement.body:
+                        if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            self.functions[f'{identity}.{method.name}'].append((module, item, method))
+                elif isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    self.functions[f'{module}.{statement.name}'].append((module, item, statement))
+
+    @cache
+    def canonical(self, identity):
+        """Follow explicit aliases, stopping if the chain is cyclic or a declaration is present."""
+        seen = set()
+        while identity and identity not in self.classes and identity not in self.functions:
+            if identity in seen:
+                return None
+            seen.add(identity)
+            target = self.aliases.get(identity)
+            if target is None:
+                break
+            identity = target
+        return identity
+
+    def reference(self, module, node):
+        """Resolve an annotation name in the stub module's import scope."""
+        root, suffix = reference_root(node)
+        if root is None:
+            return None
+        local = f'{module}.{root}'
+        if local in self.aliases or local in self.classes:
+            base = self.canonical(local)
+        elif getattr(builtins, root, None) in STANDARD_TYPES.values():
+            base = f'builtins.{root}'
+        else:
+            return None
+        return self.canonical('.'.join([base, *suffix])) if base else None
+
+    @cache
+    def member(self, identity, name, seen=frozenset()):
+        """Find a declared method through an explicit single base when the class omits it."""
+        identity = self.canonical(identity)
+        if not identity or identity in seen or identity not in self.classes:
+            return ()
+        methods = self.functions.get(f'{identity}.{name}')
+        if methods:
+            return methods
+        module, _, declaration = self.classes[identity]
+        if len(declaration.bases) == 1:
+            base = type_syntax(declaration.bases[0], lambda item: self.reference(module, item))
+            if base:
+                return self.member(base[0], name, seen | {identity})
+        return ()
+
+    @staticmethod
+    def evidence(stub, node):
+        """Identify the exact stub input without exposing the machine's directory layout."""
+        return f"{stub['file']}:{node.lineno} (SHA-256 {stub['digest']})"
 
 
 def declared_dependencies(manifests, diagnostics):
@@ -134,6 +261,7 @@ def analyze(context):
     declared, workspace_packages = declared_dependencies(context.get('manifests', []), result['diagnostics'])
     top_imports, all_imports, relative_imports, bound, mutated = ({}, {}, {}, {}, {})
     wildcard_files = set()
+    stubs = StubIndex(context.get('stubs', []), result['diagnostics'])
 
     def invocation(path, node):
         """Preserve immediate result handling and lexical branch evidence without promise assumptions."""
@@ -767,6 +895,119 @@ def analyze(context):
         if hasattr(rule, 'prepare'):
             rule.prepare()
 
+    def source_type(path, node, seen=frozenset()):
+        """Use source type-only imports and names whose binding is known to the analyzer."""
+        def reference(expression):
+            """Map Python type names to their declared module or builtin owner."""
+            if unshadowed_builtin(path, expression):
+                return f'builtins.{expression.id}'
+            return annotation_reference(path, expression)
+        inferred = type_syntax(node, reference)
+        if inferred and not inferred[1] and inferred[0] not in seen:
+            alias = instance_reference(inferred[0])
+            if alias and isinstance(alias[2], (ast.Name, ast.Attribute, ast.Subscript)):
+                return source_type(alias[1], alias[2], seen | {inferred[0]})
+        return inferred
+
+    @cache
+    def declared_parameters(scope):
+        """Index parameter annotations separately from defaults and local assignments."""
+        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return {}
+        return {item.arg: item.annotation for item in (*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs)
+                if item.annotation is not None}
+
+    def external_type(identity):
+        """Exclude captured packages before and after following stub aliases."""
+        canonical = stubs.canonical(identity)
+        if not canonical:
+            return None
+        for name in (identity, canonical):
+            package = name.split('.', 1)[0]
+            if package in captured_roots or package.replace('_', '-') in workspace_packages:
+                return None
+        return canonical
+
+    def method_declarations(receiver, member):
+        """Look up an external stub method only when the captured source does not own its type."""
+        candidates = stubs.member(external_type(receiver[0]), member)
+        if any(any(reference_root(item)[0] == 'property' or getattr(item, 'attr', None) == 'property'
+                   for item in node.decorator_list) for _, _, node in candidates):
+            return ()
+        return candidates
+
+    @cache
+    def declared_receiver(path, node, seen=frozenset()):
+        """Follow stable receiver annotations and concrete return signatures without resolving runtime values."""
+        key = (path, node)
+        if key in seen or len(seen) >= 20:
+            return None
+        seen = seen | {key}
+        annotation, owner = None, path
+        if isinstance(node, ast.Name):
+            scope = variable_scope(node)
+            writes, escaping = guarded_bindings(scope)
+            if node.id in escaping:
+                return None
+            if not writes[node.id]:
+                annotation = declared_parameters(scope).get(node.id)
+                if annotation is None and node.id not in input_parameters(scope):
+                    identity = stable_reference(path, node, allow_local=True)
+                    instance = instance_reference(identity)
+                    if instance and (instance[1] != path or instance[2].lineno < node.lineno):
+                        owner = instance[1]
+                        annotation = annotations.get(identity)
+            initializer = local_value(path, node)
+            if annotation is None and initializer and len(writes[node.id]) == 1:
+                assignment = parents.get(id(initializer[0]))
+                if isinstance(assignment, ast.AnnAssign) and parents.get(id(assignment)) is scope:
+                    annotation = assignment.annotation
+                else:
+                    return declared_receiver(path, initializer[0], seen)
+        elif isinstance(node, ast.Subscript) and not isinstance(node.slice, ast.Slice):
+            container = declared_receiver(path, node.value, seen)
+            if not container:
+                return None
+            (identity, arguments), evidence = container
+            native = STANDARD_TYPES.get(identity)
+            if native in (dict, abc.Mapping, abc.MutableMapping) and len(arguments) == 2 and arguments[1]:
+                return arguments[1], evidence
+            if (native in (list, abc.Sequence, abc.MutableSequence) and len(arguments) == 1 and arguments[0]
+                    and native_type(path, node.slice) is int):
+                return arguments[0], evidence
+        elif isinstance(node, (ast.Call, ast.Await)):
+            invocation_node = node.value if isinstance(node, ast.Await) else node
+            if not isinstance(invocation_node, ast.Call):
+                return None
+            awaited = isinstance(node, ast.Await)
+            identity = stable_reference(path, invocation_node.func, allow_local=True)
+            if identity in declarations:
+                owner, declaration = declarations[identity]
+                if awaited == isinstance(declaration, ast.AsyncFunctionDef):
+                    annotation = declaration.returns
+            else:
+                candidates = ()
+                canonical = external_type(identity)
+                if canonical:
+                    candidates = stubs.functions.get(canonical, ())
+                    if not awaited and canonical in stubs.classes:
+                        _, stub, declaration = stubs.classes[canonical]
+                        return (canonical, ()), f'The constructor is declared at {stubs.evidence(stub, declaration)}.'
+                if not candidates and isinstance(invocation_node.func, ast.Attribute):
+                    parent = declared_receiver(path, invocation_node.func.value, seen)
+                    if parent:
+                        candidates = method_declarations(parent[0], invocation_node.func.attr)
+                types = [type_syntax(item.returns, lambda expression: stubs.reference(module, expression))
+                         if awaited == isinstance(item, ast.AsyncFunctionDef) else None for module, _, item in candidates]
+                if types and types[0] and all(item == types[0] for item in types):
+                    _, stub, declaration = candidates[0]
+                    return types[0], f'The return type is declared at {stubs.evidence(stub, declaration)}.'
+        if annotation is not None:
+            inferred = source_type(owner, annotation)
+            if inferred:
+                return inferred, f'The type annotation at {owner}:{annotation.lineno} names {inferred[0]}.'
+        return None
+
     class Calls(ast.NodeVisitor):
         """Track lexical owners while optional rule modules interpret library-specific syntax."""
 
@@ -900,7 +1141,7 @@ def analyze(context):
                     edge(self.owner, target, path, node, 'call', 'python-source-member', 'inferred')
                     return True
             if not package_identity:
-                return False
+                return self.typed_call(node)
             package, exported_name, distribution = package_identity
             project_id = files[path]['projectId']
             target = add_node(path, node, 'external', f'{package}::{exported_name}',
@@ -908,6 +1149,62 @@ def analyze(context):
                               properties={'sourceRole': 'reference', 'libraryModule': package, 'libraryExport': exported_name,
                                           'declarationPackage': distribution, 'implementationCaptured': False})
             edge(self.owner, target, path, node, 'call', 'python-declared-library', 'inferred')
+            return True
+
+        def typed_call(self, node):
+            """Record calls to explicit stub exports and methods on proven type declarations."""
+            identity = external_type(stable_reference(self.path, node.func, allow_local=True))
+            if declaration := stubs.classes.get(identity):
+                _, stub, definition = declaration
+                return self.type_boundary(node, identity, f'The class is declared at {stubs.evidence(stub, definition)}.')
+            if definitions := stubs.functions.get(identity):
+                _, stub, definition = definitions[0]
+                return self.type_boundary(node, identity, f'The function is declared at {stubs.evidence(stub, definition)}.')
+            if isinstance(node.func, ast.Attribute):
+                return self.typed_member(node)
+            return False
+
+        def typed_member(self, node):
+            """Connect a proven receiver type to a declared source or stub method."""
+            path, member = self.path, node.func.attr
+            typed = declared_receiver(path, node.func.value)
+            if not typed:
+                return False
+            receiver, evidence = typed
+            identity = receiver[0]
+            if identity in classes:
+                target = class_member(identity, member)
+                if not target:
+                    return False
+                edge(self.owner, target, path, node, 'call', evidence, 'inferred')
+                return True
+            identity = external_type(identity)
+            if not identity:
+                return False
+            native = STANDARD_TYPES.get(identity)
+            if native is None or not callable(getattr(native, member, None)):
+                methods = method_declarations(receiver, member)
+                if not methods:
+                    return False
+                _, stub, declaration = methods[0]
+                evidence += f' {member} is declared at {stubs.evidence(stub, declaration)}.'
+            return self.type_boundary(node, f'{identity}.{member}', evidence, native is not None)
+
+        def type_boundary(self, node, identity, evidence, native=False):
+            """Distinguish a documented standard interface from an external library declaration."""
+            path = self.path
+            package, _, exported_name = identity.partition('.')
+            if native or package in sys.stdlib_module_names:
+                result['callBoundaries'].append({'from': self.owner['id'], 'kind': 'standard-api', 'target': identity[:180],
+                                                 'evidence': evidence, **span(path, node)})
+                self.standard_calls += 1
+                return True
+            project_id = files[path]['projectId']
+            target = add_node(path, node, 'external', f'{package}::{exported_name}',
+                              id=f'library:{project_id}:python:{package}.{exported_name}', runtime='library', layer='library',
+                              properties={'sourceRole': 'reference', 'libraryModule': package, 'libraryExport': exported_name,
+                                          'implementationCaptured': False})
+            edge(self.owner, target, path, node, 'call', evidence, 'inferred')
             return True
 
         def member_target(self, expression):
