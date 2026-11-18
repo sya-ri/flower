@@ -82,6 +82,11 @@ export interface BoundaryRequest extends SourceLocation {
   targetServiceId?: string;
 
   /**
+   * Operation name from a declared client contract whose runtime address remains unknown.
+   */
+  logicalOperation?: string;
+
+  /**
    * Source-proven destination scope supplied by an analyzer; an empty scope admits no targets.
    */
   candidateTargetIds?: string[];

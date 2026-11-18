@@ -34,6 +34,11 @@ export interface AddonConfig {
    * Time limit in milliseconds for each executable discovery or analysis request.
    */
   timeoutMs?: number;
+
+  /**
+   * Maximum encoded response size for discovery and analysis.
+   */
+  maxResponseBytes?: number;
 }
 
 /**
@@ -280,6 +285,10 @@ export function parseConfig(input: unknown): FlowerConfig {
               Number.isInteger(item.timeoutMs) &&
               item.timeoutMs > 0 &&
               item.timeoutMs <= 2_147_483_647)) &&
+          (item.maxResponseBytes === undefined ||
+            (typeof item.maxResponseBytes === "number" &&
+              Number.isSafeInteger(item.maxResponseBytes) &&
+              item.maxResponseBytes > 0)) &&
           item.extensions.every((extension) => /^\.[\w]+$/.test(extension)),
       ))
   )
@@ -385,17 +394,24 @@ export async function listWorkspacePaths(
     });
     const paths: string[] = [];
     const pending = [""];
+    const excludedDirectories = new Set([".git"]);
+    const patterns: string[] = [];
+    for (const pattern of exclude) {
+      const directory = /^\*\*\/([\w.-]+)\/\*\*$/.exec(pattern)?.[1];
+      if (directory) excludedDirectories.add(directory);
+      else patterns.push(pattern);
+    }
+    const directoryPatterns = patterns
+      .filter((pattern) => pattern.endsWith("/**"))
+      .map((pattern) => pattern.slice(0, -3));
     while (pending.length) {
       const path = pending.pop()!;
       for (const entry of await readdir(resolve(root, path), { withFileTypes: true })) {
         const child = path ? `${path}/${entry.name}` : entry.name;
-        if (workspacePathExcluded(child, exclude)) continue;
-        if (
-          entry.isDirectory() &&
-          exclude.some(
-            (pattern) => pattern.endsWith("/**") && matchesGlob(child, pattern.slice(0, -3)),
-          )
-        )
+        if (excludedDirectories.has(entry.name) && (entry.isDirectory() || entry.name === ".git"))
+          continue;
+        if (patterns.some((pattern) => matchesGlob(child, pattern))) continue;
+        if (entry.isDirectory() && directoryPatterns.some((pattern) => matchesGlob(child, pattern)))
           continue;
         if (entry.isDirectory()) pending.push(child);
         else if (entry.isFile()) paths.push(child);
@@ -472,7 +488,7 @@ export async function discover(
     projects
       .filter((item) => within(path, item.root))
       .sort((a, b) => scopeSize(b.root) - scopeSize(a.root))[0]!;
-  const services: Service[] = (config.services ?? []).map((item) => ({
+  const configuredServices: Service[] = (config.services ?? []).map((item) => ({
     id: `service:${item.name}`,
     name: item.name,
     root: item.root,
@@ -480,8 +496,9 @@ export async function discover(
     addresses: item.addresses ?? {},
     bindings: item.bindings ?? [],
   }));
+  const services = [...configuredServices];
   for (const project of projects)
-    if (!services.some((service) => service.root === project.root))
+    if (!configuredServices.some((service) => within(project.root, service.root)))
       services.push({
         id: `service:default:${project.root}`,
         name: project.name,

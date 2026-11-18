@@ -110,6 +110,9 @@ function boundary(value: unknown, snapshot: Snapshot): BoundaryRequest {
     ...(typeof value.targetServiceId === "string"
       ? { targetServiceId: value.targetServiceId }
       : {}),
+    ...(typeof value.logicalOperation === "string"
+      ? { logicalOperation: value.logicalOperation }
+      : {}),
   };
 }
 
@@ -217,6 +220,7 @@ export async function configuredResolvers(
         (value.reason !== undefined && typeof value.reason !== "string") ||
         (value.applicationEvidence !== undefined &&
           typeof value.applicationEvidence !== "string") ||
+        (value.evidence !== undefined && typeof value.evidence !== "string") ||
         (value.external !== undefined && typeof value.external !== "boolean")
       )
         throw new Error("Invalid resolver decision");

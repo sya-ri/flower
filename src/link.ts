@@ -29,6 +29,11 @@ export interface RequestResolver {
     reason?: string;
 
     /**
+     * Additional evidence supplied by a successful protocol mapping.
+     */
+    evidence?: string;
+
+    /**
      * Justification for treating a failed match as an application destination.
      */
     applicationEvidence?: string;
@@ -82,7 +87,12 @@ export function linkRequests(
     if (!targets.length) {
       const source = byId.get(request.from);
       if (!source) throw new Error(`Request source is missing: ${request.from}`);
-      const address = publicAddress(request.address);
+      const logical =
+        request.logicalOperation &&
+        snapshot.services.find((service) => service.id === request.targetServiceId);
+      const address = logical
+        ? `${logical.name}:${request.logicalOperation}`
+        : publicAddress(request.address);
       const kind = resolution.external ? "external" : "boundary";
       const runtime =
         !resolution.external && !resolution.applicationEvidence
@@ -92,13 +102,13 @@ export function linkRequests(
       const missingApiDefinition =
         !resolution.external &&
         isMissingApiDefinition({ reason, applicationEvidence: resolution.applicationEvidence });
-      const id = `${kind}:${request.protocol}:${request.method}:${address}:${request.serviceId}${runtime ? ":runtime" : ""}`;
+      const id = `${kind}:${request.protocol}:${request.method}:${address}:${logical ? logical.id : request.serviceId}${runtime ? ":runtime" : ""}`;
       const previous = byId.get(id);
       if (!previous) {
         const node: GraphNode = {
           id,
-          projectId: source.projectId,
-          serviceId: source.serviceId,
+          projectId: logical ? logical.projectId : source.projectId,
+          serviceId: logical ? logical.id : source.serviceId,
           kind,
           label: `${request.method} ${address}`.trim(),
           file: request.file,
@@ -111,6 +121,9 @@ export function linkRequests(
             address,
             resolution: resolution.reason ?? "unresolved",
             ...(runtime ? { runtimeDestination: true } : {}),
+            ...(logical
+              ? { requestAddressKnown: false, logicalOperation: request.logicalOperation! }
+              : {}),
             ...(missingApiDefinition ? { missingApiDefinition: true } : {}),
             sourceRole: "reference",
           },
@@ -155,7 +168,7 @@ export function linkRequests(
         kind: request.protocol,
         protocol: request.protocol,
         confidence: "inferred" as const,
-        evidence: request.evidence,
+        evidence: [request.evidence, resolution.evidence].filter(Boolean).join(" · "),
         invocation: request.invocation,
         file: request.file,
         line: request.line,

@@ -14,6 +14,7 @@ export async function runProcess(
   cwd: string,
   timeout = 120_000,
   onStderr?: (message: string) => void,
+  maxResponseBytes = 64 * 1024 * 1024,
 ): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const child = spawn(command[0], command.slice(1), {
@@ -27,6 +28,7 @@ export async function runProcess(
     let errorBytes = 0;
     let errorText = "";
     let failure: Error | undefined;
+    let warned = false;
 
     /**
      * Reject once and terminate the child after an error or resource-limit violation.
@@ -44,20 +46,40 @@ export async function runProcess(
       timeout,
     );
     child.stdout.on("data", (data: Buffer) => {
+      if (failure) return;
       bytes += data.length;
-      if (bytes > 64 * 1024 * 1024) fail(new Error("Analyzer response exceeds 64 MiB"));
-      else output.push(data);
+      if (bytes > maxResponseBytes) {
+        fail(
+          new Error(
+            `Analyzer response exceeds ${maxResponseBytes} bytes; increase addons[].maxResponseBytes`,
+          ),
+        );
+        return;
+      }
+      output.push(data);
+      if (!warned && bytes >= maxResponseBytes * 0.8) {
+        warned = true;
+        reportProgress(
+          `Analyzer response is approaching its limit (${bytes}/${maxResponseBytes} bytes)`,
+        );
+      }
     });
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (data: string) => {
       if (errorBytes < 4096) errorText += data.slice(0, 4096 - errorBytes);
       errorBytes += data.length;
+      reportProgress(data);
+    });
+    /**
+     * Keep callback failures inside the analyzer request's error handling.
+     */
+    function reportProgress(message: string) {
       try {
-        onStderr?.(data);
+        onStderr?.(message);
       } catch (error) {
         fail(error instanceof Error ? error : new Error(String(error)));
       }
-    });
+    }
     child.on("error", (error) => {
       clearTimeout(timer);
       fail(error);
@@ -76,7 +98,13 @@ export async function runProcess(
       }
       if (code !== 0) {
         reject(
-          new Error(`Analyzer exited with ${code}${errorText ? `: ${errorText.trim()}` : ""}`),
+          new Error(
+            `Analyzer exited with ${code}${errorText ? `: ${errorText.trim()}` : ""}${
+              /heap out of memory|heap limit/i.test(errorText)
+                ? "\nFor a Node.js analyzer, add --max-old-space-size=<MiB> before the script in its command."
+                : ""
+            }`,
+          ),
         );
         return;
       }
@@ -173,6 +201,8 @@ export function parseFragment(response: unknown, context: AnalysisContext): Anal
         context.services.some((service) => service.id === request.serviceId) &&
         (request.targetServiceId === undefined ||
           context.services.some((service) => service.id === request.targetServiceId)) &&
+        (request.logicalOperation === undefined ||
+          (typeof request.logicalOperation === "string" && !!request.targetServiceId)) &&
         (request.candidateTargetIds === undefined ||
           (Array.isArray(request.candidateTargetIds) &&
             request.candidateTargetIds.every(
@@ -204,6 +234,8 @@ export function executableAddon(config: AddonConfig): LanguageAdapter {
         { protocolVersion: 1, action: "discover", root, exclude },
         root,
         config.timeoutMs,
+        undefined,
+        config.maxResponseBytes,
       );
       if (
         typeof response !== "object" ||
@@ -226,6 +258,7 @@ export function executableAddon(config: AddonConfig): LanguageAdapter {
         context.root,
         config.timeoutMs,
         context.onProgress && ((message) => context.onProgress!(message.trimEnd())),
+        config.maxResponseBytes,
       );
       return parseFragment(response, context);
     },
