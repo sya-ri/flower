@@ -86,6 +86,8 @@ Commands run without a shell. Because configuration can name executables, execut
 
 Select a Python interpreter that supports the target's syntax. The `python` add-on uses the interpreter on PATH or `FLOWER_PYTHON` and runs it with isolated `-I -S` options.
 
+The Python add-on follows unambiguous source class aliases to their definitions and summarizes recognized builtin and standard-library calls in analysis diagnostics. With Python 3.11 or later, it also uses PEP 621 dependencies in each source project's `pyproject.toml` to show external library boundaries when the normalized distribution name matches the import. Workspace dependencies and local or direct references still need captured source or additional evidence.
+
 Select `web-platform` when a shared Web runtime supplies standard APIs not included in the target's compiler libraries. It uses TypeScript's bundled worker declarations and retains source occurrences as library boundaries. It does not add browser document APIs, replace network destination extraction, or resolve shadowed application methods. A composed adapter can receive `webPlatformLibraries` as its third argument; separate executables merge the same evidence through the add-on protocol.
 
 Select `node` for Node.js globals and typed runtime values. Its installed `@types/node` and `undici-types` declarations provide compiler evidence without installing or executing target dependencies. A composed adapter can receive `nodeDeclarations` as its fourth argument. These declarations do not count as captured application source, and standard boundary nodes explicitly retain `implementationCaptured: false`.

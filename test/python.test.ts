@@ -62,3 +62,72 @@ test("Python parses without executing imports or top-level code and reports synt
   assert.ok(snapshot.edges.some((edge) => edge.from === edge.to));
   assert.ok(snapshot.diagnostics.some((item) => item.code === "PYTHON_SYNTAX"));
 });
+
+test("Python distinguishes source constructors, declared imports, and dynamic calls", async (t) => {
+  const root = await sourceWorkspace({
+    "pyproject.toml": `
+[project]
+name = "inventory"
+dependencies = ["example-sdk[extra] >= 1", "workspace-lib", "local-adapter @ file:///adapter"]
+
+[tool.uv.sources]
+workspace-lib = { workspace = true }
+`,
+    "shapes.py": `
+class Entry:
+    pass
+
+Record = Entry
+Rebound = Entry
+Rebound = None
+`,
+    "main.py": `
+import json as codec
+from example_sdk import Client
+from shapes import Record, Rebound
+from workspace_lib import read
+from local_adapter import fetch
+
+def handle(callback):
+    count = len(codec.loads("[]"))
+    return Record(), Client(), Rebound(), read(), fetch(), callback(), eval("handler()")
+`,
+    "shadow.py": `
+import json as codec
+
+def handle(codec, len):
+    return codec.loads("[]"), len([])
+`,
+  });
+  t.after(async () => {
+    assert.ok(root.startsWith(resolve(tmpdir())));
+    await rm(root, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, { adapters: [pythonAdapter] });
+  const constructor = snapshot.edges.find((edge) => edge.evidence === "python-class-construction");
+  const entry = snapshot.nodes.find((node) => node.id === constructor?.to);
+  assert.equal(entry?.file, "shapes.py");
+  assert.equal(entry?.label, "Entry");
+  const boundary = snapshot.edges.find((edge) => edge.evidence === "python-declared-library");
+  const dependency = snapshot.nodes.find((node) => node.id === boundary?.to);
+  assert.equal(dependency?.kind, "external");
+  assert.equal(dependency?.properties?.declarationPackage, "example-sdk");
+  assert.equal(dependency?.properties?.implementationCaptured, false);
+  assert.equal(
+    snapshot.diagnostics.find(
+      (item) => item.file === "main.py" && item.code === "STANDARD_LIBRARY_CALLS",
+    )?.message,
+    "2 calls use Python builtins or standard-library imports.",
+  );
+  /**
+   * Collect unresolved expressions for one source file.
+   */
+  const unresolved = (file: string) =>
+    snapshot.unresolved
+      .filter((item) => item.file === file)
+      .map((item) => item.expression)
+      .sort();
+  assert.deepEqual(unresolved("main.py"), ["Rebound", "callback", "eval", "fetch", "read"]);
+  assert.deepEqual(unresolved("shadow.py"), ["codec.loads", "len"]);
+  assert.ok(snapshot.provenance?.inputs?.some((input) => input.file === "pyproject.toml"));
+});

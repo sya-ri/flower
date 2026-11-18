@@ -1,10 +1,82 @@
 """Extract Python syntax and symbol evidence without importing analyzed application code."""
 import ast
+import builtins
 import importlib.util
 import json
 import re
 import sys
+from collections import Counter, defaultdict
 from types import SimpleNamespace
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    tomllib = None
+
+
+def declared_dependencies(manifests, diagnostics):
+    """Read declared distribution names without installing packages or importing target code."""
+    dependencies = {}
+    local_packages = set()
+    if tomllib is None:
+        return dependencies, local_packages
+    for manifest in manifests:
+        if 'contents' not in manifest:
+            continue
+        try:
+            data = tomllib.loads(manifest['contents'])
+        except tomllib.TOMLDecodeError:
+            diagnostics.append({'code': 'PYTHON_MANIFEST', 'message': 'Invalid pyproject.toml', 'file': manifest['file']})
+            continue
+        project = data.get('project')
+        if not isinstance(project, dict):
+            continue
+        name = project.get('name')
+        if isinstance(name, str):
+            local_packages.add(re.sub(r'[-_.]+', '-', name.lower()))
+        options = project.get('optional-dependencies')
+        groups = [project.get('dependencies'), *(options.values() if isinstance(options, dict) else [])]
+        declared = set()
+        for group in groups:
+            if not isinstance(group, list):
+                continue
+            for requirement in group:
+                match = re.match(r'^\s*([a-zA-Z_][\w.-]*)\s*(?:\[[^\]]*\]\s*)?(.*)$', requirement) if isinstance(requirement, str) else None
+                if match and not match[2].startswith('@'):
+                    declared.add(re.sub(r'[-_.]+', '-', match[1].lower()))
+        tool = data.get('tool')
+        uv = tool.get('uv') if isinstance(tool, dict) else None
+        uv_sources = uv.get('sources') if isinstance(uv, dict) else None
+        if isinstance(uv_sources, dict):
+            for name, source in uv_sources.items():
+                candidates = source if isinstance(source, list) else [source]
+                if any(isinstance(item, dict) and (item.get('workspace') or 'path' in item) for item in candidates):
+                    declared.discard(re.sub(r'[-_.]+', '-', name.lower()))
+        dependencies[manifest['projectId']] = declared
+    return dependencies, local_packages
+
+
+def reference_root(node):
+    """Separate an explicit dotted reference from a computed receiver."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    return (node.id, list(reversed(parts))) if isinstance(node, ast.Name) else (None, [])
+
+
+def lexical_bindings(node):
+    """Recognize names that may shadow a module import or a builtin."""
+    if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return node.id
+    if isinstance(node, ast.arg):
+        return node.arg
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+        return node.name
+    if isinstance(node, ast.MatchMapping):
+        return node.rest
+    return None
+
 
 def analyze(context):
     """Coordinate optional Python rule modules around one language-only AST and symbol index."""
@@ -14,6 +86,10 @@ def analyze(context):
     projects = {item['id']: item for item in context['projects']}
     bindings, classes, defaults = ({}, {}, set())
     parents = {}
+    lines_by_path = {path: source['text'].splitlines() for path, source in files.items()}
+    declared, workspace_packages = declared_dependencies(context.get('manifests', []), result['diagnostics'])
+    top_imports, all_imports, relative_imports, bound, mutated = ({}, {}, {}, {}, {})
+    wildcard_files = set()
 
     def invocation(path, node):
         """Preserve immediate result handling and lexical branch evidence without promise assumptions."""
@@ -40,7 +116,7 @@ def analyze(context):
         """Convert Python UTF-8 AST positions to portable one-based UTF-16 source ranges."""
         line = getattr(node, 'lineno', 1)
         end_line = getattr(node, 'end_lineno', line)
-        lines = files[path]['text'].splitlines()
+        lines = lines_by_path[path]
 
         def column(number, offset):
             """Translate a byte offset on one source line to an exclusive or inclusive UTF-16 column."""
@@ -154,6 +230,54 @@ def analyze(context):
             return names.get(f'{modules[path]}.{parent}.{node.attr}')
         return names.get(qualified(path, node))
 
+    def stable_reference(path, node, allow_local=False):
+        """Accept explicit imports or uniquely bound module names without captured shadows."""
+        root, suffix = reference_root(node)
+        if not root or path in wildcard_files or root in mutated[path]:
+            return None
+        imported = top_imports[path].get(root)
+        if imported and not bound[path][root] and all_imports[path].get(root) == {imported}:
+            if allow_local or root not in relative_imports[path]:
+                reference = '.'.join([imported, *suffix])
+                return exported(reference) if allow_local else reference
+        if allow_local and not suffix and bound[path][root] == 1 and root not in all_imports[path]:
+            return f'{modules[path]}.{root}'
+        return None
+
+    def source_class(path, node):
+        """Resolve a captured class through explicit imports and single source aliases."""
+        name = stable_reference(path, node, allow_local=True)
+        seen = set()
+        while name and name not in classes and name in bindings and name not in seen:
+            seen.add(name)
+            owner_path, value_node = bindings[name]
+            alias = name.rsplit('.', 1)[-1]
+            if owner_path in wildcard_files or bound[owner_path][alias] != 1 or alias in all_imports[owner_path] or alias in mutated[owner_path]:
+                return None
+            name = stable_reference(owner_path, value_node, allow_local=True)
+        if name in classes:
+            owner_path, declaration = classes[name]
+            identifier = declaration.name
+            if owner_path not in wildcard_files and bound[owner_path][identifier] == 1 and identifier not in all_imports[owner_path] and identifier not in mutated[owner_path]:
+                return name, owner_path, declaration
+        return None
+
+    def standard_call(path, node, imported):
+        """Classify interpreter builtins and explicit standard-library namespaces."""
+        if isinstance(node, ast.Name) and path not in wildcard_files and node.id not in all_imports[path] and not bound[path][node.id]:
+            return node.id not in {'eval', 'exec', '__import__'} and callable(getattr(builtins, node.id, None))
+        if isinstance(node, ast.Attribute):
+            receiver = node.value
+            native = next((owner for kind, owner in ((ast.List, list), (ast.Tuple, tuple), (ast.Dict, dict), (ast.Set, set)) if isinstance(receiver, kind)), None)
+            if isinstance(receiver, ast.Constant):
+                native = type(receiver.value)
+            if native is not None and callable(getattr(native, node.attr, None)):
+                return True
+        if imported and '.' in imported:
+            root = imported.split('.', 1)[0]
+            return root in sys.stdlib_module_names and root not in captured_roots
+        return False
+
     def counts(node):
         """Count syntax metrics while excluding nested implementations from the current function."""
         branches = transforms = 0
@@ -202,15 +326,31 @@ def analyze(context):
             result['diagnostics'].append({'code': 'PYTHON_SYNTAX', 'message': error.msg, 'file': path, 'line': error.lineno or 1})
             continue
         modules[path], imports[path], assignments[path] = (module_name(path), {}, {})
+        top_imports[path], all_imports[path], relative_imports[path], bound[path], mutated[path] = ({}, defaultdict(set), set(), Counter(), set())
         for node in ast.walk(trees[path]):
+            local_name = lexical_bindings(node)
+            if local_name:
+                bound[path][local_name] += 1
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                root, _ = reference_root(node)
+                mutated[path].add(root)
             if isinstance(node, (ast.Import, ast.ImportFrom)):
-                imports[path].update(import_aliases(path, node))
+                aliases = import_aliases(path, node)
+                imports[path].update(aliases)
+                for alias, imported in aliases.items():
+                    all_imports[path][alias].add(imported)
+                if isinstance(node, ast.ImportFrom) and any(alias.name == '*' for alias in node.names):
+                    wildcard_files.add(path)
             elif isinstance(node, ast.Assign):
                 for target in node.targets:
                     if isinstance(target, ast.Name):
                         assignments[path][target.id] = node.value
         for statement in trees[path].body:
-            for alias, target in import_aliases(path, statement).items():
+            aliases = import_aliases(path, statement)
+            top_imports[path].update(aliases)
+            if isinstance(statement, ast.ImportFrom) and statement.level:
+                relative_imports[path].update(aliases)
+            for alias, target in aliases.items():
                 exports[f'{modules[path]}.{alias}'] = target
             if isinstance(statement, ast.ClassDef):
                 classes[f'{modules[path]}.{statement.name}'] = (path, statement)
@@ -222,6 +362,7 @@ def analyze(context):
                             bindings[f'{modules[path]}.{target.id}'] = (path, statement.value)
     for path in trees:
         definitions(path, trees[path])
+    captured_roots = {module.split('.', 1)[0] for module in modules.values()}
     shared = SimpleNamespace(context=context, result=result, nodes=nodes, functions=functions, names=names, imports=imports, assignments=assignments, modules=modules, trees=trees, files=files, projects=projects, bindings=bindings, classes=classes, span=span, add_node=add_node, edge=edge, qualified=qualified, value=value, symbol=symbol)
     for tree in trees.values():
         for parent in ast.walk(tree):
@@ -245,6 +386,7 @@ def analyze(context):
         def __init__(self, path):
             """Keep ownership and parameter shadowing local to a captured source file."""
             self.path, self.owner, self.parameters = (path, None, set())
+            self.standard_calls = 0
             for rule in rules:
                 if hasattr(rule, 'begin_file'):
                     rule.begin_file(path)
@@ -292,11 +434,45 @@ def analyze(context):
                     callback = symbol(path, argument, self.owner)
                     if callback:
                         edge(self.owner, callback, path, argument, evidence='python-callback-reference', confidence='inferred')
-                if not handled:
+                if not handled and not self.known_call(node):
                     result['unresolved'].append({'from': self.owner['id'], 'fallback': True, 'expression': ast.unparse(node.func)[:180], 'reason': 'external-library-or-dynamic-call', **span(path, node)})
             self.generic_visit(node)
+
+        def known_call(self, node):
+            """Record source constructors and library boundaries before retaining a dynamic gap."""
+            path = self.path
+            constructor = source_class(path, node.func)
+            if constructor:
+                identity, definition_path, declaration = constructor
+                target = names.get(f'{identity}.__init__')
+                if not target:
+                    target = add_node(definition_path, declaration, 'function', declaration.name, properties={'constructor': True})
+                edge(self.owner, target, path, node, 'call', 'python-class-construction', 'inferred')
+                return True
+            imported = stable_reference(path, node.func)
+            if standard_call(path, node.func, imported):
+                self.standard_calls += 1
+                return True
+            if not imported or '.' not in imported:
+                return False
+            package, _, exported_name = imported.partition('.')
+            project_id = files[path]['projectId']
+            distribution = re.sub(r'[-_.]+', '-', package.lower())
+            if package in captured_roots or distribution in workspace_packages or distribution not in declared.get(project_id, ()):
+                return False
+            target = add_node(path, node, 'external', f'{package}::{exported_name}',
+                              id=f'library:{project_id}:python:{imported}', runtime='library', layer='library',
+                              properties={'sourceRole': 'reference', 'libraryModule': package, 'libraryExport': exported_name,
+                                          'declarationPackage': distribution, 'implementationCaptured': False})
+            edge(self.owner, target, path, node, 'call', 'python-declared-library', 'inferred')
+            return True
+
     for path, tree in trees.items():
-        Calls(path).visit(tree)
+        calls = Calls(path)
+        calls.visit(tree)
+        if calls.standard_calls:
+            result['diagnostics'].append({'code': 'STANDARD_LIBRARY_CALLS', 'file': path,
+                                          'message': f'{calls.standard_calls} calls use Python builtins or standard-library imports.'})
         result['analyzedFiles'].append(path)
     calls = {(path, node.lineno, span(path, node)['column']): node for path, tree in trees.items() for node in ast.walk(tree) if isinstance(node, ast.Call)}
     for request in result['requests']:
