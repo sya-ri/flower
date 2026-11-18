@@ -77,6 +77,47 @@ test("CLI analyzes, renders, traces and inspects a project without source embedd
   assert.ok((await readFile(join(root, "details.html"), "utf8")).includes("SOURCE_ONLY_MARKER"));
 });
 
+test("CLI checks output conflicts before starting any analyzer", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": "export function start() {}",
+    "report.json": '{"other":true}',
+    "flower.config.json": JSON.stringify({
+      addons: [
+        {
+          id: "side-effect-test",
+          extensions: [".ts"],
+          discovery: true,
+          command: [
+            process.execPath,
+            "-e",
+            "process.stderr.write('analyzer-started'); process.exit(7)",
+          ],
+        },
+      ],
+    }),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await assert.rejects(
+    cli("analyze", root, "--out", join(root, "report.html"), "--allow-addons", "--progress"),
+    {
+      stderr: /^FLOWer: Refusing to replace an existing non-snapshot JSON file\s*$/,
+    },
+  );
+  await assert.rejects(
+    cli(
+      "analyze",
+      root,
+      "--out",
+      join(root, "report.txt"),
+      "--json",
+      join(root, "other.json"),
+      "--allow-addons",
+    ),
+    /must have .html extension/,
+  );
+  assert.equal(await readFile(join(root, "report.json"), "utf8"), '{"other":true}');
+});
+
 test("explore finds loop call sites with bounded source paths and caller-specific timing", async (t) => {
   const snapshot = fixture();
   snapshot.sources = { "src/Main.java": "SOURCE_ONLY_MARKER" };

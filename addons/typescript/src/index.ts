@@ -9,7 +9,11 @@ import { reflectionRules } from "./reflection.ts";
 import { collectionRules } from "./collections.ts";
 import { completeFactoryReturns } from "./rules.ts";
 import { readFile } from "node:fs/promises";
-import { listWorkspacePaths, configurationInput } from "flower-code-analysis";
+import {
+  listWorkspacePaths,
+  configurationInput,
+  workspacePathExcluded,
+} from "flower-code-analysis";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import {
   edgeId,
@@ -426,11 +430,11 @@ export function createTypeScriptAdapter(
     /**
      * Derive source ownership from this ecosystem's package manifests without executing them.
      */
-    async discover(root) {
+    async discover(root, exclude) {
       const paths = await listWorkspacePaths(
         root,
         [],
-        ["**/node_modules/**", "**/dist/**", "**/build/**"],
+        ["**/node_modules/**", "**/dist/**", "**/build/**", ...(exclude ?? [])],
       );
       const projects = [];
       for (const path of paths.filter(
@@ -457,11 +461,24 @@ export function createTypeScriptAdapter(
     async analyze(workspace) {
       const fragment = emptyFragment();
       fragment.callBoundaries = [];
+      const configuration = new Map<string, string | undefined>();
       /**
        * Compiler configuration and package metadata affect interpretation without counting as source coverage.
        */
       const readConfiguration = (filename: string): string | undefined => {
+        filename = resolve(filename);
+        if (configuration.has(filename)) return configuration.get(filename);
+        const path = portable(relative(workspace.root, filename));
+        // Explicit declaration providers remain available even when their bodies are excluded from capture.
+        if (
+          !declarations.has(filename) &&
+          !isAbsolute(path) &&
+          !path.startsWith("../") &&
+          workspacePathExcluded(path, workspace.exclude ?? [])
+        )
+          return;
         const contents = ts.sys.readFile(filename);
+        configuration.set(filename, contents);
         const input = filename.replaceAll("\\", "/").split("/").includes("node_modules")
           ? undefined
           : configurationInput(workspace.root, filename, contents);
@@ -482,12 +499,21 @@ export function createTypeScriptAdapter(
       ])
         readConfiguration(resolve(workspace.root, filename));
       const sourceByPath = new Map(workspace.files.map((file) => [resolve(file.absolute), file]));
-      const modules = await workspaceModules(workspace, sourceByPath);
+      workspace.onProgress?.("TypeScript: reading workspace metadata");
+      const modules = await workspaceModules(workspace, sourceByPath, readConfiguration);
       const localModule = modules.resolve;
       const scopes = new Map<string, SourceFile[]>();
       const configPaths = new Map<string, string>();
       for (const file of workspace.files) {
-        const config = ts.findConfigFile(dirname(file.absolute), ts.sys.fileExists) ?? "";
+        const config =
+          ts.findConfigFile(
+            dirname(file.absolute),
+            (path) =>
+              !workspacePathExcluded(
+                relative(workspace.root, path).replaceAll("\\", "/"),
+                workspace.exclude ?? [],
+              ) && ts.sys.fileExists(path),
+          ) ?? "";
         const key = JSON.stringify([config, file.projectId]);
         configPaths.set(key, config);
         const list = scopes.get(key) ?? [];
@@ -650,6 +676,7 @@ export function createTypeScriptAdapter(
               return local;
             });
           };
+          workspace.onProgress?.(`TypeScript: building compiler program ${programs.size + 1}`);
           program = ts.createProgram(
             [
               ...workspace.files.map((file) => file.absolute),
@@ -1554,6 +1581,7 @@ export function createTypeScriptAdapter(
         addNode,
         addEdge,
       };
+      workspace.onProgress?.("TypeScript: indexing direct calls");
       const flows = sourceValues(
         context,
         (node, path) => {
@@ -1582,10 +1610,20 @@ export function createTypeScriptAdapter(
       ];
       for (const rule of rules) if (rule.value) valueRules.push(rule.value);
       for (const rule of rules) if (rule.resolveValue) resolvedValueRules.push(rule.resolveValue);
-      for (const rule of rules) rule.prepare?.();
+      for (const rule of rules)
+        if (rule.prepare) {
+          workspace.onProgress?.(`TypeScript: preparing ${rule.id} rules`);
+          rule.prepare();
+        }
+      workspace.onProgress?.("TypeScript: indexing source call flow");
       flows.prepare();
       stableCallers = true;
+      let index = 0;
       for (const file of parsed.values()) {
+        if (index++ % 25 === 0 || index === parsed.size)
+          workspace.onProgress?.(
+            `TypeScript: extracting calls ${index}/${parsed.size} (${source(file).path})`,
+          );
         let standardCalls = 0;
         let declaredCalls = 0;
         walk(file, (node) => {

@@ -29,6 +29,11 @@ export interface AddonConfig {
    * Request optional ownership and exclusion hints from the add-on before discovery.
    */
   discovery?: boolean;
+
+  /**
+   * Time limit in milliseconds for each executable discovery or analysis request.
+   */
+  timeoutMs?: number;
 }
 
 /**
@@ -270,6 +275,11 @@ export function parseConfig(input: unknown): FlowerConfig {
           item.command.length > 0 &&
           strings(item.extensions) &&
           (item.discovery === undefined || typeof item.discovery === "boolean") &&
+          (item.timeoutMs === undefined ||
+            (typeof item.timeoutMs === "number" &&
+              Number.isInteger(item.timeoutMs) &&
+              item.timeoutMs > 0 &&
+              item.timeoutMs <= 2_147_483_647)) &&
           item.extensions.every((extension) => /^\.[\w]+$/.test(extension)),
       ))
   )
@@ -339,12 +349,25 @@ export function parseConfig(input: unknown): FlowerConfig {
 }
 
 /**
+ * Apply repository exclusions to both discovered paths and explicitly included files.
+ */
+export function workspacePathExcluded(path: string, exclude: readonly string[]): boolean {
+  if (path.split("/").includes(".git")) return true;
+  for (let candidate = path; candidate;) {
+    if (exclude.some((pattern) => matchesGlob(candidate, pattern))) return true;
+    const parent = candidate.lastIndexOf("/");
+    candidate = parent < 0 ? "" : candidate.slice(0, parent);
+  }
+  return false;
+}
+
+/**
  * Prefer Git's own ignore handling; directory fallback never follows symlinks.
  */
 export async function listWorkspacePaths(
   root: string,
   diagnostics: Diagnostic[] = [],
-  exclude: string[] = [],
+  exclude: readonly string[] = [],
 ): Promise<string[]> {
   try {
     const { stdout } = await promisify(execFile)(
@@ -352,7 +375,9 @@ export async function listWorkspacePaths(
       ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
       { maxBuffer: 32 * 1024 * 1024, windowsHide: true },
     );
-    return [...new Set(stdout.split("\0").filter(Boolean))].sort();
+    return [...new Set(stdout.split("\0").filter(Boolean))]
+      .filter((path) => !workspacePathExcluded(path, exclude))
+      .sort();
   } catch {
     diagnostics.push({
       code: "NO_GIT_INDEX",
@@ -363,11 +388,12 @@ export async function listWorkspacePaths(
     while (pending.length) {
       const path = pending.pop()!;
       for (const entry of await readdir(resolve(root, path), { withFileTypes: true })) {
-        if (entry.name.startsWith(".")) continue;
         const child = path ? `${path}/${entry.name}` : entry.name;
+        if (workspacePathExcluded(child, exclude)) continue;
         if (
+          entry.isDirectory() &&
           exclude.some(
-            (pattern) => matchesGlob(child, pattern) || matchesGlob(child + "/entry", pattern),
+            (pattern) => pattern.endsWith("/**") && matchesGlob(child, pattern.slice(0, -3)),
           )
         )
           continue;
@@ -417,16 +443,14 @@ export async function discover(
     );
   const paths = [
     ...new Set([
-      ...(await listWorkspacePaths(root, diagnostics, patterns)),
-      ...(config.includeFiles ?? []),
+      ...(await listWorkspacePaths(root, diagnostics, patterns)).filter(
+        (path) => !path.split("/").some((part) => part.startsWith(".")),
+      ),
+      ...(config.includeFiles ?? []).filter((path) => !workspacePathExcluded(path, patterns)),
     ]),
   ]
     .map(portable)
-    .filter(
-      (path) =>
-        !path.split("/").some((part) => part.startsWith(".")) &&
-        !patterns.some((pattern) => matchesGlob(path, pattern)),
-    );
+    .sort();
   const scopes = new Map((config.projects ?? []).map((project) => [project.root, project]));
   if (!scopes.has(".")) scopes.set(".", { root: "." });
   const projects: Project[] = [...scopes.values()].map((scope) => ({

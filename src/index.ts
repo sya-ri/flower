@@ -18,7 +18,7 @@ export { renderReport } from "./report.ts";
 export { serveAnalyzer, serveResolver, configuredResolvers } from "./addon-runtime.ts";
 export { loadConfig, listWorkspacePaths } from "./workspace.ts";
 export type { ResolverConfig } from "./workspace.ts";
-export { portable, within } from "./workspace.ts";
+export { portable, within, workspacePathExcluded } from "./workspace.ts";
 export { runProcess } from "./addon.ts";
 export { emptyFragment } from "./analysis-types.ts";
 export { checkFreshness, fingerprint, inputDigest, configurationInput } from "./provenance.ts";

@@ -13,6 +13,7 @@ export async function runProcess(
   input: unknown,
   cwd: string,
   timeout = 120_000,
+  onStderr?: (message: string) => void,
 ): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const child = spawn(command[0], command.slice(1), {
@@ -25,27 +26,37 @@ export async function runProcess(
     let bytes = 0;
     let errorBytes = 0;
     let errorText = "";
-    let failed = false;
+    let failure: Error | undefined;
 
     /**
      * Reject once and terminate the child after an error or resource-limit violation.
      */
     const fail = (error: Error) => {
-      if (!failed) {
-        failed = true;
-        child.kill();
+      if (failure) return;
+      failure = error;
+      clearTimeout(timer);
+      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null)
         reject(error);
-      }
+      else child.kill();
     };
-    const timer = setTimeout(() => fail(new Error("Analyzer process timed out")), timeout);
+    const timer = setTimeout(
+      () => fail(new Error(`Analyzer process timed out after ${timeout} ms`)),
+      timeout,
+    );
     child.stdout.on("data", (data: Buffer) => {
       bytes += data.length;
       if (bytes > 64 * 1024 * 1024) fail(new Error("Analyzer response exceeds 64 MiB"));
       else output.push(data);
     });
-    child.stderr.on("data", (data: Buffer) => {
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (data: string) => {
+      if (errorBytes < 4096) errorText += data.slice(0, 4096 - errorBytes);
       errorBytes += data.length;
-      if (errorBytes <= 4096) errorText += data.toString("utf8");
+      try {
+        onStderr?.(data);
+      } catch (error) {
+        fail(error instanceof Error ? error : new Error(String(error)));
+      }
     });
     child.on("error", (error) => {
       clearTimeout(timer);
@@ -54,9 +65,15 @@ export async function runProcess(
     child.stdin.on("error", (error) => {
       if ((error as NodeJS.ErrnoException).code !== "EPIPE") fail(error);
     });
+    child.on("exit", () => {
+      if (failure) reject(failure);
+    });
     child.on("close", (code) => {
       clearTimeout(timer);
-      if (failed) return;
+      if (failure) {
+        reject(failure);
+        return;
+      }
       if (code !== 0) {
         reject(
           new Error(`Analyzer exited with ${code}${errorText ? `: ${errorText.trim()}` : ""}`),
@@ -180,12 +197,13 @@ export function executableAddon(config: AddonConfig): LanguageAdapter {
     /**
      * Ask a trusted analyzer for ecosystem-specific discovery hints when enabled.
      */
-    async discover(root) {
+    async discover(root, exclude) {
       if (!config.discovery) return {};
       const response = await runProcess(
         config.command,
-        { protocolVersion: 1, action: "discover", root },
+        { protocolVersion: 1, action: "discover", root, exclude },
         root,
+        config.timeoutMs,
       );
       if (
         typeof response !== "object" ||
@@ -204,8 +222,10 @@ export function executableAddon(config: AddonConfig): LanguageAdapter {
     async analyze(context) {
       const response = await runProcess(
         config.command,
-        { protocolVersion: 1, ...context },
+        { protocolVersion: 1, ...context, progress: !!context.onProgress },
         context.root,
+        config.timeoutMs,
+        context.onProgress && ((message) => context.onProgress!(message.trimEnd())),
       );
       return parseFragment(response, context);
     },

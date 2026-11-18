@@ -52,6 +52,22 @@ test("analyzer processes fail on malformed output, nonzero exits and timeouts", 
   );
 });
 
+test("configured timeouts terminate a CPU-bound executable add-on", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "flower-timeout-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, "main.ts"), "export function main() {}");
+  const command = [process.execPath, "-e", "for (;;) {}"];
+  const addons = [{ id: "timeout-test", extensions: [".ts"], command, timeoutMs: 100 }];
+  await assert.rejects(
+    analyze(root, { config: { addons }, allowAddons: true }),
+    /timed out after 100 ms/,
+  );
+  await assert.rejects(
+    analyze(root, { config: { addons: [{ ...addons[0], timeoutMs: 0 }] }, allowAddons: true }),
+    /Invalid add-on configuration/,
+  );
+});
+
 test("HTTP links by configured origin and never guesses among identical endpoints", () => {
   const snapshot = fixture();
   snapshot.services.push({

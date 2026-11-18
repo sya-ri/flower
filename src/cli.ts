@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFile, mkdir, rename, writeFile } from "node:fs/promises";
+import { lstat, readFile, mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve, extname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { analyze } from "./analyze.ts";
@@ -16,7 +16,7 @@ import { explore } from "./explore.ts";
  */
 const help = `FLOWer
   flower analyze [root] [--out flower.html] [--json flower.json] [--details]
-                 [--config flower.config.json] [--allow-addons]
+                 [--config flower.config.json] [--allow-addons] [--progress]
   flower render <snapshot.json> [--out flower.html]
   flower trace <snapshot.json> <node-id> [--direction up|down|both]
   flower inspect <snapshot.json> [--node node-id | --unresolved]
@@ -37,7 +37,15 @@ Use --in-loop for branch loop and --awaited for completion awaited.
 function argumentsFor(args: string[]) {
   const positionals: string[] = [];
   const flags = new Map<string, string | true>();
-  const booleans = new Set(["details", "allow-addons", "help", "unresolved", "in-loop", "awaited"]);
+  const booleans = new Set([
+    "details",
+    "allow-addons",
+    "help",
+    "unresolved",
+    "in-loop",
+    "awaited",
+    "progress",
+  ]);
   const values = new Set([
     "out",
     "json",
@@ -82,24 +90,34 @@ async function html(snapshot: ReturnType<typeof parseSnapshot>) {
 }
 
 /**
- * Complete each artifact before replacing an existing report.
+ * Reject invalid output destinations before spending time on analysis or rendering.
  */
-async function output(path: string, text: string, extension: string) {
+async function checkOutput(path: string, extension: string) {
   if (extname(path).toLowerCase() !== extension)
     throw new Error(`Output must have ${extension} extension`);
   const absolute = resolve(path);
-  if (extension === ".json") {
-    try {
+  try {
+    const existingPath = await lstat(absolute);
+    if (existingPath.isDirectory()) throw new Error(`Output is a directory: ${absolute}`);
+    if (extension === ".json") {
       const existing = await readFile(absolute, "utf8");
       try {
         parseSnapshot(JSON.parse(existing));
       } catch {
         throw new Error("Refusing to replace an existing non-snapshot JSON file");
       }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
+  return absolute;
+}
+
+/**
+ * Complete each artifact and recheck the destination before replacing an existing report.
+ */
+async function output(path: string, text: string, extension: string) {
+  const absolute = await checkOutput(path, extension);
   await mkdir(dirname(absolute), { recursive: true });
   const temporary = `${absolute}.${randomUUID()}.tmp`;
   await writeFile(temporary, text, { encoding: "utf8", mode: 0o600 });
@@ -119,7 +137,7 @@ async function main(args: string[]) {
   }
   const allowed =
     command === "analyze"
-      ? ["out", "json", "config", "details", "allow-addons"]
+      ? ["out", "json", "config", "details", "allow-addons", "progress"]
       : command === "render"
         ? ["out"]
         : command === "trace"
@@ -141,6 +159,7 @@ async function main(args: string[]) {
     const jsonPath = String(flags.get("json") ?? outPath.replace(/\.html$/i, ".json"));
     if (resolve(outPath) === resolve(jsonPath))
       throw new Error("HTML and JSON output paths must differ");
+    await Promise.all([checkOutput(outPath, ".html"), checkOutput(jsonPath, ".json")]);
     const configPath = flags.get("config");
     const config =
       typeof configPath === "string"
@@ -155,6 +174,9 @@ async function main(args: string[]) {
 
       details: flags.has("details"),
       allowAddons: flags.has("allow-addons"),
+      onProgress: flags.has("progress")
+        ? (message) => process.stderr.write(`${message}\n`)
+        : undefined,
     });
     const htmlPath = await output(outPath, await html(snapshot), ".html");
     const dataPath = await output(jsonPath, JSON.stringify(snapshot, null, 2) + "\n", ".json");

@@ -2,7 +2,7 @@ import { extname } from "node:path";
 import type { AnalysisContext, BoundaryRequest, LanguageAdapter } from "./analysis-types.ts";
 import { parseSnapshot, type Snapshot } from "./model.ts";
 import type { RequestResolver } from "./link.ts";
-import type { ResolverConfig } from "./workspace.ts";
+import { parseConfig, type ResolverConfig } from "./workspace.ts";
 import { runProcess } from "./addon.ts";
 
 /**
@@ -60,6 +60,9 @@ function analysisContext(input: Record<string, unknown>): AnalysisContext {
     projects: snapshot.projects,
     services: snapshot.services,
     files,
+    exclude: parseConfig({ exclude: input.exclude }).exclude,
+    onProgress:
+      input.progress === true ? (message) => process.stderr.write(`${message}\n`) : undefined,
     previous: { nodes: snapshot.nodes, edges: snapshot.edges },
   };
 }
@@ -129,7 +132,8 @@ export async function serveAnalyzer(adapter: LanguageAdapter): Promise<void> {
   const input = await inputMessage();
   if (input.action === "discover") {
     if (typeof input.root !== "string") throw new Error("Expected a discovery root");
-    const discovery = (await adapter.discover?.(input.root)) ?? {};
+    const { exclude } = parseConfig({ exclude: input.exclude });
+    const discovery = (await adapter.discover?.(input.root, exclude)) ?? {};
     process.stdout.write(JSON.stringify({ protocolVersion: 1, discovery }));
     return;
   }

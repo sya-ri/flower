@@ -175,7 +175,10 @@ export interface LanguageAdapter {
   /**
    * Optional source ownership and selection hints supplied by this analyzer.
    */
-  discover?(root: string): Promise<{
+  discover?(
+    root: string,
+    exclude?: readonly string[],
+  ): Promise<{
     /**
      * Suggested source roots and runtime labels, overridden by explicit configuration.
      */
@@ -221,6 +224,16 @@ export interface AnalysisContext {
    * Captured source inputs assigned to this analyzer by extension matching.
    */
   files: SourceFile[];
+
+  /**
+   * Workspace exclusion globs also apply to analyzer-specific metadata discovery.
+   */
+  exclude?: readonly string[];
+
+  /**
+   * Optional progress sink for synchronous analysis milestones.
+   */
+  onProgress?: (message: string) => void;
 
   /**
    * Source ownership scopes kept independent of deployed services.

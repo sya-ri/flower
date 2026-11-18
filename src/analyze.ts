@@ -37,6 +37,11 @@ export interface AnalyzeOptions {
    * Include captured source bodies in the returned snapshot when explicitly requested.
    */
   details?: boolean;
+
+  /**
+   * Receives discovery and analyzer milestones without altering the resulting snapshot.
+   */
+  onProgress?: (message: string) => void;
 }
 
 /**
@@ -52,7 +57,10 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
   ].filter((adapter) => !config.disabledAnalyzers?.includes(adapter.id));
   if (new Set(adapters.map((adapter) => adapter.id)).size !== adapters.length)
     throw new Error("Duplicate analyzer ID");
-  const hints = await Promise.all(adapters.map((adapter) => adapter.discover?.(root)));
+  options.onProgress?.("Discovering workspace inputs");
+  const hints = await Promise.all(
+    adapters.map((adapter) => adapter.discover?.(root, config.exclude)),
+  );
   const scopes = new Map(
     hints.flatMap((hint) => hint?.projects ?? []).map((project) => [project.root, project]),
   );
@@ -106,7 +114,10 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     );
     if (!files.length) continue;
     for (const file of files) claimed.add(file.path);
+    options.onProgress?.(`Analyzing ${files.length} file(s) with ${adapter.id}`);
     const fragment = await adapter.analyze({
+      exclude: config.exclude,
+      onProgress: options.onProgress,
       root: workspace.root,
       files,
       projects: workspace.projects,
@@ -142,6 +153,7 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     }
   }
   snapshot.coverage.analyzed = analyzed.size;
+  options.onProgress?.(`Linking ${requests.length} boundary request(s)`);
   linkRequests(snapshot, requests, [
     ...(options.resolvers ?? []),
     ...(await configuredResolvers(config.resolvers ?? [], root, snapshot, requests)),

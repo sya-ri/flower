@@ -1,5 +1,4 @@
 import ts from "typescript";
-import { readFile } from "node:fs/promises";
 import { dirname, extname, isAbsolute, relative, resolve } from "node:path";
 import { isBuiltin } from "node:module";
 import { listWorkspacePaths, type AnalysisContext, type SourceFile } from "flower-code-analysis";
@@ -21,17 +20,18 @@ function exportPaths(value: unknown, conditions: Set<string>, replacement?: stri
 }
 
 /**
- * Redirect workspace declaration exports to captured sources using explicit emit configuration.
+ * Redirect workspace declaration exports to selected sources using compiler emit settings.
  * Build scripts and declaration bodies never need to execute or be trusted as current source.
  */
 export async function workspaceModules(
   workspace: AnalysisContext,
   inputs: Map<string, SourceFile>,
+  readConfiguration: (filename: string) => string | undefined,
 ) {
   const paths = await listWorkspacePaths(
     workspace.root,
     [],
-    ["**/node_modules/**", "**/dist/**", "**/build/**"],
+    ["**/node_modules/**", "**/dist/**", "**/build/**", ...(workspace.exclude ?? [])],
   );
   const packages = new Map<
     string,
@@ -45,7 +45,7 @@ export async function workspaceModules(
        * Declarative package export paths, validated when inspected.
        */
       exports: unknown;
-    }
+    } | null
   >();
   const dependencies = new Map<string, Set<string>>();
   const outputs: {
@@ -58,10 +58,17 @@ export async function workspaceModules(
      * Compiler-declared source root corresponding to the emit directory.
      */
     source: string;
+
+    /**
+     * Compiler inputs constrain an inferred emit root to files owned by that configuration.
+     */
+    inputs?: ReadonlySet<string>;
   }[] = [];
   for (const path of paths) {
     if (path === "package.json" || path.endsWith("/package.json")) {
-      const manifest = JSON.parse(await readFile(resolve(workspace.root, path), "utf8"));
+      const contents = readConfiguration(resolve(workspace.root, path));
+      if (contents === undefined) continue;
+      const manifest = JSON.parse(contents);
       dependencies.set(
         dirname(resolve(workspace.root, path)),
         new Set(
@@ -80,33 +87,68 @@ export async function workspaceModules(
         ),
       );
       if (typeof manifest.name === "string")
-        packages.set(manifest.name, {
-          root: dirname(resolve(workspace.root, path)),
-          exports: manifest.exports ?? {
-            ".": {
-              types:
-                typeof manifest.types === "string"
-                  ? "./" + manifest.types.replace(/^\.\//, "")
-                  : undefined,
-              default:
-                typeof manifest.main === "string"
-                  ? "./" + manifest.main.replace(/^\.\//, "")
-                  : undefined,
-            },
-          },
-        });
+        packages.set(
+          manifest.name,
+          packages.has(manifest.name)
+            ? null
+            : {
+                root: dirname(resolve(workspace.root, path)),
+                exports: manifest.exports ?? {
+                  ".": {
+                    types:
+                      typeof manifest.types === "string"
+                        ? "./" + manifest.types.replace(/^\.\//, "")
+                        : undefined,
+                    default:
+                      typeof manifest.main === "string"
+                        ? "./" + manifest.main.replace(/^\.\//, "")
+                        : undefined,
+                  },
+                },
+              },
+        );
     } else if (/(?:^|\/)tsconfig(?:\.[^/]+)?\.json$/.test(path)) {
       const filename = resolve(workspace.root, path);
-      const config = ts.readConfigFile(filename, ts.sys.readFile);
+      const config = ts.readConfigFile(filename, readConfiguration);
       if (config.error) continue;
-      const { options } = ts.parseJsonConfigFileContent(config.config, ts.sys, dirname(filename));
+      const { options, fileNames } = ts.parseJsonConfigFileContent(
+        config.config,
+        { ...ts.sys, readFile: readConfiguration },
+        dirname(filename),
+        undefined,
+        filename,
+      );
       const output = options.declarationDir ?? options.outDir;
       if (
-        output &&
-        options.rootDir &&
-        (options.declaration || options.composite || options.emitDeclarationOnly)
+        !output ||
+        options.outFile ||
+        !(options.declaration || options.composite || options.emitDeclarationOnly)
       )
+        continue;
+      if (options.rootDir) {
         outputs.push({ output, source: options.rootDir });
+        continue;
+      }
+      const sources = fileNames
+        .filter((file) => /\.[cm]?[jt]sx?$/.test(file) && !/\.d\.[cm]?ts$/.test(file))
+        .map((file) => resolve(file));
+      if (!sources.length) continue;
+      let source = options.composite ? dirname(filename) : dirname(sources[0]);
+      if (!options.composite)
+        for (const file of sources) {
+          while (source !== dirname(source)) {
+            const path = relative(source, file);
+            if (
+              path !== ".." &&
+              !path.startsWith("../") &&
+              !path.startsWith("..\\") &&
+              !isAbsolute(path)
+            )
+              break;
+            source = dirname(source);
+          }
+        }
+      outputs.push({ output, source, inputs: new Set(sources) });
     }
   }
 
@@ -121,15 +163,17 @@ export async function workspaceModules(
       const path = relative(output.output, filename);
       if (path.startsWith("..") || resolve(output.output, path) !== resolve(filename)) continue;
       const suffixes = path.endsWith(".d.mts")
-        ? [".mts"]
+        ? [".mts", ".mjs"]
         : path.endsWith(".d.cts")
-          ? [".cts"]
+          ? [".cts", ".cjs"]
           : path.endsWith(".d.ts")
-            ? [".ts", ".tsx"]
+            ? [".ts", ".tsx", ".js", ".jsx"]
             : [];
       const stem = path.replace(/\.d\.[cm]?ts$/, "");
       for (const suffix of suffixes) {
-        const input = inputs.get(resolve(output.source, stem + suffix));
+        const filename = resolve(output.source, stem + suffix);
+        if (output.inputs && !output.inputs.has(filename)) continue;
+        const input = inputs.get(filename);
         if (input) candidates.set(input.path, input);
       }
     }
