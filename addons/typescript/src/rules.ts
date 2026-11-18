@@ -14,6 +14,33 @@ export function joinPath(...parts: string[]): string {
 }
 
 /**
+ * Unwrap the native Object.freeze call without assuming that a local alias named Object is native.
+ */
+export function frozenArgument(
+  c: TypeScriptContext,
+  call: ts.CallExpression,
+): ts.Expression | undefined {
+  const access = call.expression;
+  if (
+    !ts.isPropertyAccessExpression(access) ||
+    access.name.text !== "freeze" ||
+    call.arguments.length !== 1
+  )
+    return;
+  const object = c.declaration(access.expression);
+  const method = c.declaration(access);
+  if (
+    object &&
+    ts.isVariableDeclaration(object) &&
+    object.name.getText() === "Object" &&
+    c.declarationProvider(object)?.standard &&
+    method &&
+    c.declarationProvider(method)?.standard
+  )
+    return call.arguments[0];
+}
+
+/**
  * Factory returns exclude nested callbacks, which belong to different functions.
  */
 export function factoryReturns(declaration: ts.Declaration | undefined): ts.Expression[] {

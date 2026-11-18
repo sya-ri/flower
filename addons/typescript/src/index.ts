@@ -7,7 +7,7 @@ import { libraryValueTarget } from "./values.ts";
 import { sourceValues, type SourceValue } from "./flow.ts";
 import { reflectionRules } from "./reflection.ts";
 import { collectionRules } from "./collections.ts";
-import { completeFactoryReturns } from "./rules.ts";
+import { completeFactoryReturns, frozenArgument } from "./rules.ts";
 import { readFile } from "node:fs/promises";
 import {
   listWorkspacePaths,
@@ -1297,6 +1297,15 @@ export function createTypeScriptAdapter(
             : `${left ?? "{param}"}${right ?? "{param}"}`;
         }
         const decl = declaration(node);
+        if (decl && ts.isPropertyAssignment(decl) && ts.isObjectLiteralExpression(decl.parent)) {
+          const object = decl.parent;
+          const owner = object.parent;
+          if (
+            (ts.isAsExpression(owner) && owner.type.getText() === "const") ||
+            (ts.isCallExpression(owner) && frozenArgument(context, owner) === object)
+          )
+            return value(decl.initializer, visited);
+        }
         if (
           decl &&
           ts.isVariableDeclaration(decl) &&

@@ -1,298 +1,432 @@
 import ts from "typescript";
+import { METHODS } from "node:http";
 import { nodeId } from "flower-code-analysis";
 import {
   walk,
   type TypeScriptContext,
   type TypeScriptRule,
 } from "@flower-code-analysis/typescript";
-import { joinPath, factoryReturns, connectHandlers } from "@flower-code-analysis/typescript/rules";
+import {
+  completeFactoryReturns,
+  connectHandlers,
+  frozenArgument,
+  joinPath,
+} from "@flower-code-analysis/typescript/rules";
 
 /**
- * Extract Express routes and middleware without contributing language syntax to the core.
+ * Express exposes the same HTTP registration verbs on routers and Route objects.
+ */
+const verbs = new Set(["all", ...METHODS.map((method) => method.toLowerCase())]);
+
+/**
+ * A route builder retains its registration path while chaining handler methods.
+ */
+interface Router {
+  /**
+   * Source occurrence creating the app or router.
+   */
+  key: ts.CallExpression;
+
+  /**
+   * Route path expression; only Route objects have this member.
+   */
+  route?: ts.Expression;
+}
+
+/**
+ * A registration position distinguishes middleware from later routers in the same use call.
+ */
+interface Registration {
+  /**
+   * Captured Express call.
+   */
+  node: ts.CallExpression;
+
+  /**
+   * Flattened position within a use call.
+   */
+  index: number;
+}
+
+/**
+ * Middleware in one ancestor can apply only before this router is entered.
+ */
+interface MiddlewareScope extends Registration {
+  /**
+   * Express instance owning the middleware stack.
+   */
+  router: Router["key"];
+
+  /**
+   * Path accumulated before entering this router.
+   */
+  base: string;
+}
+
+/**
+ * Each independently mounted copy of a router has its own prefix and order.
+ */
+interface MountChain {
+  /**
+   * Final prefix applied to route entries.
+   */
+  base: string;
+
+  /**
+   * Ancestor registrations through which this route is reached.
+   */
+  parents: MiddlewareScope[];
+}
+
+/**
+ * Extract Express routes, mounts, and middleware from identified app and router instances.
  */
 export function expressRules(c: TypeScriptContext): TypeScriptRule {
-  const routers = new Map<
-    string,
-    {
+  const writes = new Map<ts.Declaration, ts.Node[]>();
+  const mounts = new Map<
+    Router["key"],
+    (Registration & {
       /**
-       * Source-derived router identity shared by mounts and route registrations.
+       * Parent owning the mount.
        */
-      key: string;
+      parent: Router["key"];
 
       /**
-       * Static base path applied to this router instance.
+       * Missing paths keep the mount visible without proving an endpoint URL.
        */
-      prefix: string;
-    }
+      path?: string;
+    })[]
   >();
-
-  const mounts: {
+  const middleware: (Registration & {
     /**
-     * Parent router identity contributing a mount prefix.
+     * Receiver on which the middleware was installed.
      */
-    parent: string;
+    router: Router["key"];
 
     /**
-     * Child router identity mounted beneath the parent.
-     */
-    child: string;
-
-    /**
-     * Static path contributed by this route or middleware registration.
-     */
-    path: string;
-  }[] = [];
-
-  const routes: {
-    /**
-     * Router identity used to associate a registration with its mount ancestry.
-     */
-    router: string;
-
-    /**
-     * Operation name or HTTP verb matched together with the destination path.
-     */
-    method: string;
-
-    /**
-     * Static path contributed by this route or middleware registration.
+     * Path relative to the receiver's mount base.
      */
     path: string;
 
     /**
-     * Registration syntax retained for source locations and handler lookup.
+     * Captured callable expression registered for this prefix.
      */
-    node: ts.CallExpression;
-
-    /**
-     * Handler expressions retained for symbol linking and unresolved-call evidence.
-     */
-    handlers: readonly ts.Expression[];
-  }[] = [];
-
-  const middleware: {
-    /**
-     * Router identity used to associate a registration with its mount ancestry.
-     */
-    router: string;
-
-    /**
-     * Static path contributed by this route or middleware registration.
-     */
-    path: string;
-
-    /**
-     * Registration syntax retained for source locations and handler lookup.
-     */
-    node: ts.CallExpression;
-
-    /**
-     * Handler expressions retained for symbol linking and unresolved-call evidence.
-     */
-    handlers: readonly ts.Expression[];
-  }[] = [];
+    handler: ts.Expression;
+  })[] = [];
+  const registrations: ts.CallExpression[] = [];
+  const resolvedRouters = new WeakMap<ts.Expression, Router | undefined>();
 
   /**
-   * Identify router and schema declarations by their original source offsets.
+   * Follow immutable aliases, readonly path constants, and type-only wrappers.
    */
-  const identity = (node: ts.Node) => `${c.location(node).file}@${node.getStart()}`;
-
-  /**
-   * Resolve static routers through aliases, chained builders, base paths, and supported factories.
-   */
-  const router = (
-    node: ts.Node,
-    seen = new Set<ts.Node>(),
-  ):
-    | {
-        /**
-         * Source-derived router identity shared by mounts and route registrations.
-         */
-        key: string;
-
-        /**
-         * Static base path applied to this router instance.
-         */
-        prefix: string;
-      }
-    | undefined => {
-    if (seen.has(node)) return;
-    const visited = new Set([...seen, node]);
-    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isAwaitExpression(node))
-      return router(node.expression, visited);
-    if (ts.isCallExpression(node) && c.imported(node.expression)?.module === "express") {
-      const result = { key: identity(node), prefix: "" };
-      routers.set(result.key, result);
-      return result;
-    }
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-      const access = node.expression;
-      if (access.name.text === "Router" && c.imported(access.expression)?.module === "express") {
-        const result = { key: identity(node), prefix: "" };
-        routers.set(result.key, result);
-        return result;
-      }
-      const base = router(access.expression, visited);
-      if (base) {
-        if (access.name.text === "basePath") {
-          const path = c.value(node.arguments[0]);
-          if (path === undefined) return;
-          const result = { key: identity(node), prefix: joinPath(base.prefix, path) };
-          routers.set(result.key, result);
-          return result;
-        }
-        return base;
-      }
-    }
+  function unwrap(node: ts.Expression, seen = new Set<ts.Node>()): ts.Expression {
+    if (seen.has(node)) return node;
+    seen.add(node);
+    if (
+      ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isSatisfiesExpression(node) ||
+      ts.isNonNullExpression(node)
+    )
+      return unwrap(node.expression, seen);
     if (ts.isCallExpression(node)) {
-      const returned = factoryReturns(c.declaration(node.expression)).map((expression) =>
-        router(expression, visited),
-      );
-      if (returned.length && returned.every((item) => item && item.key === returned[0]?.key))
-        return returned[0];
+      const frozen = frozenArgument(c, node);
+      if (frozen) return unwrap(frozen, seen);
     }
     const decl = c.declaration(node);
-    if (decl && ts.isVariableDeclaration(decl) && decl.initializer)
-      return router(decl.initializer, visited);
-  };
+    if (
+      decl &&
+      ts.isVariableDeclaration(decl) &&
+      decl.initializer &&
+      ts.isVariableDeclarationList(decl.parent) &&
+      decl.parent.flags & ts.NodeFlags.Const
+    )
+      return unwrap(decl.initializer, seen);
+    if (decl && ts.isPropertyAssignment(decl) && ts.isObjectLiteralExpression(decl.parent)) {
+      const object = decl.parent;
+      const owner = object.parent;
+      if (
+        (ts.isCallExpression(owner) && frozenArgument(c, owner) === object) ||
+        (ts.isAsExpression(owner) && owner.type.getText() === "const")
+      )
+        return unwrap(decl.initializer, seen);
+    }
+    return node;
+  }
 
   /**
-   * Expand router mount ancestry into route prefixes while stopping at cycles.
+   * A class field is stable if its initializer is unmodified, or a single constructor assigns it.
    */
-  const prefixes = (key: string, seen = new Set<string>()): string[] => {
-    if (seen.has(key)) {
+  function fieldValue(field: ts.PropertyDeclaration): ts.Expression | undefined {
+    const assignments = writes.get(field) ?? [];
+    if (field.initializer) return assignments.length ? undefined : field.initializer;
+    const write = assignments[0];
+    if (
+      assignments.length !== 1 ||
+      !ts.isBinaryExpression(write) ||
+      write.operatorToken.kind !== ts.SyntaxKind.EqualsToken ||
+      !ts.isPropertyAccessExpression(write.left) ||
+      write.left.expression.kind !== ts.SyntaxKind.ThisKeyword ||
+      !ts.isExpressionStatement(write.parent) ||
+      !ts.isBlock(write.parent.parent)
+    )
+      return;
+    const constructor = write.parent.parent.parent;
+    if (ts.isConstructorDeclaration(constructor) && constructor.parent === field.parent)
+      return write.right;
+  }
+
+  /**
+   * Identify actual Express factories and retain the distinction between routers and route builders.
+   */
+  function router(input: ts.Expression, seen?: Set<ts.Node>): Router | undefined {
+    const node = unwrap(input);
+    if (!seen) {
+      if (!resolvedRouters.has(node)) resolvedRouters.set(node, router(node, new Set()));
+      return resolvedRouters.get(node);
+    }
+    if (seen.has(node)) return;
+    seen.add(node);
+    try {
+      if (ts.isCallExpression(node)) {
+        const reference = c.imported(node.expression);
+        if (reference?.module === "express" && ["default", "Router", "*"].includes(reference.name))
+          return { key: node };
+        if (ts.isPropertyAccessExpression(node.expression)) {
+          const access = node.expression;
+          const qualifier = c.imported(access.expression);
+          if (
+            access.name.text === "Router" &&
+            qualifier?.module === "express" &&
+            ["default", "*"].includes(qualifier.name)
+          )
+            return { key: node };
+          const base = router(access.expression, seen);
+          if (base) {
+            const method = access.name.text;
+            if (!base.route && method === "route" && node.arguments[0])
+              return { key: base.key, route: node.arguments[0] };
+            if (verbs.has(method) || (!base.route && method === "use")) return base;
+          }
+        }
+        const returned = completeFactoryReturns(c.declaration(node.expression))?.map((value) =>
+          router(value, seen),
+        );
+        if (
+          returned?.[0] &&
+          returned.every(
+            (value) => value?.key === returned[0]?.key && value?.route === returned[0]?.route,
+          )
+        )
+          return returned[0];
+      }
+      const field = c.declaration(node);
+      const value = field && ts.isPropertyDeclaration(field) && fieldValue(field);
+      if (value) return router(value, seen);
+    } finally {
+      seen.delete(node);
+    }
+  }
+
+  /**
+   * Follow literal arrays and spreads while preserving opaque or cyclic elements.
+   */
+  function leaves(input: ts.Expression, seen = new Set<ts.Node>()): (ts.Expression | undefined)[] {
+    const spread = ts.isSpreadElement(input);
+    const node = unwrap(spread ? input.expression : input);
+    if (seen.has(node) || ts.isOmittedExpression(node)) return [undefined];
+    if (!ts.isArrayLiteralExpression(node)) return [spread ? undefined : input];
+    seen.add(node);
+    const elements = node.elements.flatMap((element) => leaves(element, seen));
+    seen.delete(node);
+    return elements;
+  }
+
+  /**
+   * Expand known array elements and leave a marker for each dynamic alternative.
+   */
+  function paths(input: ts.Expression): (string | undefined)[] {
+    return leaves(input).map((element) => {
+      const value = element && c.value(unwrap(element));
+      return value?.includes("{param}") ? undefined : value;
+    });
+  }
+
+  /**
+   * Connect every identified child router, retaining ordinary middleware in registration order.
+   */
+  function use(app: Router, node: ts.CallExpression) {
+    const [first] = node.arguments;
+    if (!first) return;
+    const leaf = leaves(first)[0];
+    const pathless =
+      !!leaf && !!(router(leaf) || c.target(leaf) || c.type(leaf)?.getCallSignatures().length);
+    const prefixes = pathless ? ["/"] : paths(first);
+    const handlers = node.arguments.slice(pathless ? 0 : 1);
+    const entries = handlers.flatMap((handler) => leaves(handler));
+    for (const [index, handler] of entries.entries()) {
+      if (!handler) continue;
+      const child = router(handler);
+      if (child && !child.route) {
+        const parents = mounts.get(child.key) ?? [];
+        for (const path of new Set(prefixes)) parents.push({ parent: app.key, path, node, index });
+        mounts.set(child.key, parents);
+      } else
+        for (const path of new Set(prefixes)) {
+          if (path !== undefined) middleware.push({ router: app.key, path, handler, node, index });
+        }
+    }
+    if (prefixes.includes(undefined))
+      c.fragment.diagnostics.push({
+        code: "DYNAMIC_ROUTER_MOUNT",
+        message: "Could not resolve all use() paths",
+        ...c.location(node),
+      });
+    if (entries.includes(undefined))
+      c.fragment.diagnostics.push({
+        code: "DYNAMIC_MIDDLEWARE",
+        message: "Could not expand all use() arguments",
+        ...c.location(node),
+      });
+  }
+
+  /**
+   * Each mount chain carries its own prefixes and Express registration order.
+   */
+  function ancestry(key: Router["key"], visited = new Set<Router["key"]>()): MountChain[] {
+    if (visited.has(key)) {
       c.fragment.diagnostics.push({
         code: "ROUTER_CYCLE",
         message: "Cyclic router mount",
-        file: routes.find((route) => route.router === key)?.node.getSourceFile().fileName,
+        ...c.location(key),
       });
       return [];
     }
-    const parents = mounts.filter((mount) => mount.child === key);
-    const own = routers.get(key)?.prefix ?? "";
-    return parents.length
-      ? parents.flatMap((mount) =>
-          prefixes(mount.parent, new Set([...seen, key])).map((prefix) =>
-            joinPath(prefix, mount.path, own),
-          ),
-        )
-      : [own];
-  };
+    const parents = mounts.get(key) ?? [];
+    if (!parents.length) return [{ base: "", parents: [] }];
+    const next = new Set(visited).add(key);
+    return parents.flatMap((mount) => {
+      const { path } = mount;
+      if (path === undefined) return [];
+      return ancestry(mount.parent, next).map((chain) => ({
+        base: joinPath(chain.base, path),
+        parents: [...chain.parents, { ...mount, router: mount.parent, base: chain.base }],
+      }));
+    });
+  }
 
-  /**
-   * Collect parent router identities used to attach inherited middleware.
-   */
-  const ancestors = (key: string, seen = new Set<string>()): Set<string> => {
-    if (seen.has(key)) return seen;
-    seen.add(key);
-    for (const mount of mounts.filter((mount) => mount.child === key))
-      ancestors(mount.parent, seen);
-    return seen;
-  };
   return {
     id: "express",
     /**
-     * Register static routes and inherited handlers before extracting calls.
+     * Index all creators and mounts before registering the final endpoints and handlers.
      */
     prepare() {
       for (const file of c.files)
         walk(file, (node) => {
-          if (!ts.isCallExpression(node)) return;
-
-          if (!ts.isPropertyAccessExpression(node.expression)) return;
-
-          const method = node.expression.name.text.toLowerCase();
-
-          const app = router(node.expression.expression);
-
-          if (!app) return;
-
-          if (method === "route" && node.arguments[1]) {
-            const child = router(node.arguments[1]);
-            const path = c.value(node.arguments[0]);
-            if (child && path !== undefined)
-              mounts.push({ parent: app.key, child: child.key, path });
-            else
-              c.fragment.diagnostics.push({
-                code: "DYNAMIC_ROUTER_MOUNT",
-                message: "Could not resolve router mount",
-                ...c.location(node),
-              });
-          } else if (
-            ["get", "post", "put", "patch", "delete", "head", "options", "all"].includes(method)
+          const written =
+            ts.isBinaryExpression(node) &&
+            node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+            node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+              ? node.left
+              : ts.isDeleteExpression(node)
+                ? node.expression
+                : (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+                    (node.operator === ts.SyntaxKind.PlusPlusToken ||
+                      node.operator === ts.SyntaxKind.MinusMinusToken)
+                  ? node.operand
+                  : undefined;
+          if (
+            written &&
+            (ts.isPropertyAccessExpression(written) || ts.isElementAccessExpression(written))
           ) {
-            const path = c.value(node.arguments[0]);
-            if (path !== undefined)
-              routes.push({
-                router: app.key,
-                method: method.toUpperCase(),
-                path,
-                node,
-                handlers: node.arguments.slice(1),
-              });
-            else
-              c.fragment.diagnostics.push({
-                code: "DYNAMIC_ROUTE",
-                message: "Could not resolve route path",
-                ...c.location(node),
-              });
-          } else if (method === "use") {
-            const path = c.value(node.arguments[0]);
-            middleware.push({
-              router: app.key,
-              path: path ?? "*",
-              node,
-              handlers: node.arguments.slice(path === undefined ? 0 : 1),
-            });
+            const field = c.declaration(written);
+            if (field && ts.isPropertyDeclaration(field)) {
+              const assignments = writes.get(field) ?? [];
+              assignments.push(node);
+              writes.set(field, assignments);
+            }
           }
+          if (
+            ts.isCallExpression(node) &&
+            ts.isPropertyAccessExpression(node.expression) &&
+            (node.expression.name.text === "use" || verbs.has(node.expression.name.text))
+          )
+            registrations.push(node);
         });
-
-      for (const route of routes)
-        for (const prefix of prefixes(route.router)) {
-          const path = joinPath(prefix, route.path);
-          const entry = c.addNode("api", `${route.method} ${path}`, route.node, {
-            id: nodeId(
-              "api",
-              c.location(route.node).file,
-              c.location(route.node).line,
-              `${route.method} ${path}`,
-            ),
-            runtime: "server",
-            executionContexts: [
-              {
-                name: "server",
-                confidence: "resolved",
-                evidence: "express-route-handler",
-                ...c.location(route.node),
-              },
-            ],
-            layer: "service",
-            endpoint: { protocol: "http", method: route.method, path },
+      const routes = [];
+      for (const node of registrations) {
+        if (!ts.isPropertyAccessExpression(node.expression)) continue;
+        const method = node.expression.name.text;
+        const app = router(node.expression.expression);
+        if (!app) continue;
+        if (method === "use") {
+          if (!app.route) use(app, node);
+          continue;
+        }
+        const input = app.route ?? node.arguments[0];
+        const handlers = app.route ? node.arguments : node.arguments.slice(1);
+        if (!input || !handlers.length) continue;
+        const alternatives = new Set(paths(input));
+        if (alternatives.delete(undefined))
+          c.fragment.diagnostics.push({
+            code: "DYNAMIC_ROUTE",
+            message: "Could not resolve all route paths",
+            ...c.location(node),
           });
-          connectHandlers(c, entry, route.handlers, "http-route-handler");
-          const keys = ancestors(route.router);
-          for (const item of middleware.filter((item) => keys.has(item.router))) {
-            if (
-              item.node.getSourceFile() === route.node.getSourceFile() &&
-              item.node.getStart() > route.node.getStart()
-            )
-              continue;
-            const matches =
-              item.path === "*" ||
-              prefixes(item.router).some((prefix) =>
-                path.startsWith(joinPath(prefix, item.path.replace(/\*.*$/, ""))),
-              );
-            if (matches) connectHandlers(c, entry, item.handlers, "http-middleware-registration");
+        routes.push({ app, method: method.toUpperCase(), alternatives, handlers, node });
+      }
+      for (const { app, method, alternatives, handlers, node } of routes) {
+        for (const { base, parents } of ancestry(app.key)) {
+          const scope = [...parents, { router: app.key, base, node, index: 0 }];
+          for (const route of alternatives) {
+            if (route === undefined) continue;
+            const path = joinPath(base, route);
+            const label = `${method} ${path}`;
+            const location = c.location(node);
+            const entry = c.addNode("api", label, node, {
+              id: nodeId("api", location.file, location.line, label),
+              runtime: "server",
+              layer: "service",
+              executionContexts: [
+                {
+                  name: "server",
+                  confidence: "resolved",
+                  evidence: "express-route-handler",
+                  ...location,
+                },
+              ],
+              endpoint: { protocol: "http", method, path },
+            });
+            connectHandlers(c, entry, handlers, "http-route-handler");
+            for (const level of scope)
+              for (const item of middleware) {
+                if (item.router !== level.router) continue;
+                if (item.node === level.node && item.index >= level.index) continue;
+                if (
+                  item.node.getSourceFile() === level.node.getSourceFile() &&
+                  item.node.getStart() > level.node.getStart()
+                )
+                  continue;
+                const prefix = joinPath(level.base, item.path);
+                if (prefix === "/" || prefix === path || path.startsWith(`${prefix}/`))
+                  connectHandlers(c, entry, [item.handler], "http-middleware-registration");
+              }
           }
         }
+      }
     },
+
     /**
-     * Recognize calls owned by this framework and retain their boundary evidence.
+     * Express registration calls are already accounted for by route extraction.
      */
     call(node) {
-      const expression = node.expression;
-
-      if (ts.isPropertyAccessExpression(expression) && router(expression.expression)) return true;
+      const access = node.expression;
+      if (
+        ts.isPropertyAccessExpression(access) &&
+        (verbs.has(access.name.text) || ["use", "route"].includes(access.name.text)) &&
+        router(access.expression)
+      )
+        return true;
     },
   };
 }

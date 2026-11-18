@@ -1,0 +1,104 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
+import { analyze } from "../src/index.ts";
+import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
+import { expressRules } from "../addons/express/src/index.ts";
+import { sourceWorkspace } from "./helpers.ts";
+
+test("Express expands chained routes, nested use arguments, and class-owned mounts", async (t) => {
+  const root = await sourceWorkspace({
+    "app.ts": `
+      import express, { Router as createRouter } from "express";
+      const paths = Object.freeze({ group: ["/one", "/two"] as const, root: "/items" });
+      const direct = { paths: ["/x", "/y"] } as const;
+      const child = express.Router({ mergeParams: true });
+      const leaf = createRouter();
+      const route = child.route(paths.root);
+      route.get(load).post(save);
+      child.get(direct.paths, load);
+      child.use(guard, [leaf]);
+      leaf.get("/nested", load);
+      class App {
+        private readonly app;
+        constructor() {
+          this.app = express();
+          this.app.get("setting");
+          const routers = [child, [leaf]] as const;
+          this.app.use(paths.group, gate, ...routers, late);
+          this.app.use(late);
+        }
+      }
+      const partial = createRouter();
+      partial.get(["/known", dynamic], load);
+      const dyn = createRouter();
+      dyn.get("/hidden", save);
+      express().use(dynamic, dyn);
+      function load() {} function save() {} function guard() {} function gate() {} function late() {}
+      declare const dynamic: string;
+    `,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([expressRules])] });
+  const api = snapshot.nodes.filter((node) => node.kind === "api");
+  assert.deepEqual([...new Set(api.map((node) => node.label))].sort(), [
+    "GET /known",
+    "GET /one/items",
+    "GET /one/nested",
+    "GET /one/x",
+    "GET /one/y",
+    "GET /two/items",
+    "GET /two/nested",
+    "GET /two/x",
+    "GET /two/y",
+    "POST /one/items",
+    "POST /two/items",
+  ]);
+  const post = api.find((node) => node.label === "POST /one/items")!;
+  const names = new Map(snapshot.nodes.map((node) => [node.id, node.label]));
+  assert.deepEqual(
+    snapshot.edges
+      .filter((edge) => edge.from === post.id && edge.kind === "call")
+      .map((edge) => names.get(edge.to))
+      .sort(),
+    ["gate", "save"],
+  );
+  assert.ok(
+    snapshot.edges.some(
+      (edge) =>
+        api.some((node) => node.id === edge.from && node.label === "GET /one/nested") &&
+        names.get(edge.to) === "guard",
+    ),
+  );
+  assert.equal(snapshot.diagnostics.filter((item) => item.code === "DYNAMIC_ROUTE").length, 1);
+  assert.equal(
+    snapshot.diagnostics.filter((item) => item.code === "DYNAMIC_ROUTER_MOUNT").length,
+    1,
+  );
+});
+
+test("Express leaves replaced class fields and locally defined freeze methods opaque", async (t) => {
+  const root = await sourceWorkspace({
+    "app.ts": `
+      import express from "express";
+      class App {
+        app = express();
+        replace() { this.app = external(); }
+        configure() { this.app.get("/replaced", handler); }
+      }
+      function local() {
+        const Object = { freeze: (value) => external() || value };
+        const paths = Object.freeze({ item: "/unproven" });
+        express().get(paths.item, handler);
+      }
+      function handler() {} declare function external(): any;
+    `,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([expressRules])] });
+  assert.deepEqual(
+    snapshot.nodes.filter((node) => node.kind === "api"),
+    [],
+  );
+  assert.equal(snapshot.diagnostics.filter((item) => item.code === "DYNAMIC_ROUTE").length, 1);
+});
