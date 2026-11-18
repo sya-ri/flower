@@ -161,12 +161,26 @@ class Rebound(Base):
 
 repository = Repository()
 provider: example_sdk.Client = example_sdk.get_client()
+mutable: example_sdk.Client = example_sdk.get_client()
+
+def refresh_provider():
+    global provider
+    provider = example_sdk.get_client()
+
+def unrelated_local():
+    provider = object()
+    provider.send = None
+
+def configure(callback):
+    global mutable
+    mutable = callback()
 `,
-    "main.py": `from services import repository, provider
+    "main.py": `from services import repository, provider, mutable
 
 def update():
     repository.save()
     provider.send()
+    mutable.send()
 `,
     "shadow.py": `from services import provider
 
@@ -193,4 +207,5 @@ def opaque(provider):
   );
   assert.equal(snapshot.unresolved.filter((item) => item.expression === "self.save").length, 2);
   assert.equal(snapshot.unresolved.filter((item) => item.expression === "provider.send").length, 1);
+  assert.equal(snapshot.unresolved.filter((item) => item.expression === "mutable.send").length, 1);
 });

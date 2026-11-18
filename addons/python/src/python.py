@@ -300,9 +300,8 @@ def analyze(context):
                         members.add(node.attr)
         return members
 
-    def instance_reference(path, receiver):
-        """Recover a single statically initialized module variable through imports or aliases."""
-        identity = stable_reference(path, receiver, allow_local=True)
+    def instance_reference(identity):
+        """Recover a single statically initialized module variable."""
         if identity not in bindings:
             return None
         owner, value_node = bindings[identity]
@@ -321,6 +320,46 @@ def analyze(context):
         if package in captured_roots or distribution in workspace_packages or distribution not in declared.get(project_id, ()):
             return None
         return package, exported_name, distribution
+
+    @cache
+    def variable_scope(node):
+        """Locate the enclosing scope of a declaration or write."""
+        parent = parents.get(id(node))
+        if parent is None or isinstance(parent, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            return parent
+        return variable_scope(parent)
+
+    @cache
+    def library_instance(identity):
+        """Keep a typed module receiver when every captured global assignment uses the same factory."""
+        if identity not in annotations:
+            return None
+        path, initial = bindings[identity]
+        name = identity.rsplit('.', 1)[-1]
+        annotation = stable_reference(path, annotations[identity])
+        factory = stable_reference(path, initial.func) if isinstance(initial, ast.Call) else None
+        if not annotation or not factory or annotation.split('.', 1)[0] != factory.split('.', 1)[0]:
+            return None
+        if path in wildcard_files or name in all_imports[path] or not external_package(path, annotation):
+            return None
+        module = trees[path]
+        tree_nodes = list(ast.walk(module))
+        globals_in = {variable_scope(node) for node in tree_nodes if isinstance(node, ast.Global) and name in node.names}
+        globals_in.add(module)
+        local_scopes = {variable_scope(node) for node in tree_nodes if lexical_bindings(node) == name} - globals_in
+        replaced_members = set()
+        for node in tree_nodes:
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)) and isinstance(node.value, ast.Name) and node.value.id == name:
+                if variable_scope(node) not in local_scopes:
+                    replaced_members.add(node.attr)
+            if lexical_bindings(node) != name or variable_scope(node) not in globals_in:
+                continue
+            assignment = parents.get(id(node))
+            if not isinstance(assignment, (ast.Assign, ast.AnnAssign)) or not isinstance(assignment.value, ast.Call):
+                return None
+            if stable_reference(path, assignment.value.func) != factory:
+                return None
+        return path, annotation, replaced_members
 
     def standard_call(path, node, imported):
         """Classify interpreter builtins and explicit standard-library namespaces."""
@@ -562,19 +601,21 @@ def analyze(context):
                     static = any(isinstance(item, ast.Name) and item.id == 'staticmethod' for item in method.decorator_list)
                     if not static and arguments and (super_receiver or arguments[0].arg == receiver.id):
                         return class_member(f'{modules[path]}.{label}', member, super_receiver), None
-            instance = instance_reference(path, receiver)
+            identity = stable_reference(path, receiver, allow_local=True)
+            external = library_instance(identity)
+            if external:
+                origin, annotation, replaced_members = external
+                if member not in replaced_members:
+                    return None, external_package(origin, f'{annotation}.{member}')
+            instance = instance_reference(identity)
             if not instance:
                 return None, None
-            identity, origin, initializer = instance
+            _, origin, initializer = instance
             if not isinstance(initializer, ast.Call):
                 return None, None
             source = source_class(origin, initializer.func)
             if source:
                 return class_member(source[0], member), None
-            annotation = stable_reference(origin, annotations.get(identity))
-            factory = stable_reference(origin, initializer.func)
-            if annotation and factory and annotation.split('.', 1)[0] == factory.split('.', 1)[0]:
-                return None, external_package(origin, f'{annotation}.{member}')
             return None, None
 
     for path, tree in trees.items():
