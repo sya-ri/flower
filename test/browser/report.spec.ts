@@ -75,7 +75,7 @@ test.beforeAll(async () => {
     addresses: {},
     bindings: [],
   }));
-  const template = large.nodes[0];
+  const template = { ...large.nodes[0], file: "src/Disconnected screen.ts" };
   const edge = large.edges[0];
   large.nodes = [
     {
@@ -392,6 +392,9 @@ test("large reports drill into lanes, search across scopes, and optionally hide 
   await expect(page.locator("#graph")).toHaveAttribute("data-node-count", "3");
   await expect(page.locator("#graph")).toHaveAttribute("data-viewport", navigationCamera!);
   await page.getByRole("combobox", { name: /検索/ }).fill("Disconnected screen");
+  await expect(page.locator("#search-results [role='option']").first()).toContainText(
+    "Disconnected screen",
+  );
   await page.keyboard.press("Enter");
   await expect(page.locator("#graph")).toHaveAttribute("data-selected", "isolated");
   await expect(

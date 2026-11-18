@@ -1035,6 +1035,11 @@ function updateSearch() {
   searchMatches = query
     ? snapshot.nodes
         .filter((node) => `${node.label} ${node.file}`.toLowerCase().includes(query))
+        .sort(
+          (left, right) =>
+            Number(right.label.toLowerCase() === query) -
+            Number(left.label.toLowerCase() === query),
+        )
         .slice(0, 12)
     : [];
   searchIndex = -1;
