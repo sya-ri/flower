@@ -1,0 +1,360 @@
+import ts from "typescript";
+import { walk, type TypeScriptContext } from "@flower-code-analysis/typescript";
+import { completeFactoryReturns } from "@flower-code-analysis/typescript/rules";
+import type { ReactTarget } from "./props.ts";
+
+/**
+ * A captured higher-order component registration supplies only the props it owns.
+ */
+interface Injection {
+  /**
+   * Verified wrapper kind.
+   */
+  kind: "connect" | "withRouter";
+
+  /**
+   * Registration retained as the caller that supplied the prop.
+   */
+  origin: ts.CallExpression;
+
+  /**
+   * Function or object form of Redux's second connect argument.
+   */
+  mapping?: ts.Expression;
+
+  /**
+   * A state mapper may inject additional props even when dispatch omits them.
+   */
+  state?: ts.Expression;
+}
+
+/**
+ * Captured component and the wrappers supplying its runtime props.
+ */
+interface WrappedComponent {
+  /** Component declaration shared by its registrations. */
+  component: ts.Node;
+  /** Wrapper chain from the outermost wrapper to the component. */
+  chain: Injection[];
+}
+
+/**
+ * A registration occurrence retains the concrete exported wrapper for JSX lookup.
+ */
+interface Registration extends WrappedComponent {
+  /** Outermost application of the wrapper. */
+  node: ts.CallExpression;
+}
+
+/**
+ * A prop access belongs to one captured component and identifies its member path.
+ */
+interface PropAccess {
+  /** Component declaration whose props are read. */
+  component: ts.Node;
+  /** Member path beneath the props object. */
+  path: string[];
+}
+
+/**
+ * History v4 methods provided by React Router v5's withRouter wrapper.
+ */
+const historyMethods = new Set([
+  "push",
+  "replace",
+  "go",
+  "goBack",
+  "goForward",
+  "listen",
+  "block",
+  "createHref",
+]);
+
+/**
+ * Recover Redux and router inputs from registered wrappers, not from prop names or annotations.
+ */
+export function reactHocs(c: TypeScriptContext) {
+  const inputs = new Map<ts.Node, Injection[][]>();
+  const dispatch = new Set<ts.Declaration>();
+  const wrappers = new Set<ts.CallExpression>();
+  const uses = new Map<ts.CallExpression, (ts.JsxOpeningElement | ts.JsxSelfClosingElement)[]>();
+
+  /**
+   * Check the owner of a named or namespace imported registration.
+   */
+  function api(node: ts.Expression, module: string, name: string): boolean {
+    const direct = c.imported(node);
+    if (direct?.module === module && direct.name === name) return true;
+    if (!ts.isPropertyAccessExpression(node) || node.name.text !== name) return false;
+    const owner = c.imported(node.expression);
+    return owner?.module === module && (owner.name === "*" || owner.name === "default");
+  }
+
+  /**
+   * Describe one wrapper used directly or as an argument to Redux compose.
+   */
+  function injection(node: ts.Expression, origin: ts.CallExpression): Injection | undefined {
+    if (api(node, "react-router", "withRouter") || api(node, "react-router-dom", "withRouter"))
+      return { kind: "withRouter", origin };
+    if (ts.isCallExpression(node) && api(node.expression, "react-redux", "connect"))
+      return { kind: "connect", origin, mapping: node.arguments[1], state: node.arguments[0] };
+  }
+
+  /**
+   * Follow immutable component aliases and compose supported wrapper registrations.
+   */
+  function describe(node: ts.Expression, seen = new Set<ts.Node>()): WrappedComponent | undefined {
+    if (seen.has(node)) return;
+    seen.add(node);
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node))
+      return describe(node.expression, seen);
+    if (ts.isCallExpression(node) && node.arguments.length === 1) {
+      const wrapper = injection(node.expression, node);
+      const compose =
+        ts.isCallExpression(node.expression) && api(node.expression.expression, "redux", "compose")
+          ? node.expression.arguments.map((argument) => injection(argument, node))
+          : undefined;
+      const chain = wrapper
+        ? [wrapper]
+        : compose?.length && compose.every((item) => item)
+          ? (compose as Injection[])
+          : undefined;
+      const wrapped = chain && describe(node.arguments[0], seen);
+      if (wrapped) {
+        wrappers.add(node);
+        return { component: wrapped.component, chain: [...chain, ...wrapped.chain] };
+      }
+    }
+    const owner = c.declaration(node) ?? node;
+    if (
+      ts.isClassLike(owner) ||
+      ts.isFunctionDeclaration(owner) ||
+      ts.isArrowFunction(owner) ||
+      ts.isFunctionExpression(owner)
+    )
+      return { component: owner, chain: [] };
+    if (
+      ts.isVariableDeclaration(owner) &&
+      owner.initializer &&
+      ts.isVariableDeclarationList(owner.parent) &&
+      owner.parent.flags & ts.NodeFlags.Const
+    )
+      return describe(owner.initializer, seen);
+  }
+
+  /**
+   * Read a mapDispatch function's signature or leave object and opaque forms distinct.
+   */
+  function mapper(node: ts.Expression): ts.SignatureDeclaration | undefined {
+    let declaration: ts.Node = c.declaration(node) ?? node;
+    if (ts.isVariableDeclaration(declaration) && declaration.initializer)
+      declaration = declaration.initializer;
+    if (
+      ts.isFunctionDeclaration(declaration) ||
+      ts.isFunctionExpression(declaration) ||
+      ts.isArrowFunction(declaration)
+    )
+      return declaration;
+  }
+
+  /**
+   * Keep library signatures as runtime boundaries with the same evidence model as other React values.
+   */
+  function boundary(node: ts.Node, module: string, exported: string) {
+    return c.addNode("external", `${module}::${exported}`, node, {
+      id: `library:${c.source(node).projectId}:${module}:${exported}`,
+      runtime: "library",
+      layer: "library",
+      properties: {
+        sourceRole: "reference",
+        libraryModule: module,
+        libraryExport: exported,
+        implementationCaptured: false,
+      },
+    });
+  }
+
+  /**
+   * Return the owning component and prop path for class or function component reads.
+   */
+  function propAccess(node: ts.Node): PropAccess | undefined {
+    const path: string[] = [];
+    let root = node;
+    while (ts.isPropertyAccessExpression(root)) {
+      path.unshift(root.name.text);
+      root = root.expression;
+    }
+    if (root.kind === ts.SyntaxKind.ThisKeyword && path.shift() === "props") {
+      for (let owner = root.parent; owner; owner = owner.parent) {
+        if (ts.isClassLike(owner)) return { component: owner, path };
+        if (
+          ts.isFunctionLike(owner) &&
+          !ts.isArrowFunction(owner) &&
+          !(ts.isMethodDeclaration(owner) && ts.isClassLike(owner.parent))
+        )
+          return;
+      }
+    }
+    const binding = c.binding(root);
+    if (
+      binding &&
+      ts.isParameter(binding) &&
+      ts.isFunctionLike(binding.parent) &&
+      binding.parent.parameters[0] === binding
+    )
+      return { component: binding.parent, path };
+    if (
+      binding &&
+      ts.isBindingElement(binding) &&
+      !binding.dotDotDotToken &&
+      ts.isObjectBindingPattern(binding.parent)
+    ) {
+      const parameter = binding.parent.parent;
+      const key = binding.propertyName ?? binding.name;
+      if (
+        ts.isParameter(parameter) &&
+        ts.isFunctionLike(parameter.parent) &&
+        parameter.parent.parameters[0] === parameter &&
+        (ts.isIdentifier(key) || ts.isStringLiteralLike(key))
+      )
+        return { component: parameter.parent, path: [key.text, ...path] };
+    }
+  }
+
+  return {
+    /**
+     * Index captured registrations and avoid treating a nested wrapper as a second independent mount.
+     */
+    prepare() {
+      const registrations: Registration[] = [];
+      const jsx: (ts.JsxOpeningElement | ts.JsxSelfClosingElement)[] = [];
+      for (const file of c.files)
+        walk(file, (node) => {
+          if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) jsx.push(node);
+          if (!ts.isCallExpression(node) || node.arguments.length !== 1) return;
+          const wrapper = describe(node);
+          if (wrapper?.chain.length) registrations.push({ node, ...wrapper });
+        });
+      const nested = new Set(
+        registrations.flatMap(({ node, chain }) =>
+          chain.filter((item) => item.origin !== node).map((item) => item.origin),
+        ),
+      );
+      for (const { node, component, chain } of registrations) {
+        if (nested.has(node) && ts.isCallExpression(node.parent) && wrappers.has(node.parent))
+          continue;
+        const candidates = inputs.get(component) ?? [];
+        candidates.push(chain);
+        inputs.set(component, candidates);
+        for (const wrapper of chain) {
+          const parameter = wrapper.mapping && mapper(wrapper.mapping)?.parameters[0];
+          if (parameter) dispatch.add(parameter);
+        }
+      }
+      for (const site of jsx) {
+        if (ts.isJsxNamespacedName(site.tagName)) continue;
+        const wrapped = describe(site.tagName);
+        const wrapper = wrapped?.chain[0]?.origin;
+        if (!wrapper) continue;
+        const callers = uses.get(wrapper) ?? [];
+        callers.push(site);
+        uses.set(wrapper, callers);
+        const component = wrapped.component;
+        const implementation = ts.isClassLike(component)
+          ? component.members.find(
+              (member) =>
+                ts.isMethodDeclaration(member) &&
+                ts.isIdentifier(member.name) &&
+                member.name.text === "render",
+            )
+          : component;
+        const target = implementation && c.target(implementation);
+        if (target)
+          c.addEdge(c.owner(site), target, site, "reference", "inferred", "react-hoc-component");
+      }
+    },
+
+    /**
+     * Resolve injected values only when all captured wrappers provide evidence.
+     */
+    resolve(
+      node: ts.Node,
+      members: (node: ts.Node, path: readonly string[]) => ReactTarget[] | null | undefined,
+    ): ReactTarget[] | undefined {
+      const binding = c.binding(node);
+      if (binding && dispatch.has(binding))
+        return [{ target: boundary(node, "redux", "Dispatch") }];
+      const property = propAccess(node);
+      if (!property?.path.length) return;
+      const chains = inputs.get(property.component);
+      if (!chains?.length) return;
+      const values: ReactTarget[] = [];
+      for (const chain of chains) {
+        const callers = uses.get(chain[0].origin);
+        let found = false;
+        for (const wrapper of [...chain].reverse()) {
+          const [member, method] = property.path;
+          if (wrapper.kind === "withRouter") {
+            if (member === "history" && property.path.length === 2 && historyMethods.has(method)) {
+              const target = boundary(node, "@types/history", `History.${method}`);
+              values.push(...(callers ?? [wrapper.origin]).map((origin) => ({ target, origin })));
+              found = true;
+              break;
+            }
+            continue;
+          }
+          if (!wrapper.mapping || wrapper.mapping.kind === ts.SyntaxKind.NullKeyword) continue;
+          const factory = mapper(wrapper.mapping);
+          const objects = factory ? completeFactoryReturns(factory) : [wrapper.mapping];
+          if (!objects?.length) return;
+          const mapped = objects.map((value) => members(value, property.path));
+          if (mapped.every((value) => value === null)) continue;
+          if (!mapped.every((value) => value?.length)) return;
+          for (const value of mapped.flatMap((item) => item!))
+            values.push(...(callers ?? [wrapper.origin]).map((origin) => ({ ...value, origin })));
+          found = true;
+          break;
+        }
+        if (!found) {
+          const [member] = property.path;
+          const optional = ts.isCallExpression(node.parent) && !!node.parent.questionDotToken;
+          const defaults =
+            ts.isClassLike(property.component) &&
+            property.component.members.some(
+              (member) =>
+                member.name && ts.isIdentifier(member.name) && member.name.text === "defaultProps",
+            );
+          if (
+            !optional ||
+            defaults ||
+            property.path.length !== 1 ||
+            !callers?.length ||
+            chain.some(
+              (wrapper) => wrapper.state && wrapper.state.kind !== ts.SyntaxKind.NullKeyword,
+            ) ||
+            callers.some((caller) =>
+              caller.attributes.properties.some(
+                (attribute) =>
+                  ts.isJsxSpreadAttribute(attribute) || attribute.name.getText() === member,
+              ),
+            )
+          )
+            return;
+          const location = c.location(node);
+          const target = c.addNode("function", `${member} omitted`, node, {
+            id: `react-hoc-absent:${location.file}:${location.line}:${location.column}`,
+            properties: {
+              display: "detail",
+              sourceRole: "reference",
+              valueAbsent: true,
+              valueUndefined: true,
+              implementationCaptured: false,
+            },
+          });
+          values.push(...callers.map((origin) => ({ target, origin })));
+        }
+      }
+      return values;
+    },
+  };
+}

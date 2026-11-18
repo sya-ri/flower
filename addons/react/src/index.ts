@@ -5,6 +5,7 @@ import { reactComponents } from "./components.ts";
 import { reactContexts } from "./contexts.ts";
 import { reactState } from "./state.ts";
 import { reactRef, reactRefs } from "./refs.ts";
+import { reactHocs } from "./hocs.ts";
 import {
   createTypeScriptAdapter,
   walk,
@@ -19,6 +20,7 @@ import { factoryReturns } from "@flower-code-analysis/typescript/rules";
  * Unknown callback targets remain explicit gaps rather than inferred implementations.
  */
 export function reactRules(c: TypeScriptContext): TypeScriptRule {
+  const hocs = reactHocs(c);
   const recognized = new Set<ts.CallExpression>();
   const eventMethods = new Set([
     "preventDefault",
@@ -298,6 +300,7 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
      */
     prepare() {
       contexts.prepare();
+      hocs.prepare();
       props.prepare();
       refs.prepare();
       for (const file of c.files) {
@@ -370,6 +373,8 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
      * Suppress generic gaps only for calls whose React origin was established during preparation.
      */
     call(node) {
+      const injected = hocs.resolve(node.expression, props.members);
+      if (injected && props.connect(node, node.expression, "react-hoc-prop", injected)) return true;
       if (
         contexts.read(node.expression) &&
         props.connect(node, node.expression, "react-context-value")

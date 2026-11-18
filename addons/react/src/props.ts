@@ -519,8 +519,12 @@ export function reactProps(
     /**
      * Contextual bindings keep shared component callbacks from joining unrelated screen callers.
      */
-    connect(call: ts.CallExpression, value: ts.Node, evidence: string): boolean {
-      const resolved = targets(value, new Set());
+    connect(
+      call: ts.CallExpression,
+      value: ts.Node,
+      evidence: string,
+      resolved = targets(value, new Set()),
+    ): boolean {
       if (!resolved?.length) return false;
       if (resolved.some((flow) => flow.target.properties?.reactRef === true)) return false;
       if (
