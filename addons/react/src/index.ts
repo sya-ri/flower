@@ -231,6 +231,13 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
     return [{ target: boundary }];
   }
 
+  /**
+   * A forwarded JSX prop can originate in a registered router or Redux wrapper.
+   */
+  function injectedProps(node: ts.Node, path: readonly string[]): ReactTarget[] | undefined {
+    return hocs.resolve(node, (value, keys) => props.members(value, keys), path);
+  }
+
   const props = reactProps(
     c,
     components.targets,
@@ -247,6 +254,7 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
         return factoryReturns(factory);
     },
     components.forwardRefs,
+    injectedProps,
   );
   const refs = reactRefs(c, props, api, components.targets);
 
@@ -276,6 +284,8 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
      * Hook-returned function values retain their implementations when forwarded through source code.
      */
     resolveValue(node, path) {
+      const dispatch = !path.length && hocs.dispatchValue(node);
+      if (dispatch) return [{ node, target: dispatch }];
       const state = states.resolveValue?.(node, path);
       if (state !== undefined) return state;
       if (path.length) return;

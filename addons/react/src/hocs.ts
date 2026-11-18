@@ -1,7 +1,7 @@
 import ts from "typescript";
 import { walk, type TypeScriptContext } from "@flower-code-analysis/typescript";
 import { completeFactoryReturns } from "@flower-code-analysis/typescript/rules";
-import type { ReactTarget } from "./props.ts";
+import { classComponentTarget, classPropsOwner, type ReactTarget } from "./props.ts";
 
 /**
  * A captured higher-order component registration supplies only the props it owns.
@@ -15,7 +15,7 @@ interface Injection {
   /**
    * Registration retained as the caller that supplied the prop.
    */
-  origin: ts.CallExpression;
+  origin: NonNullable<ReactTarget["origin"]>;
 
   /**
    * Function or object form of Redux's second connect argument.
@@ -77,7 +77,14 @@ export function reactHocs(c: TypeScriptContext) {
   const inputs = new Map<ts.Node, Injection[][]>();
   const dispatch = new Set<ts.Declaration>();
   const wrappers = new Set<ts.CallExpression>();
-  const uses = new Map<ts.CallExpression, (ts.JsxOpeningElement | ts.JsxSelfClosingElement)[]>();
+  const uses = new Map<
+    NonNullable<ReactTarget["origin"]>,
+    (ts.JsxOpeningElement | ts.JsxSelfClosingElement)[]
+  >();
+  const routeParameters = new Map<
+    ts.SignatureDeclaration,
+    ts.JsxOpeningElement | ts.JsxSelfClosingElement
+  >();
 
   /**
    * Check the owner of a named or namespace imported registration.
@@ -181,19 +188,10 @@ export function reactHocs(c: TypeScriptContext) {
     const path: string[] = [];
     let root = node;
     while (ts.isPropertyAccessExpression(root)) {
+      const owner = classPropsOwner(root);
+      if (owner) return { component: owner, path };
       path.unshift(root.name.text);
       root = root.expression;
-    }
-    if (root.kind === ts.SyntaxKind.ThisKeyword && path.shift() === "props") {
-      for (let owner = root.parent; owner; owner = owner.parent) {
-        if (ts.isClassLike(owner)) return { component: owner, path };
-        if (
-          ts.isFunctionLike(owner) &&
-          !ts.isArrowFunction(owner) &&
-          !(ts.isMethodDeclaration(owner) && ts.isClassLike(owner.parent))
-        )
-          return;
-      }
     }
     const binding = c.binding(root);
     if (
@@ -219,6 +217,84 @@ export function reactHocs(c: TypeScriptContext) {
       )
         return { component: parameter.parent, path: [key.text, ...path] };
     }
+  }
+
+  /**
+   * Retain registration ownership of all three React Router v5 render props.
+   */
+  function routerInputs(node: NonNullable<ReactTarget["origin"]>) {
+    for (const name of ["history", "location", "match"])
+      c.addEdge(
+        c.owner(node),
+        boundary(node, "react-router", `RouteComponentProps.${name}`),
+        node,
+        "reference",
+        "inferred",
+        "react-router-injected-prop",
+      );
+  }
+
+  /**
+   * Find a supplied JSX property unless a later opaque spread can replace it.
+   */
+  function attribute(
+    site: ts.JsxOpeningElement | ts.JsxSelfClosingElement,
+    name: string,
+  ): ts.Expression | undefined {
+    for (const attr of [...site.attributes.properties].reverse()) {
+      if (ts.isJsxSpreadAttribute(attr)) return;
+      if (attr.name.getText() !== name) continue;
+      return attr.initializer && ts.isJsxExpression(attr.initializer)
+        ? attr.initializer.expression
+        : undefined;
+    }
+  }
+
+  /**
+   * Link component registrations and render-function children using the router's supplied values.
+   */
+  function registerRoute(site: ts.JsxOpeningElement | ts.JsxSelfClosingElement) {
+    const component = attribute(site, "component");
+    if (component) {
+      const wrapped = describe(component);
+      if (!wrapped) return;
+      const earlier = inputs.get(wrapped.component) ?? [];
+      const wrapper = wrapped.chain[0]?.origin;
+      const candidates =
+        wrapper && !uses.get(wrapper)?.length
+          ? earlier.filter((chain) => chain[0].origin !== wrapper)
+          : earlier;
+      inputs.set(wrapped.component, [
+        ...candidates,
+        [{ kind: "withRouter", origin: site }, ...wrapped.chain],
+      ]);
+      const target = classComponentTarget(c, wrapped.component) ?? c.target(wrapped.component);
+      if (target)
+        c.addEdge(c.owner(site), target, site, "reference", "inferred", "react-router-component");
+      routerInputs(site);
+      return;
+    }
+    const callback = attribute(site, "render") ?? attribute(site, "children");
+    const children =
+      ts.isJsxOpeningElement(site) && ts.isJsxElement(site.parent) ? site.parent.children : [];
+    const child = children.find(ts.isJsxExpression);
+    const expression =
+      callback ?? (child && ts.isJsxExpression(child) ? child.expression : undefined);
+    const handler = expression && mapper(expression);
+    if (!handler?.parameters[0]) return;
+    routeParameters.set(handler, site);
+    const target = c.target(handler);
+    if (target)
+      c.addEdge(c.owner(site), target, site, "callback", "inferred", "react-router-render");
+    routerInputs(site);
+  }
+
+  /**
+   * Only methods actually supplied by the router are callable boundaries.
+   */
+  function history(node: ts.Node, path: readonly string[]) {
+    if (path[0] === "history" && path.length === 2 && historyMethods.has(path[1]))
+      return boundary(node, "@types/history", `History.${path[1]}`);
   }
 
   return {
@@ -247,6 +323,7 @@ export function reactHocs(c: TypeScriptContext) {
         candidates.push(chain);
         inputs.set(component, candidates);
         for (const wrapper of chain) {
+          if (wrapper.kind === "withRouter") routerInputs(wrapper.origin);
           const parameter = wrapper.mapping && mapper(wrapper.mapping)?.parameters[0];
           if (parameter) dispatch.add(parameter);
         }
@@ -260,18 +337,25 @@ export function reactHocs(c: TypeScriptContext) {
         callers.push(site);
         uses.set(wrapper, callers);
         const component = wrapped.component;
-        const implementation = ts.isClassLike(component)
-          ? component.members.find(
-              (member) =>
-                ts.isMethodDeclaration(member) &&
-                ts.isIdentifier(member.name) &&
-                member.name.text === "render",
-            )
-          : component;
-        const target = implementation && c.target(implementation);
+        const target = classComponentTarget(c, component) ?? c.target(component);
         if (target)
           c.addEdge(c.owner(site), target, site, "reference", "inferred", "react-hoc-component");
       }
+      for (const site of jsx)
+        if (
+          !ts.isJsxNamespacedName(site.tagName) &&
+          (api(site.tagName, "react-router", "Route") ||
+            api(site.tagName, "react-router-dom", "Route"))
+        )
+          registerRoute(site);
+    },
+
+    /**
+     * The source value solver carries a registered Redux dispatcher through application helpers.
+     */
+    dispatchValue(node: ts.Node) {
+      const binding = c.binding(node);
+      return binding && dispatch.has(binding) ? boundary(node, "redux", "Dispatch") : undefined;
     },
 
     /**
@@ -280,12 +364,20 @@ export function reactHocs(c: TypeScriptContext) {
     resolve(
       node: ts.Node,
       members: (node: ts.Node, path: readonly string[]) => ReactTarget[] | null | undefined,
+      tail: readonly string[] = [],
     ): ReactTarget[] | undefined {
-      const binding = c.binding(node);
-      if (binding && dispatch.has(binding))
-        return [{ target: boundary(node, "redux", "Dispatch") }];
+      const dispatcher = !tail.length && this.dispatchValue(node);
+      if (dispatcher) return [{ target: dispatcher }];
       const property = propAccess(node);
-      if (!property?.path.length) return;
+      if (!property) return;
+      const path = [...property.path, ...tail];
+      if (!path.length) return;
+      const rendered =
+        ts.isFunctionLike(property.component) && routeParameters.get(property.component);
+      if (rendered) {
+        const target = history(node, path);
+        return target ? [{ target, origin: rendered }] : undefined;
+      }
       const chains = inputs.get(property.component);
       if (!chains?.length) return;
       const values: ReactTarget[] = [];
@@ -293,10 +385,9 @@ export function reactHocs(c: TypeScriptContext) {
         const callers = uses.get(chain[0].origin);
         let found = false;
         for (const wrapper of [...chain].reverse()) {
-          const [member, method] = property.path;
           if (wrapper.kind === "withRouter") {
-            if (member === "history" && property.path.length === 2 && historyMethods.has(method)) {
-              const target = boundary(node, "@types/history", `History.${method}`);
+            const target = history(node, path);
+            if (target) {
               values.push(...(callers ?? [wrapper.origin]).map((origin) => ({ target, origin })));
               found = true;
               break;
@@ -307,7 +398,7 @@ export function reactHocs(c: TypeScriptContext) {
           const factory = mapper(wrapper.mapping);
           const objects = factory ? completeFactoryReturns(factory) : [wrapper.mapping];
           if (!objects?.length) return;
-          const mapped = objects.map((value) => members(value, property.path));
+          const mapped = objects.map((value) => members(value, path));
           if (mapped.every((value) => value === null)) continue;
           if (!mapped.every((value) => value?.length)) return;
           for (const value of mapped.flatMap((item) => item!))
@@ -316,7 +407,7 @@ export function reactHocs(c: TypeScriptContext) {
           break;
         }
         if (!found) {
-          const [member] = property.path;
+          const [member] = path;
           const optional = ts.isCallExpression(node.parent) && !!node.parent.questionDotToken;
           const defaults =
             ts.isClassLike(property.component) &&
@@ -327,7 +418,8 @@ export function reactHocs(c: TypeScriptContext) {
           if (
             !optional ||
             defaults ||
-            property.path.length !== 1 ||
+            tail.length ||
+            path.length !== 1 ||
             !callers?.length ||
             chain.some(
               (wrapper) => wrapper.state && wrapper.state.kind !== ts.SyntaxKind.NullKeyword,

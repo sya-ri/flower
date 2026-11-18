@@ -23,6 +23,49 @@ export interface ReactTarget {
 }
 
 /**
+ * Find the component owning a this.props access without crossing a nested function's own this.
+ */
+export function classPropsOwner(node: ts.Node): ts.ClassLikeDeclaration | undefined {
+  if (
+    !ts.isPropertyAccessExpression(node) ||
+    node.name.text !== "props" ||
+    node.expression.kind !== ts.SyntaxKind.ThisKeyword
+  )
+    return;
+  for (let owner: ts.Node | undefined = node.parent; owner; owner = owner.parent) {
+    if (ts.isClassLike(owner)) return owner;
+    if (
+      ts.isFunctionLike(owner) &&
+      !ts.isArrowFunction(owner) &&
+      (!ts.isClassLike(owner.parent) ||
+        (ts.canHaveModifiers(owner) &&
+          ts.getModifiers(owner)?.some((item) => item.kind === ts.SyntaxKind.StaticKeyword)))
+    )
+      return;
+  }
+}
+
+/**
+ * A class component uses its render method, or another captured instance method, as a stable scope anchor.
+ */
+export function classComponentTarget(
+  c: TypeScriptContext,
+  declaration: ts.Node | undefined,
+): GraphNode | undefined {
+  if (!declaration || !ts.isClassLike(declaration)) return;
+  const methods = declaration.members.filter(
+    (member): member is ts.MethodDeclaration =>
+      ts.isMethodDeclaration(member) &&
+      member.body !== undefined &&
+      !member.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.StaticKeyword),
+  );
+  const render = methods.find(
+    (member) => ts.isIdentifier(member.name) && member.name.text === "render",
+  );
+  return (render && c.target(render)) ?? methods.map((member) => c.target(member)).find(Boolean);
+}
+
+/**
  * Match callback props to captured component usages, retaining uncertainty for opaque overrides.
  */
 export function reactProps(
@@ -34,12 +77,14 @@ export function reactProps(
   ) => ReactTarget[] | undefined,
   memoized: (node: ts.Node) => readonly ts.Node[] | undefined,
   forwardRefs: ReadonlySet<string>,
+  injectedProps: (node: ts.Node, path: readonly string[]) => ReactTarget[] | undefined,
 ) {
   const uses = new Map<
     string,
     (ts.JsxOpeningElement | ts.JsxSelfClosingElement | ts.CallExpression)[]
   >();
   const implementations = new Map<string, ts.SignatureDeclaration>();
+  const classComponents = new Map<string, ts.ClassLikeDeclaration>();
   const resolvedProps = new Map<string, ReactTarget[]>();
 
   /**
@@ -122,6 +167,11 @@ export function reactProps(
   function inputValue(node: ts.Node, seen = new Set<ts.Node>()): boolean {
     if (seen.has(node)) return false;
     seen.add(node);
+    const classOwner = classPropsOwner(node);
+    if (classOwner) {
+      const target = classComponentTarget(c, classOwner);
+      return !!target && uses.has(target.id);
+    }
     if (
       ts.isParenthesizedExpression(node) ||
       ts.isAsExpression(node) ||
@@ -176,6 +226,11 @@ export function reactProps(
     const callers = uses.get(id);
     if (!callers?.length) return;
     const parameter = implementations.get(id)?.parameters[index];
+    const component = classComponents.get(id);
+    const classDefaults = component?.members.some(
+      (member) =>
+        member.name && ts.isIdentifier(member.name) && member.name.text === "defaultProps",
+    );
     const fallback =
       parameter && ts.isObjectBindingPattern(parameter.name)
         ? parameter.name.elements.find(
@@ -229,6 +284,7 @@ export function reactProps(
         }
       }
       const remaining = fallback ? field(fallback, tail, visited) : [absent(caller, path)];
+      if (classDefaults && !fallback) return;
       return remaining && bind([...pending, ...remaining]);
     });
     if (results.some((result) => result === undefined)) return;
@@ -259,6 +315,8 @@ export function reactProps(
     const identity = `object:${c.location(node).file}:${node.getStart()}:${JSON.stringify(path)}`;
     if (seen.has(identity)) return;
     const visited = new Set([...seen, identity]);
+    const supplied = injectedProps(node, path);
+    if (supplied) return supplied;
     if (
       ts.isParenthesizedExpression(node) ||
       ts.isAsExpression(node) ||
@@ -273,6 +331,11 @@ export function reactProps(
       if (yes === null && no) return [...no, absent(node.whenTrue, path, true)];
       if (no === null && yes) return [...yes, absent(node.whenFalse, path, true)];
       return yes && no ? [...yes, ...no] : undefined;
+    }
+    const classOwner = classPropsOwner(node);
+    if (classOwner) {
+      const target = classComponentTarget(c, classOwner);
+      return target ? prop(target.id, path, visited) : undefined;
     }
     if (ts.isPropertyAccessExpression(node))
       return object(node.expression, [node.name.text, ...path], visited);
@@ -616,6 +679,10 @@ export function reactProps(
       const sites: (ts.JsxOpeningElement | ts.JsxSelfClosingElement | ts.CallExpression)[] = [];
       for (const file of c.files)
         walk(file, (node) => {
+          if (ts.isClassLike(node)) {
+            const target = classComponentTarget(c, node);
+            if (target) classComponents.set(target.id, node);
+          }
           if (
             ts.isFunctionDeclaration(node) ||
             ts.isFunctionExpression(node) ||
@@ -639,9 +706,20 @@ export function reactProps(
           const value = ts.isCallExpression(node) ? node.expression : node.tagName;
           const direct = c.target(value);
           if (ts.isCallExpression(node) && !direct && !inputValue(value)) continue;
-          const resolved = ts.isCallExpression(node) ? direct && [direct] : component(value);
+          const classTarget =
+            !ts.isCallExpression(node) && classComponentTarget(c, c.declaration(value));
+          const resolved = ts.isCallExpression(node)
+            ? direct && [direct]
+            : classTarget
+              ? [classTarget]
+              : component(value);
           const candidates = resolved || targets(value, new Set())?.map((item) => item.target);
-          if (!candidates?.length || candidates.some((target) => !implementations.has(target.id)))
+          if (
+            !candidates?.length ||
+            candidates.some(
+              (target) => !implementations.has(target.id) && !classComponents.has(target.id),
+            )
+          )
             continue;
           for (const target of candidates) {
             const callers = uses.get(target.id) ?? [];
