@@ -86,7 +86,9 @@ Commands run without a shell. Because configuration can name executables, execut
 
 Select a Python interpreter that supports the target's syntax. The `python` add-on uses the interpreter on PATH or `FLOWER_PYTHON` and runs it with isolated `-I -S` options.
 
-The Python add-on follows unambiguous source class aliases to their definitions and summarizes recognized builtin and standard-library calls in analysis diagnostics. With Python 3.11 or later, it also uses PEP 621 dependencies in each source project's `pyproject.toml` to show external library boundaries when the normalized distribution name matches the import. Workspace dependencies and local or direct references still need captured source or additional evidence.
+The Python add-on follows unambiguous source class aliases, single-base method lookup, and statically initialized module receivers. It summarizes recognized builtin and standard-library calls in analysis diagnostics. With Python 3.11 or later, it also uses PEP 621 dependencies in each source project's `pyproject.toml` to show external library boundaries when the normalized distribution name matches the import. Workspace dependencies and local or direct references still need captured source or additional evidence.
+
+The SQLModel add-on connects typed session executions to the tables in captured statements, including simple statement aliases and sessions yielded by annotated context managers. Literal table identity stays separate from physical database identity.
 
 Select `web-platform` when a shared Web runtime supplies standard APIs not included in the target's compiler libraries. It uses TypeScript's bundled worker declarations and retains source occurrences as library boundaries. It does not add browser document APIs, replace network destination extraction, or resolve shadowed application methods. A composed adapter can receive `webPlatformLibraries` as its third argument; separate executables merge the same evidence through the add-on protocol.
 

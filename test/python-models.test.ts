@@ -49,3 +49,70 @@ test("SQLModel tables, Annotated dependencies and settings defaults retain their
   assert.ok(snapshot.diagnostics.some((item) => item.code === "CONFIG_DEFAULT"));
   assert.ok(!snapshot.diagnostics.some((item) => item.code === "PYTHON_SYNTAX"));
 });
+
+test("SQLModel connects typed Session executions to tables through captured statement aliases", async (t) => {
+  const root = await sourceWorkspace({
+    "data.py": `from contextlib import asynccontextmanager
+from typing import AsyncIterator
+from sqlalchemy import update
+from sqlmodel import SQLModel, select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+class Entry(SQLModel, table=True):
+    id: int
+
+@asynccontextmanager
+async def scope() -> AsyncIterator[AsyncSession]:
+    yield AsyncSession()
+
+async def read(session: AsyncSession):
+    statement = select(Entry.id).where(Entry.id == 1)
+    await session.exec(statement)
+
+async def write_with_scope():
+    async with scope() as connection:
+        await connection.execute(statement=update(Entry).values(id=2))
+
+async def opaque(session: AsyncSession, other, condition):
+    query = select(Entry)
+    if condition:
+        query = other.query()
+    await session.exec(query)
+    await other.exec(select(Entry))
+`,
+  });
+  t.after(async () => {
+    assert.ok(root.startsWith(resolve(tmpdir())));
+    await rm(root, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, { adapters: [createPythonAdapter(pythonRules)] });
+  const executions = snapshot.edges.filter(
+    (edge) => edge.evidence === "sqlmodel-statement-execution",
+  );
+  assert.deepEqual(
+    executions.map((edge) => [
+      snapshot.nodes.find((node) => node.id === edge.from)?.label,
+      edge.kind,
+    ]),
+    [
+      ["read", "read"],
+      ["write_with_scope", "write"],
+    ],
+  );
+  assert.ok(
+    executions.every(
+      (edge) => snapshot.nodes.find((node) => node.id === edge.to)?.label === "entry",
+    ),
+  );
+  const opaque = snapshot.nodes.find((node) => node.label === "opaque");
+  assert.ok(
+    snapshot.unresolved.some(
+      (call) => call.from === opaque?.id && call.expression === "session.exec",
+    ),
+  );
+  assert.ok(
+    snapshot.unresolved.some(
+      (call) => call.from === opaque?.id && call.expression === "other.exec",
+    ),
+  );
+});

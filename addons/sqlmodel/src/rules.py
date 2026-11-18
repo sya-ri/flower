@@ -1,11 +1,13 @@
 """Infer SQLModel resource dependencies from known model and Session declarations."""
 import ast
+from collections import Counter
 from types import SimpleNamespace
 
 
 def create_rule(c):
     """Keep model instances and Session aliases scoped to one analyzer invocation."""
-    tables, models, stack, sessions, session_stack = {}, {}, [], set(), []
+    tables, models, queries, sessions, stack = {}, {}, {}, set(), []
+    writes = Counter()
 
     def sqlmodel_class(path, node, seen=None):
         """Follow local base classes to a SQLModel import without importing the target."""
@@ -66,6 +68,70 @@ def create_rule(c):
                 return selection(path, node.func.value)
         return False
 
+    def statement(path, node):
+        """Follow a captured statement and preserve the distinction between reading and writing."""
+        if isinstance(node, ast.Name):
+            return queries.get(node.id)
+        if not isinstance(node, ast.Call):
+            return None
+        name = c.stable_reference(path, node.func)
+        if name in ('sqlmodel.select', 'sqlalchemy.select', 'sqlalchemy.insert', 'sqlalchemy.update', 'sqlalchemy.delete'):
+            operation = 'read' if name.endswith('.select') else 'write'
+            arguments = node.args if operation == 'read' else node.args[:1]
+            return operation, statement_tables(path, arguments)
+        if not isinstance(node.func, ast.Attribute) or node.func.attr not in (
+            'where', 'filter', 'filter_by', 'limit', 'offset', 'order_by', 'group_by', 'having',
+            'distinct', 'options', 'select_from', 'join', 'outerjoin', 'values', 'returning',
+        ):
+            return None
+        previous = statement(path, node.func.value)
+        if not previous:
+            return None
+        operation, resources = previous
+        if node.func.attr in ('select_from', 'join', 'outerjoin') and operation == 'read':
+            resources = {**resources, **statement_tables(path, node.args[:1])}
+        return operation, resources
+
+    def statement_tables(path, arguments):
+        """Collect captured tables from model and model-column arguments."""
+        resources = {}
+        for argument in arguments:
+            resource = tables.get(c.qualified(path, argument))
+            if not resource and isinstance(argument, ast.Attribute):
+                resource = tables.get(c.qualified(path, argument.value))
+            if resource:
+                resources[resource['id']] = resource
+        return resources
+
+    def bind_context(path, item, is_async):
+        """Recognize Session constructors or annotated generator context managers."""
+        target, context = item.optional_vars, item.context_expr
+        if not isinstance(target, ast.Name):
+            return
+        sessions.discard(target.id)
+        queries.pop(target.id, None)
+        models.pop(target.id, None)
+        if not isinstance(context, ast.Call) or writes[target.id] != 1:
+            return
+        if session_type(path, context.func):
+            sessions.add(target.id)
+            return
+        factory = c.declarations.get(c.stable_reference(path, context.func, allow_local=True))
+        if not factory:
+            return
+        origin, declaration = factory
+        decorator = 'contextlib.asynccontextmanager' if is_async else 'contextlib.contextmanager'
+        annotation = declaration.returns
+        if not isinstance(annotation, ast.Subscript) or not any(c.stable_reference(origin, item) == decorator for item in declaration.decorator_list):
+            return
+        generator = c.stable_reference(origin, annotation.value)
+        kinds = ('AsyncGenerator', 'AsyncIterator') if is_async else ('Generator', 'Iterator')
+        if generator not in {f'{module}.{kind}' for module in ('typing', 'collections.abc') for kind in kinds}:
+            return
+        yielded = annotation.slice.elts[0] if isinstance(annotation.slice, ast.Tuple) and annotation.slice.elts else annotation.slice
+        if session_type(origin, yielded):
+            sessions.add(target.id)
+
     def model(path, node):
         """Identify a declared table or an instance produced by known model and Session operations."""
         if isinstance(node, ast.Await):
@@ -101,17 +167,25 @@ def create_rule(c):
         """Prevent aliases from leaking across source files."""
         models.clear()
         sessions.clear()
+        queries.clear()
         stack.clear()
-        session_stack.clear()
+        writes.clear()
 
     def enter_function(path, node):
         """Preserve captured aliases and apply the function's parameter annotations."""
-        stack.append(dict(models))
-        session_stack.append(set(sessions))
-        for argument in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]:
+        stack.append((dict(models), dict(queries), set(sessions), writes.copy()))
+        writes.clear()
+        writes.update(item.id for item in ast.walk(node) if isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)))
+        for name in writes:
+            queries.pop(name, None)
+            sessions.discard(name)
+        arguments = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+        arguments += [item for item in (node.args.vararg, node.args.kwarg) if item is not None]
+        for argument in arguments:
             models.pop(argument.arg, None)
+            queries.pop(argument.arg, None)
             sessions.discard(argument.arg)
-            if session_type(path, argument.annotation):
+            if not writes[argument.arg] and session_type(path, argument.annotation):
                 sessions.add(argument.arg)
             resource = annotated_model(path, argument.annotation)
             if resource:
@@ -119,27 +193,40 @@ def create_rule(c):
 
     def leave_function(path, node):
         """Restore the aliases owned by the surrounding lexical scope."""
-        models.clear()
-        models.update(stack.pop())
-        sessions.clear()
-        sessions.update(session_stack.pop())
+        outer_models, outer_queries, outer_sessions, outer_writes = stack.pop()
+        for current, outer in ((models, outer_models), (queries, outer_queries), (sessions, outer_sessions), (writes, outer_writes)):
+            current.clear()
+            current.update(outer)
 
     def assign(path, node):
         """Track known model instances and Session constructors after an assignment."""
         resource = model(path, node.value)
         is_session = session(path, node.value)
+        query = statement(path, node.value)
         for target in node.targets:
             if isinstance(target, ast.Name):
                 models.pop(target.id, None)
                 sessions.discard(target.id)
+                queries.pop(target.id, None)
                 if resource:
                     models[target.id] = resource
-                if is_session:
-                    sessions.add(target.id)
+                if writes[target.id] <= 1:
+                    if is_session:
+                        sessions.add(target.id)
+                    if query:
+                        queries[target.id] = query
 
     def call(path, node, owner):
         """Emit query and Session resource evidence while avoiding unrelated get/add methods."""
         name = node.func.attr if isinstance(node.func, ast.Attribute) else ""
+        if name in ('exec', 'execute', 'scalars') and session(path, node.func.value):
+            argument = node.args[0] if node.args else next((item.value for item in node.keywords if item.arg == 'statement'), None)
+            query = statement(path, argument)
+            if query and query[1]:
+                operation, resources = query
+                for resource in resources.values():
+                    c.edge(owner(), resource, path, node, operation, 'sqlmodel-statement-execution', 'inferred')
+                return True
         if c.qualified(path, node.func) == "sqlmodel.select" and node.args:
             resource = tables.get(c.qualified(path, node.args[0]))
             if resource:
@@ -154,4 +241,4 @@ def create_rule(c):
                 return True
         return False
 
-    return SimpleNamespace(prepare=prepare, begin_file=begin_file, enter_function=enter_function, leave_function=leave_function, assign=assign, call=call)
+    return SimpleNamespace(prepare=prepare, begin_file=begin_file, enter_function=enter_function, leave_function=leave_function, assign=assign, bind_context=bind_context, call=call)
