@@ -32,7 +32,7 @@ Install the required add-ons and put their executables on PATH. From a source ch
 }
 ```
 
-Run language and syntax analyzers before framework overlays. The TypeScript executable selects plain script inputs; the JSX executable adds JSX / TSX support through the shared compiler backend. JSX inputs also include imported plain scripts so symbol references remain connected. Run protocol resolvers after every analyzer; the coordinator handles this ordering. Explicit project roots override discovery hints. Services describe deployed boundaries and do not have to match package boundaries.
+Run language and syntax analyzers before framework overlays. The TypeScript executable selects plain script inputs; the JSX executable adds JSX / TSX support through the shared compiler backend. JSX inputs also include imported plain scripts so symbol references remain connected. Run protocol resolvers after every analyzer; the coordinator handles this ordering. Explicit project roots override discovery hints. Files belong to their deepest configured service root. A service can cover multiple projects, and projects outside every configured service receive a default service.
 
 Use `includeFiles: ["generated/routes.ts", ".flower/helpers.ts"]` to select exact source files that Git ignores or that live under a dot directory. Generate files with the target project's matching tool version before analysis. Exclusions, extension selection, file-size limits, and workspace boundaries still apply. Missing files remain visible as source-read diagnostics. TypeScript discovers metadata such as `.flower/tsconfig.emit.json` independently of source selection. Explicit `exclude` globs apply to package manifests and compiler configuration in Git and non-Git workspaces.
 
@@ -55,6 +55,8 @@ Runtime discriminant guards narrow captured object alternatives. Direct property
 Commands run without a shell. Because configuration can name executables, execution requires `--allow-addons`. Inspect the configured commands before enabling them. The core never executes analyzed application code or build configuration.
 
 Each executable analyzer invocation has a 120-second limit. Set `timeoutMs` in its `addons` entry to change the limit for discovery and analysis requests. Use `flower analyze --progress` to follow phases and add-on progress on stderr while stdout retains the JSON summary. Library callers can pass `onProgress(message)` to `analyze`. Synchronous in-process work runs on the caller's thread, so use an executable add-on for a process-level time limit.
+
+Set `addons[].maxResponseBytes` to raise the default 64 MiB response limit for large snapshots. Progress output includes a warning at 80% of this limit. For a TypeScript workspace that exceeds Node's heap, start the add-on with Node directly and put `--max-old-space-size=<MiB>` before its script. Choose a limit that fits the machine's available memory.
 
 ## Compose TypeScript rules
 
@@ -119,6 +121,24 @@ To model a request through a client SDK, supply an array of contracts to `server
 }
 ```
 
+For a captured client, replace `module` with a workspace-relative `file` and name the export from that file. Set `call` to the one-based invocation stage for a curried client. A `pathFrom` pattern such as `*.platforms.{service}.endpoints.{operation}` matches the syntax of the value under `pathProperty`. It replaces `serviceProperty`, identifies the configured deployment and logical operation, and leaves the runtime URL opaque.
+
+## Gateway rewrites
+
+Pass `--rewrite-config rewrites.json` to `flower-http`, or pass the rewrites array as the third argument to `createHttpResolver`. A source template can capture named path segments and a terminal `{rest*}` tail. A new variable in the destination describes a segment supplied by the gateway. Set `origin` to the gateway's exact origin for absolute URLs. Rules without an origin match relative requests.
+
+```json
+{
+  "rewrites": [
+    {
+      "from": "/{region}/api/{channel}/{version}/{lang}/{rest*}",
+      "to": "/{channel}/{version}/{tenant}/{region}/{lang}/{rest*}",
+      "service": "backend"
+    }
+  ]
+}
+```
+
 ## Available packages
 
 | Package        | Evidence                                                                                                                          |
@@ -163,7 +183,9 @@ Select `node` for Node.js globals and typed runtime values. Its installed `@type
 
 The Cloudflare executable selects its own public Worker runtime declarations. Composed adapters can include `cloudflareDeclarations` with their declaration providers. Project-generated environment files are not required; binding ownership and destinations still come from each caller's deployment configuration.
 
-Select dependency declarations explicitly with `flower-npm-types --package hono --package @tanstack/react-router`. The add-on follows installed declaration references, records package versions, and keeps missing selections visible as `DEPENDENCY_TYPES_MISSING`. It never installs packages or imports their implementations. `--dependency-root /path/to/installed/workspace` selects an existing dependency cache; verify the recorded versions against the target's lockfile. Composed adapters can use `npmDeclarations(...).declarations` as declaration providers. These signatures establish typed dependency boundaries, not implementation coverage.
+Select dependency declarations explicitly with `flower-npm-types --package hono --package @tanstack/react-router`, or use `--from-manifest` to select the runtime dependencies declared by workspace projects. The add-on follows installed declaration references, records package versions, and keeps missing selections visible as `DEPENDENCY_TYPES_MISSING`. It never installs packages or imports their implementations. For a checkout with unavailable private packages, install the required public packages at their matching versions in a separate directory and pass that directory with `--dependency-root`. Verify the recorded versions against the target's lockfile. Unresolved calls with evidence of an untyped import use `missing-dependency-types:<module>`. Composed adapters can use `npmDeclarations(...).declarations` as declaration providers.
+
+Pass `--cache /path/to/flower-types.json` to reuse declaration resolution across runs. The cache validates the files and directories inspected by the compiler, including missing candidates, package metadata, lockfiles, and selected declarations. Keep the cache local because it contains machine-specific dependency paths.
 
 ## Boundary extraction
 
