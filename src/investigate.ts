@@ -1,5 +1,5 @@
 import type { GraphEdge, Snapshot } from "./model.ts";
-import { adjacency } from "./graph.ts";
+import { adjacency, unresolvedInScope } from "./graph.ts";
 
 /**
  * Bounded source evidence for one investigation, independent of visualization and architecture recommendations.
@@ -123,7 +123,7 @@ export function investigate(snapshot: Snapshot, options: InvestigationOptions) {
     .sort((a, b) => a.id.localeCompare(b.id));
   const edges = [...selected.values()].sort((a, b) => a.id.localeCompare(b.id));
   const files = new Set([...nodes, ...edges].map((item) => item.file));
-  const unresolved = snapshot.unresolved.filter((item) => chosen.has(item.from));
+  const unresolved = snapshot.unresolved.filter((item) => unresolvedInScope(item, chosen));
   const diagnostics = snapshot.diagnostics.filter((item) => !item.file || files.has(item.file));
   const endpoints = nodes.filter(
     (node) => node.id === options.target || ["store", "external", "boundary"].includes(node.kind),
@@ -183,7 +183,7 @@ export function investigate(snapshot: Snapshot, options: InvestigationOptions) {
     diagnostics: diagnostics.slice(0, 20),
     uncertainty: {
       inferredEdgeIds: edges
-        .filter((edge) => edge.confidence === "inferred")
+        .filter((edge) => edge.confidence !== "resolved")
         .map((edge) => edge.id),
       unknownExecutionNodeIds: nodes
         .filter((node) => !node.executionContexts?.length && node.kind !== "store")

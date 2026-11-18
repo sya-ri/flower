@@ -378,7 +378,7 @@ export interface GraphEdge extends SourceLocation {
   /**
    * Whether evidence resolves the relationship or only suggests it.
    */
-  confidence: "resolved" | "inferred";
+  confidence: "resolved" | "inferred" | "candidate";
 
   /**
    * Extraction rule explaining how the relationship or request was observed.
@@ -460,6 +460,11 @@ export interface UnresolvedReference extends SourceLocation {
    * Positive evidence that the missing destination belongs to the captured application.
    */
   applicationEvidence?: string;
+
+  /**
+   * Routes sharing one unresolved registration occurrence.
+   */
+  affectedRoutes?: string[];
 }
 
 /**
@@ -686,7 +691,7 @@ export function parseSnapshot(value: unknown): Snapshot {
         ids.has(item.from as string) &&
         ids.has(item.to as string) &&
         text(item.kind) &&
-        ["resolved", "inferred"].includes(item.confidence as string) &&
+        ["resolved", "inferred", "candidate"].includes(item.confidence as string) &&
         text(item.evidence) &&
         (item.executes === undefined || typeof item.executes === "boolean") &&
         (item.executionContexts === undefined ||
@@ -733,6 +738,9 @@ export function parseSnapshot(value: unknown): Snapshot {
         text(item.expression) &&
         text(item.reason) &&
         (item.applicationEvidence === undefined || text(item.applicationEvidence)) &&
+        (item.affectedRoutes === undefined ||
+          (Array.isArray(item.affectedRoutes) &&
+            item.affectedRoutes.every((route) => typeof route === "string" && ids.has(route)))) &&
         (item.fallback === undefined || typeof item.fallback === "boolean"),
     )
   )

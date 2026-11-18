@@ -1,6 +1,6 @@
 import ts from "typescript";
 import { METHODS } from "node:http";
-import { nodeId } from "flower-code-analysis";
+import { nodeId, type GraphNode, type UnresolvedReference } from "flower-code-analysis";
 import {
   walk,
   type TypeScriptContext,
@@ -163,9 +163,38 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
   })[] = [];
   const registrations: ts.CallExpression[] = [];
   const resolvedRouters = new WeakMap<ts.Expression, Router | undefined>();
-  const escapedConstants = new Set<ts.Declaration>();
   const runtimeParameters = new Map<ts.Declaration, keyof typeof runtimeMethods | "NextFunction">();
   const nextHandlers = new Map<ts.Declaration, Set<ReturnType<TypeScriptContext["owner"]>>>();
+  const registrationGaps = new Map<string, UnresolvedReference>();
+
+  /**
+   * A handler can affect many routes through one source registration. Preserve each route without duplicating the gap.
+   */
+  function connectRegistration(
+    entry: GraphNode,
+    handlers: readonly ts.Expression[],
+    site: ts.CallExpression,
+    evidence: string,
+  ) {
+    const offset = c.fragment.unresolved.length;
+    connectHandlers(c, entry, handlers, evidence);
+    for (const gap of c.fragment.unresolved.splice(offset)) {
+      const registration = c.location(site);
+      const key = JSON.stringify([
+        registration.file,
+        registration.line,
+        registration.column,
+        gap.file,
+        gap.line,
+        gap.column,
+        gap.reason,
+      ]);
+      const previous = registrationGaps.get(key);
+      if (!previous) registrationGaps.set(key, { ...gap, affectedRoutes: [entry.id] });
+      else if (!previous.affectedRoutes!.includes(entry.id))
+        previous.affectedRoutes!.push(entry.id);
+    }
+  }
 
   /**
    * Retain the registered signature and the source implementation for each local handler.
@@ -356,31 +385,9 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
    */
   function paths(input: ts.Expression): (string | undefined)[] {
     return leaves(input).map((element) => {
-      const value = element && (c.value(unwrap(element)) ?? exportedLiteral(element));
+      const value = element && c.value(unwrap(element));
       return value?.includes("{param}") ? undefined : value;
     });
-  }
-
-  /**
-   * A default-exported object leaf can supply a mount path when only scalar reads are captured.
-   */
-  function exportedLiteral(node: ts.Expression): string | undefined {
-    if (!ts.isPropertyAccessExpression(node) || c.writes(node).length) return;
-    let root = node.expression;
-    while (ts.isPropertyAccessExpression(root)) root = root.expression;
-    const owner = c.binding(root);
-    const declaration = c.declaration(node);
-    if (
-      !owner ||
-      !ts.isExportAssignment(owner) ||
-      !ts.isObjectLiteralExpression(owner.expression) ||
-      escapedConstants.has(owner) ||
-      !declaration ||
-      !ts.isPropertyAssignment(declaration) ||
-      !ts.isStringLiteralLike(declaration.initializer)
-    )
-      return;
-    return declaration.initializer.text;
   }
 
   /**
@@ -457,38 +464,6 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
     prepare() {
       for (const file of c.files)
         walk(file, (node) => {
-          if (
-            ts.isIdentifier(node) &&
-            (ts.isPropertyAccessExpression(node.parent)
-              ? node.parent.expression === node
-              : ts.isExpression(node) &&
-                !ts.isImportClause(node.parent) &&
-                !ts.isImportSpecifier(node.parent) &&
-                !ts.isNamespaceImport(node.parent))
-          ) {
-            const binding = c.binding(node);
-            if (
-              binding &&
-              ts.isExportAssignment(binding) &&
-              ts.isObjectLiteralExpression(binding.expression)
-            ) {
-              let access: ts.Node = node;
-              while (
-                ts.isPropertyAccessExpression(access.parent) &&
-                access.parent.expression === access
-              )
-                access = access.parent;
-              const type = c.type(access);
-              if (
-                !type ||
-                !(
-                  type.flags &
-                  (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike)
-                )
-              )
-                escapedConstants.add(binding);
-            }
-          }
           const written =
             ts.isBinaryExpression(node) &&
             node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
@@ -565,7 +540,7 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
               endpoint: { protocol: "http", method, path },
               ...(prefixKnown ? {} : { properties: { prefixKnown: false } }),
             });
-            connectHandlers(c, entry, handlers, "http-route-handler");
+            connectRegistration(entry, handlers, node, "http-route-handler");
             const preceding: ts.Expression[] = [];
             for (const level of scope)
               for (const item of middleware) {
@@ -578,7 +553,12 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
                   continue;
                 const prefix = joinPath(level.base, item.path);
                 if (prefix === "/" || prefix === path || path.startsWith(`${prefix}/`)) {
-                  connectHandlers(c, entry, [item.handler], "http-middleware-registration");
+                  connectRegistration(
+                    entry,
+                    [item.handler],
+                    item.node,
+                    "http-middleware-registration",
+                  );
                   preceding.push(item.handler);
                 }
               }
@@ -586,6 +566,7 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
           }
         }
       }
+      c.fragment.unresolved.push(...registrationGaps.values());
     },
 
     /**

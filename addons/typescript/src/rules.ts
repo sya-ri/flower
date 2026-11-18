@@ -182,7 +182,11 @@ export function connectHandlers(
         });
       connectHandlers(c, entry, returned, `${evidence}-returned`, visited, unwrap);
     } else {
-      const library = c.dependency(ts.isCallExpression(handler) ? handler.expression : handler);
+      const library =
+        (ts.isCallExpression(handler) &&
+          !!c.type(handler)?.getCallSignatures().length &&
+          c.libraryTarget(handler)) ||
+        c.dependency(ts.isCallExpression(handler) ? handler.expression : handler);
       if (library) {
         c.addEdge(entry, library, handler, "library", "inferred", `${evidence}-library-boundary`);
         /**

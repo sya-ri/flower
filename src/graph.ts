@@ -60,7 +60,7 @@ export function boundaryGroups(snapshot: Snapshot, scope?: ReadonlySet<string>) 
     if (!scope || scope.has(boundary.from)) groups[boundary.kind].push(boundary);
   }
   for (const reference of snapshot.unresolved) {
-    if (scope && !scope.has(reference.from)) continue;
+    if (scope && !unresolvedInScope(reference, scope)) continue;
     const key = isMissingApiDefinition(reference)
       ? "missing-api-definition"
       : reference.applicationEvidence
@@ -69,9 +69,15 @@ export function boundaryGroups(snapshot: Snapshot, scope?: ReadonlySet<string>) 
     groups[key].push({
       ...reference,
       target: reference.expression,
-      evidence: reference.applicationEvidence
-        ? `${reference.applicationEvidence} ${reference.reason}`
-        : reference.reason,
+      evidence: [
+        reference.applicationEvidence,
+        reference.reason,
+        reference.affectedRoutes && reference.affectedRoutes.length > 1
+          ? `Affected routes: ${reference.affectedRoutes.length}`
+          : undefined,
+      ]
+        .filter(Boolean)
+        .join(" "),
     });
   }
   const libraries = new Map(
@@ -98,6 +104,16 @@ export function boundaryGroups(snapshot: Snapshot, scope?: ReadonlySet<string>) 
     });
   }
   return groups;
+}
+
+/**
+ * Include shared registrations when any of their affected routes is in scope.
+ */
+export function unresolvedInScope(
+  reference: UnresolvedReference,
+  scope: ReadonlySet<string>,
+): boolean {
+  return scope.has(reference.from) || !!reference.affectedRoutes?.some((route) => scope.has(route));
 }
 
 /**
@@ -168,7 +184,7 @@ export function project(snapshot: Snapshot, showFunctions: boolean) {
         from: edge.from,
         to: edge.to,
         edgeIds: [edge.id],
-        inferred: edge.confidence === "inferred",
+        inferred: edge.confidence !== "resolved",
       })),
     };
   const visible = new Set(nodes.map((node) => node.id));
@@ -209,7 +225,7 @@ export function project(snapshot: Snapshot, showFunctions: boolean) {
         from: node.id,
         to: target,
         edgeIds: route.map((edge) => edge.id),
-        inferred: route.some((edge) => edge.confidence === "inferred"),
+        inferred: route.some((edge) => edge.confidence !== "resolved"),
       });
     }
   }
