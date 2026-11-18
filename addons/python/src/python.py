@@ -174,6 +174,9 @@ def analyze(context):
     def qualified(path, node):
         """Resolve source imports and package re-exports to their declaring module."""
         if isinstance(node, ast.Name):
+            local = scoped_import(path, node, node.id)
+            if local:
+                return exported(local[0])
             return exported(imports[path].get(node.id, f'{modules[path]}.{node.id}'))
         if isinstance(node, ast.Attribute):
             base = qualified(path, node.value)
@@ -236,6 +239,13 @@ def analyze(context):
         """Accept explicit imports or uniquely bound module names without captured shadows."""
         root, suffix = reference_root(node)
         if not root or path in wildcard_files or root in mutated[path]:
+            return None
+        local = scoped_import(path, node, root)
+        if local:
+            imported, relative = local
+            if not relative or allow_local:
+                reference = '.'.join([imported, *suffix])
+                return exported(reference) if allow_local else reference
             return None
         imported = top_imports[path].get(root)
         if imported and not bound[path][root] and all_imports[path].get(root) == {imported}:
@@ -441,6 +451,36 @@ def analyze(context):
                 else:
                     parameters.discard(lexical_bindings(node))
         return frozenset(parameters)
+
+    @cache
+    def lexical_imports(path, scope):
+        """Index one import per local name and reject captures, rebinding, or wildcard imports."""
+        candidates, blocked = defaultdict(list), set()
+        for item in ast.walk(scope):
+            if isinstance(item, ast.Nonlocal):
+                blocked.update(item.names)
+            if variable_scope(item) is not scope:
+                continue
+            binding = lexical_bindings(item)
+            if binding:
+                blocked.add(binding)
+            if isinstance(item, ast.Global):
+                blocked.update(item.names)
+            if isinstance(item, (ast.Import, ast.ImportFrom)):
+                relative = isinstance(item, ast.ImportFrom) and item.level > 0
+                if isinstance(item, ast.ImportFrom) and any(alias.name == '*' for alias in item.names):
+                    return {}
+                for name, source in import_aliases(path, item).items():
+                    candidates[name].append((source, relative, item.lineno))
+        return {name: items[0] for name, items in candidates.items() if len(items) == 1 and name not in blocked}
+
+    def scoped_import(path, node, name):
+        """Use a local import only after its declaration in the same lexical function."""
+        scope = variable_scope(node)
+        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return None
+        imported = lexical_imports(path, scope).get(name)
+        return imported[:2] if imported and imported[2] < node.lineno else None
 
     def counts(node):
         """Count syntax metrics while excluding nested implementations from the current function."""

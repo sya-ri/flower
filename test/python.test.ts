@@ -175,7 +175,7 @@ def configure(callback):
     global mutable
     mutable = callback()
 `,
-    "main.py": `from services import Repository, repository, provider, mutable
+    "main.py": `from services import repository, provider, mutable
 
 def update():
     repository.save()
@@ -183,7 +183,8 @@ def update():
     mutable.send()
 
 def local_repository():
-    current = Repository()
+    from services import Repository as LocalRepository
+    current = LocalRepository()
     return current.save()
 
 def target():
@@ -241,6 +242,14 @@ async def run(client: httpx.AsyncClient, url, code, dispatch):
     exec(code)
     dispatch()
     eval('known source')
+
+def read_json():
+    import json as codec
+    return codec.loads('[]')
+
+def read_toml():
+    import tomllib as codec
+    return codec.loads('')
 `,
   });
   t.after(async () => {
@@ -274,6 +283,14 @@ async def run(client: httpx.AsyncClient, url, code, dispatch):
         item.kind === "runtime-destination" &&
         item.target === "exec" &&
         item.evidence.includes("parameter code"),
+    ),
+  );
+  assert.ok(
+    entries.some((item) => item.target === "codec.loads" && item.evidence.includes("json.loads")),
+  );
+  assert.ok(
+    entries.some(
+      (item) => item.target === "codec.loads" && item.evidence.includes("tomllib.loads"),
     ),
   );
   assert.deepEqual(snapshot.unresolved.map((item) => item.expression).sort(), ["dispatch", "eval"]);
