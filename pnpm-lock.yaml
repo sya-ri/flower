@@ -200,6 +200,21 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
+  addons/axios:
+    dependencies:
+      '@flower-code-analysis/fetch':
+        specifier: workspace:*
+        version: link:../fetch
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
   addons/better-auth:
     dependencies:
       '@flower-code-analysis/npm-types':

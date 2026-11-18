@@ -36,6 +36,7 @@ The core has no built-in language or framework analyzers. Select optional add-on
 | TanStack Query option factories and callbacks                 | `react-query`   |
 | Generated Hey API HTTP operations                             | `hey-api`       |
 | Platform fetch calls                                          | `fetch`         |
+| Axios requests and instance defaults                          | `axios`         |
 | Shared Web runtime values and standard API boundaries         | `web-platform`  |
 | Node.js globals and typed runtime API boundaries              | `node`          |
 | Selected installed dependency types and SDK method boundaries | `npm-types`     |
