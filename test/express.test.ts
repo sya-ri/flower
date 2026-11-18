@@ -51,9 +51,14 @@ test("Express expands chained routes, nested use arguments, and class-owned moun
     "GET /two/nested",
     "GET /two/x",
     "GET /two/y",
+    "GET /{dynamic}/hidden",
     "POST /one/items",
     "POST /two/items",
   ]);
+  assert.equal(
+    api.find((node) => node.endpoint?.path === "/{dynamic}/hidden")?.properties?.prefixKnown,
+    false,
+  );
   const post = api.find((node) => node.label === "POST /one/items")!;
   const names = new Map(snapshot.nodes.map((node) => [node.id, node.label]));
   assert.deepEqual(

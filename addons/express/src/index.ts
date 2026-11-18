@@ -19,6 +19,49 @@ import {
 const verbs = new Set(["all", ...METHODS.map((method) => method.toLowerCase())]);
 
 /**
+ * Public methods of the objects supplied to registered Express handlers.
+ */
+const runtimeMethods = {
+  Request: new Set([
+    "accepts",
+    "acceptsCharsets",
+    "acceptsEncodings",
+    "acceptsLanguages",
+    "get",
+    "header",
+    "is",
+    "range",
+  ]),
+  Response: new Set([
+    "append",
+    "attachment",
+    "clearCookie",
+    "cookie",
+    "download",
+    "end",
+    "format",
+    "get",
+    "header",
+    "json",
+    "jsonp",
+    "links",
+    "location",
+    "redirect",
+    "render",
+    "send",
+    "sendFile",
+    "sendStatus",
+    "set",
+    "setHeader",
+    "status",
+    "type",
+    "vary",
+    "write",
+    "writeHead",
+  ]),
+};
+
+/**
  * A route builder retains its registration path while chaining handler methods.
  */
 interface Router {
@@ -73,6 +116,11 @@ interface MountChain {
   base: string;
 
   /**
+   * A prefix is usable for route matching only when every mount is known.
+   */
+  prefixKnown: boolean;
+
+  /**
    * Ancestor registrations through which this route is reached.
    */
   parents: MiddlewareScope[];
@@ -115,6 +163,67 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
   })[] = [];
   const registrations: ts.CallExpression[] = [];
   const resolvedRouters = new WeakMap<ts.Expression, Router | undefined>();
+  const escapedConstants = new Set<ts.Declaration>();
+  const runtimeParameters = new Map<ts.Declaration, keyof typeof runtimeMethods | "NextFunction">();
+  const nextHandlers = new Map<ts.Declaration, Set<ReturnType<TypeScriptContext["owner"]>>>();
+
+  /**
+   * Retain the registered signature and the source implementation for each local handler.
+   */
+  function handlerSignature(
+    input: ts.Expression,
+    seen = new Set<ts.Node>(),
+  ): ts.SignatureDeclaration | undefined {
+    if (seen.has(input)) return;
+    seen.add(input);
+    const declaration = c.declaration(input) ?? input;
+    if (
+      ts.isArrowFunction(declaration) ||
+      ts.isFunctionExpression(declaration) ||
+      ts.isFunctionDeclaration(declaration) ||
+      ts.isMethodDeclaration(declaration)
+    )
+      return declaration;
+    if (ts.isVariableDeclaration(declaration) && declaration.initializer)
+      return handlerSignature(declaration.initializer, seen);
+    if (ts.isCallExpression(input)) {
+      const returned = completeFactoryReturns(c.declaration(input.expression));
+      if (returned?.length === 1) return handlerSignature(returned[0], seen);
+    }
+  }
+
+  /**
+   * A normal next() can continue to the next non-error handler in this registration chain.
+   */
+  function rememberChain(handlers: readonly ts.Expression[]) {
+    const chain = handlers
+      .flatMap((entry) => leaves(entry))
+      .map((handler) => {
+        const signature = handler && handlerSignature(handler);
+        const shortened = signature?.parameters.findIndex(
+          (parameter) => parameter.initializer || parameter.dotDotDotToken,
+        );
+        const arity =
+          shortened !== undefined && shortened >= 0 ? shortened : signature?.parameters.length;
+        return { signature, error: arity === 4, target: signature && c.target(signature) };
+      });
+    for (const [index, { signature, error }] of chain.entries()) {
+      if (!signature) continue;
+      const offset = error ? 1 : 0;
+      const [request, response, next] = signature.parameters.slice(offset);
+      if (request) runtimeParameters.set(request, "Request");
+      if (response) runtimeParameters.set(response, "Response");
+      if (!next) continue;
+      runtimeParameters.set(next, "NextFunction");
+      if (offset) continue;
+      const following = chain.slice(index + 1).find((item) => !item.error)?.target;
+      if (following && following.id !== chain[index].target?.id) {
+        const targets = nextHandlers.get(next) ?? new Set();
+        targets.add(following);
+        nextHandlers.set(next, targets);
+      }
+    }
+  }
 
   /**
    * Follow immutable aliases, readonly path constants, and type-only wrappers.
@@ -247,9 +356,31 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
    */
   function paths(input: ts.Expression): (string | undefined)[] {
     return leaves(input).map((element) => {
-      const value = element && c.value(unwrap(element));
+      const value = element && (c.value(unwrap(element)) ?? exportedLiteral(element));
       return value?.includes("{param}") ? undefined : value;
     });
+  }
+
+  /**
+   * A default-exported object leaf can supply a mount path when only scalar reads are captured.
+   */
+  function exportedLiteral(node: ts.Expression): string | undefined {
+    if (!ts.isPropertyAccessExpression(node) || c.writes(node).length) return;
+    let root = node.expression;
+    while (ts.isPropertyAccessExpression(root)) root = root.expression;
+    const owner = c.binding(root);
+    const declaration = c.declaration(node);
+    if (
+      !owner ||
+      !ts.isExportAssignment(owner) ||
+      !ts.isObjectLiteralExpression(owner.expression) ||
+      escapedConstants.has(owner) ||
+      !declaration ||
+      !ts.isPropertyAssignment(declaration) ||
+      !ts.isStringLiteralLike(declaration.initializer)
+    )
+      return;
+    return declaration.initializer.text;
   }
 
   /**
@@ -260,7 +391,8 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
     if (!first) return;
     const leaf = leaves(first)[0];
     const pathless =
-      !!leaf && !!(router(leaf) || c.target(leaf) || c.type(leaf)?.getCallSignatures().length);
+      node.arguments.length === 1 ||
+      (!!leaf && !!(router(leaf) || c.target(leaf) || c.type(leaf)?.getCallSignatures().length));
     const prefixes = pathless ? ["/"] : paths(first);
     const handlers = node.arguments.slice(pathless ? 0 : 1);
     const entries = handlers.flatMap((handler) => leaves(handler));
@@ -271,10 +403,12 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
         const parents = mounts.get(child.key) ?? [];
         for (const path of new Set(prefixes)) parents.push({ parent: app.key, path, node, index });
         mounts.set(child.key, parents);
-      } else
+      } else {
+        rememberChain([handler]);
         for (const path of new Set(prefixes)) {
           if (path !== undefined) middleware.push({ router: app.key, path, handler, node, index });
         }
+      }
     }
     if (prefixes.includes(undefined))
       c.fragment.diagnostics.push({
@@ -303,13 +437,13 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
       return [];
     }
     const parents = mounts.get(key) ?? [];
-    if (!parents.length) return [{ base: "", parents: [] }];
+    if (!parents.length) return [{ base: "", prefixKnown: true, parents: [] }];
     const next = new Set(visited).add(key);
     return parents.flatMap((mount) => {
       const { path } = mount;
-      if (path === undefined) return [];
       return ancestry(mount.parent, next).map((chain) => ({
-        base: joinPath(chain.base, path),
+        base: joinPath(chain.base, path ?? "/{dynamic}"),
+        prefixKnown: chain.prefixKnown && path !== undefined,
         parents: [...chain.parents, { ...mount, router: mount.parent, base: chain.base }],
       }));
     });
@@ -323,6 +457,38 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
     prepare() {
       for (const file of c.files)
         walk(file, (node) => {
+          if (
+            ts.isIdentifier(node) &&
+            (ts.isPropertyAccessExpression(node.parent)
+              ? node.parent.expression === node
+              : ts.isExpression(node) &&
+                !ts.isImportClause(node.parent) &&
+                !ts.isImportSpecifier(node.parent) &&
+                !ts.isNamespaceImport(node.parent))
+          ) {
+            const binding = c.binding(node);
+            if (
+              binding &&
+              ts.isExportAssignment(binding) &&
+              ts.isObjectLiteralExpression(binding.expression)
+            ) {
+              let access: ts.Node = node;
+              while (
+                ts.isPropertyAccessExpression(access.parent) &&
+                access.parent.expression === access
+              )
+                access = access.parent;
+              const type = c.type(access);
+              if (
+                !type ||
+                !(
+                  type.flags &
+                  (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike)
+                )
+              )
+                escapedConstants.add(binding);
+            }
+          }
           const written =
             ts.isBinaryExpression(node) &&
             node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
@@ -376,7 +542,8 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
         routes.push({ app, method: method.toUpperCase(), alternatives, handlers, node });
       }
       for (const { app, method, alternatives, handlers, node } of routes) {
-        for (const { base, parents } of ancestry(app.key)) {
+        rememberChain(handlers);
+        for (const { base, prefixKnown, parents } of ancestry(app.key)) {
           const scope = [...parents, { router: app.key, base, node, index: 0 }];
           for (const route of alternatives) {
             if (route === undefined) continue;
@@ -396,8 +563,10 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
                 },
               ],
               endpoint: { protocol: "http", method, path },
+              ...(prefixKnown ? {} : { properties: { prefixKnown: false } }),
             });
             connectHandlers(c, entry, handlers, "http-route-handler");
+            const preceding: ts.Expression[] = [];
             for (const level of scope)
               for (const item of middleware) {
                 if (item.router !== level.router) continue;
@@ -408,9 +577,12 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
                 )
                   continue;
                 const prefix = joinPath(level.base, item.path);
-                if (prefix === "/" || prefix === path || path.startsWith(`${prefix}/`))
+                if (prefix === "/" || prefix === path || path.startsWith(`${prefix}/`)) {
                   connectHandlers(c, entry, [item.handler], "http-middleware-registration");
+                  preceding.push(item.handler);
+                }
               }
+            rememberChain([...preceding, ...handlers]);
           }
         }
       }
@@ -427,6 +599,35 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
         router(access.expression)
       )
         return true;
+      const receiver = ts.isPropertyAccessExpression(access) ? access.expression : access;
+      const binding = c.binding(receiver);
+      const role = binding && runtimeParameters.get(binding);
+      if (!role) return;
+      const method = ts.isPropertyAccessExpression(access) ? access.name.text : undefined;
+      if (
+        role === "NextFunction"
+          ? method !== undefined
+          : !method || !runtimeMethods[role].has(method)
+      )
+        return;
+      const owner = c.owner(node);
+      const exported = method ? `${role}.${method}` : role;
+      const boundary = c.addNode("external", `express::${exported}`, node, {
+        id: `library:${owner.projectId}:express:${exported}`,
+        runtime: "library",
+        layer: "library",
+        properties: {
+          sourceRole: "reference",
+          libraryModule: "express",
+          libraryExport: exported,
+          implementationCaptured: false,
+        },
+      });
+      c.addEdge(owner, boundary, node, "library", "inferred", "express-registered-handler-input");
+      if (role === "NextFunction" && !node.arguments.length)
+        for (const target of nextHandlers.get(binding!) ?? [])
+          c.addEdge(owner, target, node, "call", "inferred", "express-next-registration-order");
+      return true;
     },
   };
 }
