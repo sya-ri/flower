@@ -14,7 +14,7 @@ import {
   configurationInput,
   workspacePathExcluded,
 } from "flower-code-analysis";
-import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import {
   edgeId,
   nodeId,
@@ -534,6 +534,44 @@ export function createTypeScriptAdapter(
       const checkers = new Map<ts.SourceFile, ts.TypeChecker>();
       const optionsByFile = new Map<string, ts.CompilerOptions>();
       const caches = new Map<ts.CompilerOptions, ts.ModuleResolutionCache>();
+      const selectedImports = new Map<ts.CompilerOptions, Set<string>>();
+      const physicalModulePaths = new Map<string, string>();
+      const packageTypeEntries = new Map<string, string | undefined>();
+
+      /**
+       * Cache the metadata fallback for runtime-only package exports.
+       */
+      function packageTypeEntry(provider: TypeScriptDeclarations): string | undefined {
+        if (!packageTypeEntries.has(provider.root)) {
+          const manifest = ts.sys.readFile(resolve(provider.root, "package.json"));
+          const metadata: unknown = manifest ? JSON.parse(manifest) : undefined;
+          const entry =
+            metadata && typeof metadata === "object"
+              ? "types" in metadata
+                ? metadata.types
+                : "typings" in metadata
+                  ? metadata.typings
+                  : undefined
+              : undefined;
+          const candidate = typeof entry === "string" ? resolve(provider.root, entry) : undefined;
+          packageTypeEntries.set(
+            provider.root,
+            candidate && declarations.get(candidate)?.root === provider.root
+              ? candidate
+              : undefined,
+          );
+        }
+        return packageTypeEntries.get(provider.root);
+      }
+
+      /**
+       * Canonicalize installed paths without repeating filesystem probes under linked workspaces.
+       */
+      function physicalModule(filename: string): string {
+        if (!physicalModulePaths.has(filename))
+          physicalModulePaths.set(filename, resolve(ts.sys.realpath?.(filename) ?? filename));
+        return physicalModulePaths.get(filename)!;
+      }
       const defaults: ts.CompilerOptions = {
         target: ts.ScriptTarget.Latest,
         module: ts.ModuleKind.NodeNext,
@@ -641,7 +679,13 @@ export function createTypeScriptAdapter(
             if (!input) declarationSyntax.set(syntaxKey, file);
             return file;
           };
-          host.resolveModuleNames = (moduleNames, containingFile) => {
+          host.resolveModuleNameLiterals = (
+            literals,
+            containingFile,
+            _redirected,
+            _options,
+            containingSourceFile,
+          ) => {
             const options = optionsByFile.get(resolve(containingFile)) ?? compilerOptions;
             let cache = caches.get(options);
             if (!cache) {
@@ -652,18 +696,47 @@ export function createTypeScriptAdapter(
               );
               caches.set(options, cache);
             }
-            return moduleNames.map((name) => {
-              const local = localModule(
+            return literals.map((literal) => {
+              const name = literal.text;
+              const mode = ts.getModeForUsageLocation(containingSourceFile, literal, options);
+              const result = ts.resolveModuleName(
                 name,
+                containingFile,
                 options,
-                ts.resolveModuleName(name, containingFile, options, ts.sys, cache).resolvedModule,
+                ts.sys,
+                cache,
+                undefined,
+                mode,
               );
+              const local = localModule(name, options, result.resolvedModule);
+              /**
+               * Observe actual selected declarations separately from a failed symbol lookup.
+               */
+              function selected(module: ts.ResolvedModuleFull) {
+                if (declarations.has(resolve(module.resolvedFileName))) {
+                  let supplied = selectedImports.get(options);
+                  if (!supplied) selectedImports.set(options, (supplied = new Set()));
+                  supplied.add(`${resolve(containingFile)}\0${name}`);
+                }
+                return { ...result, resolvedModule: module };
+              }
               if (
                 local &&
                 (sourceByPath.has(resolve(local.resolvedFileName)) ||
                   declarations.has(resolve(local.resolvedFileName)))
               )
-                return local;
+                return selected(local);
+              if (!local && (name.startsWith(".") || options.paths)) {
+                // Captured extensionless imports can be valid in the application's bundler.
+                const compatible = localModule(
+                  name,
+                  options,
+                  ts.resolveModuleName(name, containingFile, options, ts.sys, cache).resolvedModule,
+                );
+                if (compatible && sourceByPath.has(resolve(compatible.resolvedFileName)))
+                  return selected(compatible);
+              }
+              const entries = new Map<string, ts.ResolvedModuleFull>();
               for (const provider of declarationPackages) {
                 const packageName = provider.name.startsWith("@types/")
                   ? provider.name.slice(7).replace("__", "/")
@@ -673,17 +746,42 @@ export function createTypeScriptAdapter(
                     ? "@" + packageName
                     : packageName;
                 if (name !== runtimeName && !name.startsWith(runtimeName + "/")) continue;
+                if (provider.projects && !provider.projects.includes(projectRoot ?? "")) continue;
+                const installed = local && physicalModule(local.resolvedFileName);
+                if (local && installed && declarations.get(installed)?.root === provider.root)
+                  return selected({ ...local, resolvedFileName: installed });
                 const fallback = ts.resolveModuleName(
                   name,
                   resolve(provider.root, "__flower_types__.ts"),
                   options,
                   ts.sys,
                   cache,
+                  undefined,
+                  mode,
                 ).resolvedModule;
-                if (fallback && declarations.has(resolve(fallback.resolvedFileName)))
-                  return fallback;
+                const selectedFile = fallback && physicalModule(fallback.resolvedFileName);
+                if (fallback && selectedFile && declarations.has(selectedFile))
+                  entries.set(selectedFile, { ...fallback, resolvedFileName: selectedFile });
+                if (name !== runtimeName || !installed) continue;
+                const physical = relative(provider.root, installed);
+                if (isAbsolute(physical) || physical === ".." || physical.startsWith(`..${sep}`))
+                  continue;
+                const filename = packageTypeEntry(provider);
+                if (!filename) continue;
+                const extension = filename.endsWith(".d.mts")
+                  ? ts.Extension.Dmts
+                  : filename.endsWith(".d.cts")
+                    ? ts.Extension.Dcts
+                    : ts.Extension.Dts;
+                return selected({
+                  resolvedFileName: filename,
+                  extension,
+                  isExternalLibraryImport: true,
+                });
               }
-              return local;
+              return entries.size === 1
+                ? selected([...entries.values()][0])
+                : { ...result, resolvedModule: local };
             });
           };
           workspace.onProgress?.(`TypeScript: building compiler program ${programs.size + 1}`);
@@ -830,6 +928,9 @@ export function createTypeScriptAdapter(
           if (member) return checker.getTypeOfSymbolAtLocation(member, node);
         }
         if (ts.isCallExpression(node)) {
+          const signature = checker.getResolvedSignature(node);
+          const resolved = signature?.declaration && signature.getReturnType();
+          if (resolved && !(resolved.flags & ts.TypeFlags.Any)) return resolved;
           const values = effectiveType(node.expression, visited)
             ?.getCallSignatures()
             .map((signature) => signature.getReturnType());
@@ -1283,6 +1384,7 @@ export function createTypeScriptAdapter(
       const valueRules: NonNullable<TypeScriptRule["value"]>[] = [];
       const resolvedValueRules: NonNullable<TypeScriptRule["resolveValue"]>[] = [];
       const resolvingRuleValues = new Set<ts.Node>();
+      let stableConstantMember: ((node: ts.Node) => boolean) | undefined;
       /**
        * Combine source literals with exact-occurrence value facts and framework evaluators.
        */
@@ -1316,7 +1418,8 @@ export function createTypeScriptAdapter(
           const owner = object.parent;
           if (
             (ts.isAsExpression(owner) && owner.type.getText() === "const") ||
-            (ts.isCallExpression(owner) && frozenArgument(context, owner) === object)
+            (ts.isCallExpression(owner) && frozenArgument(context, owner) === object) ||
+            stableConstantMember?.(node)
           )
             return value(decl.initializer, visited);
         }
@@ -1638,12 +1741,17 @@ export function createTypeScriptAdapter(
         if (supplied) {
           const type = context.type(node);
           const implementation = declaration(node);
+          const file = supplied.declarationFile
+            ? resolve(workspace.root, supplied.declarationFile)
+            : filePath(node.getSourceFile());
+          const options = optionsByFile.get(file) ?? defaults;
           if (
             !supplied.module.startsWith(".") &&
             !isAbsolute(supplied.module) &&
             !modules.internal(supplied.module) &&
             type &&
             !!(type.flags & ts.TypeFlags.Any) &&
+            !selectedImports.get(options)?.has(`${file}\0${supplied.module}`) &&
             !implementation
           )
             return supplied.module;
@@ -1691,6 +1799,7 @@ export function createTypeScriptAdapter(
         },
         () => resolvingLibraryValues.size === 0,
       );
+      stableConstantMember = flows.stableConstantMember;
       const rules = [
         reflectionRules(context),
         collectionRules(context),

@@ -225,14 +225,19 @@ export function libraryValueTarget(
       : undefined;
   if (value && !ownedMethod && !memberName) {
     const location = c.location(value.expression);
-    return c.addNode("external", `${value.dependency.label} returned callable`, value.expression, {
+    const module = String(value.dependency.properties?.libraryModule);
+    const exportName = String(value.dependency.properties?.libraryExport);
+    const label = value.dependency.properties?.returnedFunction
+      ? `${module}::${exportName}`
+      : value.dependency.label;
+    return c.addNode("external", `${label} returned callable`, value.expression, {
       id: `library-return:${location.file}:${location.line}:${location.column}:${value.dependency.id}`,
       runtime: "library",
       layer: "library",
       properties: {
         sourceRole: "reference",
-        libraryModule: String(value.dependency.properties?.libraryModule),
-        libraryExport: String(value.dependency.properties?.libraryExport),
+        libraryModule: module,
+        libraryExport: exportName,
         returnedFunction: true,
         implementationCaptured: false,
         standardLibrary: provider.standard === true,

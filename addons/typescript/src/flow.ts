@@ -963,6 +963,7 @@ export function sourceValues(
     connect,
     memberAlternatives,
     memberWrites,
+    stableConstantMember: mutations.stableConstantMember,
     /**
      * Expose only possible assignments and leave compound or nested changes opaque.
      */

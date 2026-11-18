@@ -26,6 +26,31 @@ interface SourceWrite {
  */
 export function sourceMutations(c: TypeScriptContext) {
   const writes = new Map<ts.Declaration, SourceWrite[]>();
+  const escapes = new Map<ts.Declaration, (readonly string[])[]>();
+
+  /**
+   * Track the original imported object behind a const destructuring binding.
+   */
+  function destructured(
+    binding: ts.BindingElement,
+    path: readonly string[],
+    seen: Set<ts.Node>,
+  ): SourceWrite | undefined {
+    if (!ts.isObjectBindingPattern(binding.parent) || binding.dotDotDotToken || binding.initializer)
+      return;
+    const key = binding.propertyName ?? binding.name;
+    if (!ts.isIdentifier(key) && !ts.isStringLiteralLike(key)) return;
+    const owner = binding.parent.parent;
+    const member = [key.text, ...path];
+    if (ts.isBindingElement(owner)) return destructured(owner, member, seen);
+    if (
+      ts.isVariableDeclaration(owner) &&
+      ts.isVariableDeclarationList(owner.parent) &&
+      owner.parent.flags & ts.NodeFlags.Const &&
+      owner.initializer
+    )
+      return receiver(owner.initializer, member, seen);
+  }
 
   /**
    * Constant receiver aliases retain their original object identity across imported bindings.
@@ -53,6 +78,7 @@ export function sourceMutations(c: TypeScriptContext) {
     }
     const binding = c.binding(node);
     if (!binding) return;
+    if (ts.isBindingElement(binding)) return destructured(binding, path, seen);
     if (
       ts.isVariableDeclaration(binding) &&
       binding.initializer &&
@@ -64,12 +90,89 @@ export function sourceMutations(c: TypeScriptContext) {
     return { binding, path };
   }
 
+  /**
+   * Only module-level object literals participate in static configuration reads.
+   */
+  function constant(binding: ts.Declaration): boolean {
+    if (ts.isExportAssignment(binding)) return ts.isObjectLiteralExpression(binding.expression);
+    return (
+      ts.isVariableDeclaration(binding) &&
+      ts.isVariableDeclarationList(binding.parent) &&
+      !!(binding.parent.flags & ts.NodeFlags.Const) &&
+      ts.isVariableStatement(binding.parent.parent) &&
+      ts.isSourceFile(binding.parent.parent.parent) &&
+      !!binding.initializer &&
+      ts.isObjectLiteralExpression(binding.initializer)
+    );
+  }
+
+  /**
+   * Compiler-owned read operations cannot replace a member of their input object.
+   */
+  function readsOnly(call: ts.CallExpression): boolean {
+    const target = c.declaration(call.expression);
+    if (
+      !target ||
+      !ts.isMethodSignature(target) ||
+      !ts.isIdentifier(target.name) ||
+      !ts.isInterfaceDeclaration(target.parent)
+    )
+      return false;
+    const provider = c.declarationProvider(target);
+    if (!provider?.standard || !provider.name.startsWith("lib.")) return false;
+    const owner = target.parent.name.text;
+    const method = target.name.text;
+    return (
+      (owner === "ObjectConstructor" && ["keys", "values", "entries"].includes(method)) ||
+      (owner === "JSON" &&
+        method === "stringify" &&
+        (!call.arguments[1] || call.arguments[1].kind === ts.SyntaxKind.NullKeyword)) ||
+      (["Array", "ReadonlyArray"].includes(owner) && method === "includes")
+    );
+  }
+
+  /**
+   * Escaping an object can change its members, while primitive reads carry no object identity.
+   */
+  function escape(node: ts.Expression) {
+    const value = receiver(ts.isSpreadElement(node) ? node.expression : node);
+    if (!value || !constant(value.binding)) return;
+    const type = c.type(node);
+    const primitive =
+      ts.TypeFlags.StringLike |
+      ts.TypeFlags.NumberLike |
+      ts.TypeFlags.BooleanLike |
+      ts.TypeFlags.BigIntLike |
+      ts.TypeFlags.ESSymbolLike |
+      ts.TypeFlags.Null |
+      ts.TypeFlags.Undefined;
+    if (type && (type.isUnion() ? type.types : [type]).every((part) => part.flags & primitive))
+      return;
+    const paths = escapes.get(value.binding) ?? [];
+    paths.push(value.path);
+    escapes.set(value.binding, paths);
+  }
+
   for (const file of c.files)
     walk(file, (node) => {
+      if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+        if (!ts.isCallExpression(node) || !readsOnly(node)) {
+          for (const argument of node.arguments ?? []) escape(argument);
+          if (ts.isPropertyAccessExpression(node.expression)) escape(node.expression.expression);
+        }
+      } else if (ts.isReturnStatement(node) && node.expression) escape(node.expression);
+      else if (
+        ts.isVariableDeclaration(node) &&
+        node.initializer &&
+        ts.isVariableDeclarationList(node.parent) &&
+        !(node.parent.flags & ts.NodeFlags.Const)
+      )
+        escape(node.initializer);
       const assignment =
         ts.isBinaryExpression(node) &&
         node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
         node.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+      if (assignment && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) escape(node.right);
       const changed = assignment
         ? node.left
         : ts.isDeleteExpression(node)
@@ -128,5 +231,23 @@ export function sourceMutations(c: TypeScriptContext) {
       }));
   }
 
-  return { at, receiver };
+  /**
+   * A write or escape affects its ancestors and descendants, but never a sibling property.
+   */
+  function stableConstantMember(node: ts.Node): boolean {
+    if (!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node)) return false;
+    const root = receiver(node);
+    return (
+      !!root &&
+      constant(root.binding) &&
+      !at(node).length &&
+      !(escapes.get(root.binding) ?? []).some((path) =>
+        path
+          .slice(0, Math.min(path.length, root.path.length))
+          .every((key, index) => key === root.path[index]),
+      )
+    );
+  }
+
+  return { at, receiver, stableConstantMember };
 }
