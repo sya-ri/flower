@@ -1,5 +1,6 @@
 import { edgeId, type GraphNode, type Snapshot } from "./model.ts";
 import type { BoundaryRequest } from "./analysis-types.ts";
+import { isMissingApiDefinition } from "./graph.ts";
 
 /**
  * Resolvers translate a protocol address into evidence-backed graph targets.
@@ -87,8 +88,13 @@ export function linkRequests(
         !resolution.external && !resolution.applicationEvidence
           ? request.runtimeDestinationEvidence
           : undefined;
+      const reason = resolution.reason ?? "unresolved-request";
+      const missingApiDefinition =
+        !resolution.external &&
+        isMissingApiDefinition({ reason, applicationEvidence: resolution.applicationEvidence });
       const id = `${kind}:${request.protocol}:${request.method}:${address}:${request.serviceId}${runtime ? ":runtime" : ""}`;
-      if (!byId.has(id)) {
+      const previous = byId.get(id);
+      if (!previous) {
         const node: GraphNode = {
           id,
           projectId: source.projectId,
@@ -105,11 +111,15 @@ export function linkRequests(
             address,
             resolution: resolution.reason ?? "unresolved",
             ...(runtime ? { runtimeDestination: true } : {}),
+            ...(missingApiDefinition ? { missingApiDefinition: true } : {}),
             sourceRole: "reference",
           },
         };
         snapshot.nodes.push(node);
         byId.set(id, node);
+      } else if (previous.properties && !missingApiDefinition) {
+        // A shared placeholder may only advertise evidence held by every use of that destination.
+        delete previous.properties.missingApiDefinition;
       }
       targets = [id];
       const occurrence = {
@@ -131,7 +141,7 @@ export function linkRequests(
         snapshot.unresolved.push({
           ...occurrence,
           expression: `${request.protocol}:${request.method} ${address}`,
-          reason: resolution.reason ?? "unresolved-request",
+          reason,
           ...(resolution.applicationEvidence
             ? { applicationEvidence: resolution.applicationEvidence }
             : {}),

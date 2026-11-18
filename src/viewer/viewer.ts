@@ -1,10 +1,22 @@
 import cytoscape from "cytoscape";
 import type { Core, ElementDefinition, Position, StylesheetStyle } from "cytoscape";
-import { boundaryGroups, neighbors, trace } from "../graph.ts";
+import { boundaryGroups, isMissingApiDefinition, neighbors, trace } from "../graph.ts";
 import { layoutGraph, routeBelow, viewGroups, viewLayers } from "./layout.ts";
 import { primaryNode, projectView } from "./projection.ts";
 import { createHoverLayout } from "./hover-layout.ts";
-import type { GraphEdge, GraphNode, NodeKind, Snapshot, SourceLocation } from "../model.ts";
+import type {
+  GraphEdge,
+  GraphNode,
+  NodeKind,
+  Snapshot,
+  SourceLocation,
+  UnresolvedReference,
+} from "../model.ts";
+
+/**
+ * Use the same concise status in the graph, navigation and details.
+ */
+const missingApiLabel = "API 定義なし";
 
 /**
  * Render only embedded data; never fetch source code or connection targets.
@@ -33,6 +45,7 @@ const kindLabels: Record<NodeKind, string> = {
  * Preserve the runtime label in lists and connection badges as well as the diagram.
  */
 function kindLabel(node: GraphNode): string {
+  if (node.properties?.missingApiDefinition === true) return missingApiLabel;
   return node.properties?.runtimeDestination === true ? "実行時に決定" : kindLabels[node.kind];
 }
 
@@ -78,6 +91,7 @@ function unresolvedTarget(node: GraphNode): boolean {
  * Keep uncertainty visible in the diagram, navigation and selected title.
  */
 function displayLabel(node: GraphNode): string {
+  if (node.properties?.missingApiDefinition === true) return `${missingApiLabel}: ${node.label}`;
   if (node.properties?.runtimeDestination === true) return `実行時に決定: ${node.label}`;
   return unresolvedTarget(node) ? `未解決: ${node.label}` : node.label;
 }
@@ -93,6 +107,7 @@ function element<T extends HTMLElement = HTMLElement>(id: string): T {
  * Keep confirmed boundaries and remaining gaps visible as separate rows.
  */
 const boundaryLabels: Record<keyof ReturnType<typeof boundaryGroups>, string> = {
+  "missing-api-definition": "対応する API 定義が見つからない",
   "application-unresolved": "アプリ内の接続先が未解決",
   unclassified: "接続先の種類を未判定",
   "standard-api": "標準 API",
@@ -101,9 +116,21 @@ const boundaryLabels: Record<keyof ReturnType<typeof boundaryGroups>, string> = 
 };
 
 /**
+ * Summarize unresolved call sites while giving missing definitions their own count.
+ */
+function callGapLabels(references: readonly UnresolvedReference[], includeZero = false): string[] {
+  const missing = references.filter(isMissingApiDefinition).length;
+  const unknown = references.length - missing;
+  return [
+    ...(missing || includeZero ? [`${missingApiLabel} ${missing.toLocaleString("ja-JP")}`] : []),
+    ...(unknown || includeZero ? [`接続先未解決 ${unknown.toLocaleString("ja-JP")}`] : []),
+  ];
+}
+
+/**
  * Open the same evidence browser for the entire workspace or the selected flow.
  */
-function openBoundaryReport(scope?: ReadonlySet<string>) {
+function openBoundaryReport(scope?: ReadonlySet<string>, target?: string) {
   const dialog = element<HTMLDialogElement>("analysis-evidence");
   element("analysis-evidence-title").textContent = scope
     ? "選択したフローの判定根拠"
@@ -112,7 +139,7 @@ function openBoundaryReport(scope?: ReadonlySet<string>) {
   const groups = boundaryGroups(snapshot, scope);
   container.replaceChildren();
   for (const key of Object.keys(boundaryLabels) as (keyof typeof boundaryLabels)[]) {
-    const entries = groups[key];
+    const entries = target ? groups[key].filter((item) => item.target === target) : groups[key];
     const group = document.createElement("details");
     const summary = document.createElement("summary");
     summary.textContent = `${boundaryLabels[key]}  ${entries.length.toLocaleString("ja-JP")} 件`;
@@ -807,17 +834,20 @@ function select(id: string) {
   element("detail-runtime").textContent = runtimeLabel(node.runtime);
   element("detail-location").textContent = locationLabel(node);
   const path = trace(snapshot, id, "down");
-  const unresolved = snapshot.unresolved.filter((item) => path.nodes.has(item.from)).length;
+  const gaps = callGapLabels(snapshot.unresolved.filter((item) => path.nodes.has(item.from)));
   const inferred = snapshot.edges.some(
     (edge) => path.edges.has(edge.id) && edge.confidence === "inferred",
   );
-  element("detail-confidence").textContent = unresolvedTarget(node)
-    ? "接続先未解決"
-    : unresolved
-      ? `未解決 ${unresolved}`
-      : inferred
-        ? "推定を含む"
-        : "定義・参照を特定";
+  element("detail-confidence").textContent =
+    node.properties?.missingApiDefinition === true
+      ? missingApiLabel
+      : unresolvedTarget(node)
+        ? "接続先未解決"
+        : gaps.length
+          ? gaps.join(" ・ ")
+          : inferred
+            ? "推定を含む"
+            : "定義・参照を特定";
   if (node.properties?.runtimeDestination === true)
     element("detail-confidence").textContent = "実行時に決定";
   for (const side of ["up", "down"] as const) {
@@ -1192,11 +1222,19 @@ function chooseSearch(id: string) {
   element("graph").focus();
 }
 
-element("analysis-coverage").textContent =
-  `解析済み ${snapshot.coverage.analyzed} / ${snapshot.coverage.files} ファイル ・ 未解決 ${snapshot.unresolved.length}`;
+element("analysis-coverage").textContent = [
+  `解析済み ${snapshot.coverage.analyzed} / ${snapshot.coverage.files} ファイル`,
+  ...callGapLabels(snapshot.unresolved, true),
+].join(" ・ ");
 element("explain-analysis").addEventListener("click", () => openBoundaryReport());
 element("explain-selection").addEventListener("click", () => {
   if (!pinned) return;
+  const selected = snapshot.nodes.find((node) => node.id === pinned);
+  if (selected?.properties?.missingApiDefinition === true) {
+    const callers = new Set(neighbors(snapshot, pinned, "up").map((node) => node.id));
+    openBoundaryReport(callers, `${selected.properties.protocol}:${selected.label}`);
+    return;
+  }
   const group = groups().find((item) => item.id === pinned);
   const scope = group
     ? new Set(group.members.map((item) => item.id))

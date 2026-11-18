@@ -23,6 +23,18 @@ function routePattern(path: string): string {
 }
 
 /**
+ * A concrete segment can fit a captured path parameter even when exact pattern matching fails.
+ */
+function fitsRouteParameters(path: string, route: string): boolean {
+  const requested = routePattern(path).split("/");
+  const declared = routePattern(route).split("/");
+  return (
+    requested.length === declared.length &&
+    declared.every((segment, index) => segment === requested[index] || segment === ":param")
+  );
+}
+
+/**
  * Static HTTP patterns remain inferred; configured origins disambiguate services.
  */
 export function createHttpResolver(
@@ -44,6 +56,11 @@ export function createHttpResolver(
     resolve(request, snapshot) {
       let paths = [request.address.split(/[?#]/)[0]];
       let services = request.targetServiceId ? [request.targetServiceId] : [];
+      if (
+        request.targetServiceId &&
+        !snapshot.services.some((service) => service.id === request.targetServiceId)
+      )
+        return { targets: [], reason: "unknown-target-service" };
       if (/^https?:\/\//.test(request.address)) {
         let url: URL;
         try {
@@ -84,19 +101,30 @@ export function createHttpResolver(
         }
       } else if (!request.address.startsWith("/"))
         return { targets: [], reason: "dynamic-address" };
-      const dynamic = paths.some((path) => path === "/{param}" || path === "/:param");
-      const matches = snapshot.nodes.filter(
-        (node) =>
-          !dynamic &&
-          node.endpoint?.protocol === "http" &&
-          (request.candidateTargetIds === undefined ||
-            request.candidateTargetIds.includes(node.id)) &&
-          (!services.length || services.includes(node.serviceId)) &&
-          [request.method.toUpperCase(), "ALL", "ANY"].includes(
-            node.endpoint.method.toUpperCase(),
-          ) &&
-          paths.some((path) => routePattern(path) === routePattern(node.endpoint!.path)),
+      const method = request.method.toUpperCase();
+      const dynamic = paths.some(
+        (path) => path === "/{param}" || path === "/:param" || path.includes("{dynamic}"),
       );
+      const unknownMethod = !method.trim() || method === "UNKNOWN";
+      const routes = dynamic
+        ? []
+        : snapshot.nodes.filter((node) => {
+            if (
+              node.endpoint?.protocol !== "http" ||
+              (request.candidateTargetIds !== undefined &&
+                !request.candidateTargetIds.includes(node.id)) ||
+              (services.length && !services.includes(node.serviceId))
+            )
+              return false;
+            const registeredMethod = node.endpoint.method.toUpperCase();
+            return (
+              registeredMethod === "ALL" ||
+              registeredMethod === "ANY" ||
+              (!unknownMethod && registeredMethod === method)
+            );
+          });
+      const patterns = paths.map(routePattern);
+      const matches = routes.filter((node) => patterns.includes(routePattern(node.endpoint!.path)));
       const relative =
         request.address.startsWith("/") &&
         !request.address.startsWith("//") &&
@@ -143,19 +171,36 @@ export function createHttpResolver(
         if (dispatchers.length === 1) return { targets: [dispatchers[0].id] };
       }
       if (dynamic) return { targets: [], reason: "dynamic-address" };
+      if (unknownMethod) return { targets: [], reason: "dynamic-method" };
+      const serviceNames = snapshot.services
+        .filter((service) => services.includes(service.id))
+        .map((service) => service.name)
+        .join(", ");
+      const scopeEvidence = serviceNames
+        ? request.targetServiceId
+          ? `The request names the captured target service ${serviceNames}.`
+          : `The request URL matches a configured application service address (${serviceNames}).`
+        : configuredPath
+          ? `The configured application owns the ${configuredPath} route prefix.`
+          : undefined;
+      if (scopeEvidence)
+        for (const path of paths) {
+          const possible = routes.find((node) => fitsRouteParameters(path, node.endpoint!.path));
+          if (possible)
+            return {
+              targets: [],
+              reason: "unconfirmed-route-pattern",
+              applicationEvidence: `${scopeEvidence} ${method} ${path} could match ${possible.endpoint!.path} at ${possible.file}:${possible.line}.`,
+            };
+        }
       return {
         targets: [],
         reason: "endpoint-not-found",
-        ...(services.length
+        ...(scopeEvidence
           ? {
-              applicationEvidence:
-                "The destination is mapped to a captured service by configuration.",
+              applicationEvidence: `${scopeEvidence} No captured HTTP route matches ${method} ${[...new Set(paths)].join(" or ")}.`,
             }
-          : configuredPath
-            ? {
-                applicationEvidence: `The configured application owns the ${configuredPath} route prefix.`,
-              }
-            : {}),
+          : {}),
       };
     },
   };

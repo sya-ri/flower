@@ -10,13 +10,15 @@ import { sqlmodelRules } from "../addons/sqlmodel/src/index.ts";
 import { sqlalchemyRules } from "../addons/sqlalchemy/src/index.ts";
 import { pythonSqlRules } from "../addons/python-sql/src/index.ts";
 import { pythonHttpRules } from "../addons/python-http/src/index.ts";
-import { httpResolver } from "../addons/http/src/index.ts";
+import { createHttpResolver } from "../addons/http/src/index.ts";
 import type { AnalyzeOptions } from "../src/index.ts";
 
 /**
  * Compose existing rules so each language prepares the full example's source once.
  */
-export function adapters(): Pick<AnalyzeOptions, "adapters" | "resolvers"> {
+export function adapters(
+  applicationPaths: string[] = [],
+): Pick<AnalyzeOptions, "adapters" | "resolvers"> {
   return {
     adapters: [
       createTypeScriptAdapter(
@@ -31,6 +33,6 @@ export function adapters(): Pick<AnalyzeOptions, "adapters" | "resolvers"> {
         pythonHttpRules,
       ]),
     ],
-    resolvers: [httpResolver],
+    resolvers: [createHttpResolver([], applicationPaths)],
   };
 }

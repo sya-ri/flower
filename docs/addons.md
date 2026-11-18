@@ -260,7 +260,7 @@ An analyzer can constrain a request with `candidateTargetIds`, for example from 
 
 An empty result is uncertain by default. Set `external: true` only with positive evidence of an external integration. The HTTP resolver treats an origin absent from service configuration as `unmapped-origin`, not a confirmed external service. Explicitly confirmed origins can be passed to `createHttpResolver(origins)` or repeated `--external-origin https://provider.example` executable arguments.
 
-Pass known relative application prefixes as the second argument to `createHttpResolver` or repeat `--application-path /api` in the resolver command. This establishes application scope for an unmatched path. Endpoint resolution still requires a corresponding captured handler.
+Pass known relative application prefixes as the second argument to `createHttpResolver` or repeat `--application-path /api` in the resolver command. A known method and path with application ownership evidence and no captured matching route appear as **Missing API definition** in the report and as `missing-api-definition` in `inspect.callClassification`. The evidence records the application scope, method, and paths checked. Unmapped origins, dynamic destinations, and ambiguous routes retain their own uncertainty. The snapshot preserves all unresolved records and their original reasons.
 
 `serveResolver(resolver)` implements executable framing for an in-process `RequestResolver`. Custom RPC, IPC, and messaging resolvers use the same contract as HTTP.
 

@@ -49,6 +49,10 @@ const project = JSON.parse(
    */
   license: string;
   /**
+   * Relative route prefixes owned by the example's captured application.
+   */
+  applicationPaths?: string[];
+  /**
    * Explicit source and deployment ownership for this project.
    */
   config: Record<string, unknown>;
@@ -157,7 +161,7 @@ const config = parseConfig({
  */
 const snapshot = await analyze(source, {
   config,
-  ...(langflow ? (await import("./langflow-example.ts")).adapters() : {}),
+  ...(langflow ? (await import("./langflow-example.ts")).adapters(project.applicationPaths) : {}),
   allowAddons: true,
   details: values.details,
 });

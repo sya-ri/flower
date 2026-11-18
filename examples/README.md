@@ -9,6 +9,8 @@ Open the [examples index](https://gh.s7a.dev/flower/examples/) to explore either
 
 The Langflow report covers TypeScript, JavaScript, and Python source across the editor, API, execution engine, SDK, and bundles. Tests and build outputs are excluded. Search for `FlowPage` or `PATCH /api/v1/flows/{flow_id}` to explore the save operation and its storage dependencies. URL prefixes supplied at runtime can remain unresolved.
 
+The Langflow example declares the route prefixes mounted by its [API router](https://github.com/langflow-ai/langflow/blob/21381e5b2964fb4c714dc91fcd5187d4cfc2a67f/src/backend/base/langflow/api/router.py). The report can use that scope to show requests with no matching captured API definition.
+
 ## Reproduce
 
 ```sh

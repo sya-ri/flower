@@ -7,7 +7,7 @@ import { sourceWorkspace, fixture } from "../helpers.ts";
 import { analyze } from "../../src/analyze.ts";
 import { createTypeScriptAdapter } from "../../addons/typescript/src/index.ts";
 import { webRules, scriptExtensions } from "../rules.ts";
-import { httpResolver } from "../../addons/http/src/index.ts";
+import { createHttpResolver } from "../../addons/http/src/index.ts";
 import { renderReport } from "../../src/report.ts";
 import type { Snapshot } from "../../src/model.ts";
 import type { Position, BoundingBox12 } from "cytoscape";
@@ -38,13 +38,13 @@ test.beforeAll(async () => {
   root = await sourceWorkspace({
     "web/package.json": '{"name":"web","dependencies":{"react":"*"}}',
     "web/routes.tsx": `import {createFileRoute} from '@tanstack/react-router';import {load,detail} from './load.ts';export const List=createFileRoute('/items')({loader:load});export const Detail=createFileRoute('/detail')({loader:detail});`,
-    "web/load.ts": `export async function load(){\n  const items=await fetch('/api/items');\n  const categories=await fetch('/api/categories');\n  await fetch('/api/missing');\n  return 'SOURCE_ONLY_MARKER';\n}\nexport async function detail(){\n  return fetch('/api/categories');\n}\n`,
+    "web/load.ts": `export async function load(){\n  const items=await fetch('/api/items');\n  const categories=await fetch('/api/categories');\n  await fetch('/api/missing');\n  await fetch('/elsewhere/missing');\n  return 'SOURCE_ONLY_MARKER';\n}\nexport async function detail(){\n  return fetch('/api/categories');\n}\n`,
     "api/package.json": '{"name":"catalog-api"}',
     "api/main.ts": `import {Hono} from 'hono';const app=new Hono();\napp.get('/api/items',()=>db.prepare('SELECT * FROM items').all());\napp.get('/api/categories',()=>db.prepare('SELECT * FROM categories').all());\n`,
   });
   snapshot = await analyze(root, {
     adapters: [createTypeScriptAdapter(webRules, scriptExtensions)],
-    resolvers: [httpResolver],
+    resolvers: [createHttpResolver([], ["/api"])],
     details: true,
   });
   const assets = {
@@ -288,7 +288,14 @@ test("actual analysis renders offline; API hover traces callers without sibling 
   await expect(page.getByRole("tab", { name: "定義", exact: true })).toBeHidden();
   await page.keyboard.press("Escape");
   await expect(page.locator("#details")).toBeHidden();
-  await list.getByRole("button", { name: "未解決: GET /api/missing", exact: true }).click();
+  await list.getByRole("button", { name: "API 定義なし: GET /api/missing", exact: true }).click();
+  await expect(page.locator("#detail-confidence")).toHaveText("API 定義なし");
+  await page.getByRole("button", { name: "判定根拠", exact: true }).click();
+  const evidence = page.getByRole("dialog", { name: "選択したフローの判定根拠" });
+  await evidence.locator("summary").filter({ hasText: "対応する API 定義が見つからない" }).click();
+  await expect(evidence.getByText("http:GET /api/missing", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await list.getByRole("button", { name: "未解決: GET /elsewhere/missing", exact: true }).click();
   await expect(page.locator("#detail-confidence")).toHaveText("接続先未解決");
   expect(errors).toEqual([]);
   expect(requests).toEqual([]);
@@ -347,9 +354,16 @@ test("analysis evidence keeps the settings control available and returns keyboar
   await opener.click();
   const dialog = page.getByRole("dialog", { name: "全体の判定根拠" });
   await expect(dialog).toBeVisible();
-  await expect(dialog.locator("summary")).toHaveCount(5);
+  await expect(dialog.locator("summary")).toHaveCount(6);
+  const missing = dialog.locator("summary").filter({ hasText: "対応する API 定義が見つからない" });
+  await expect(missing).toContainText("1 件");
+  await missing.click();
+  const missingRow = dialog.getByRole("listitem").filter({ hasText: "http:GET /api/missing" });
+  await expect(missingRow).toContainText("web/load.ts:4:9");
+  await expect(missingRow).toContainText("owns the /api route prefix");
+  await expect(missingRow).toContainText("No captured HTTP route matches GET /api/missing");
   await dialog.locator("summary").filter({ hasText: "接続先の種類を未判定" }).click();
-  await expect(dialog.getByText("endpoint-not-found", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("http:GET /elsewhere/missing", { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(opener).toBeFocused();

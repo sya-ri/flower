@@ -1,4 +1,20 @@
-import type { DisplayEdge, GraphEdge, GraphNode, Snapshot, SourceLocation } from "./model.ts";
+import type {
+  DisplayEdge,
+  GraphEdge,
+  GraphNode,
+  Snapshot,
+  SourceLocation,
+  UnresolvedReference,
+} from "./model.ts";
+
+/**
+ * A failed route lookup identifies a missing definition only when application ownership is proven.
+ */
+export function isMissingApiDefinition(
+  reference: Pick<UnresolvedReference, "reason" | "applicationEvidence">,
+): boolean {
+  return reference.reason === "endpoint-not-found" && !!reference.applicationEvidence;
+}
 
 /**
  * A report row ties one classification to a call site and its proof.
@@ -25,12 +41,14 @@ interface CallSiteEvidence extends SourceLocation {
  */
 export function boundaryGroups(snapshot: Snapshot, scope?: ReadonlySet<string>) {
   const groups = {
+    "missing-api-definition": [],
     "application-unresolved": [],
     unclassified: [],
     "standard-api": [],
     "external-library": [],
     "runtime-destination": [],
   } as Record<
+    | "missing-api-definition"
     | "application-unresolved"
     | "unclassified"
     | "standard-api"
@@ -43,7 +61,11 @@ export function boundaryGroups(snapshot: Snapshot, scope?: ReadonlySet<string>) 
   }
   for (const reference of snapshot.unresolved) {
     if (scope && !scope.has(reference.from)) continue;
-    const key = reference.applicationEvidence ? "application-unresolved" : "unclassified";
+    const key = isMissingApiDefinition(reference)
+      ? "missing-api-definition"
+      : reference.applicationEvidence
+        ? "application-unresolved"
+        : "unclassified";
     groups[key].push({
       ...reference,
       target: reference.expression,

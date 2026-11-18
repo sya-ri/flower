@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { createHttpResolver, httpResolver } from "../addons/http/src/index.ts";
 import type { BoundaryRequest } from "../src/analysis-types.ts";
 import type { GraphNode } from "../src/model.ts";
+import { boundaryGroups, inspect } from "../src/graph.ts";
+import { linkRequests } from "../src/link.ts";
 import { fixture } from "./helpers.ts";
 
 test("declared resource origins resolve to storage without reclassifying them as application workers", () => {
@@ -179,4 +181,70 @@ test("HTTP alias registrations with one captured handler select the literal rout
     scoped.resolve({ ...request, address: "/entries-new" }, snapshot).applicationEvidence,
     undefined,
   );
+});
+
+test("missing API definitions require a known application and a comparable method and path", () => {
+  const snapshot = fixture();
+  const base = snapshot.nodes[0];
+  snapshot.services[0].addresses = { http: ["https://app.example/gateway"] };
+  snapshot.nodes.push({
+    ...base,
+    id: "parameterized",
+    kind: "api",
+    endpoint: { protocol: "http", method: "GET", path: "/items/{id}" },
+  });
+  const request: BoundaryRequest = {
+    from: base.id,
+    file: "main.ts",
+    line: 1,
+    protocol: "http",
+    method: "GET",
+    address: "/api/jobs/{param}/status",
+    serviceId: base.serviceId,
+    evidence: "test",
+  };
+  linkRequests(
+    snapshot,
+    [
+      request,
+      { ...request, line: 2, address: "https://app.example/gateway/missing" },
+      { ...request, line: 3, address: "https://elsewhere.example/api/missing" },
+      { ...request, line: 4, address: "/api/{dynamic}" },
+      { ...request, line: 5, method: "UNKNOWN" },
+      { ...request, line: 6, address: "/items/42", targetServiceId: base.serviceId },
+      { ...request, line: 7, address: "/outside" },
+      { ...request, line: 8, targetServiceId: "unknown" },
+    ],
+    [createHttpResolver([], ["/api"])],
+  );
+
+  const groups = boundaryGroups(snapshot);
+  assert.deepEqual(
+    groups["missing-api-definition"].map((item) => item.line),
+    [1, 2],
+  );
+  assert.match(
+    groups["missing-api-definition"][0].evidence,
+    /owns the \/api route prefix.*GET \/api\/jobs\/\{param\}\/status/,
+  );
+  assert.match(
+    groups["missing-api-definition"][1].evidence,
+    /configured application service address.*GET \/gateway\/missing or \/missing/,
+  );
+  assert.deepEqual(
+    groups["application-unresolved"].map((item) => item.line),
+    [6],
+  );
+  assert.deepEqual(
+    groups.unclassified.map((item) => item.line),
+    [3, 4, 5, 7, 8],
+  );
+  assert.equal(inspect(snapshot).callClassification["missing-api-definition"], 2);
+  assert.equal(snapshot.unresolved.length, 8);
+  const ready = snapshot.nodes.filter((node) => node.properties?.missingApiDefinition);
+  assert.deepEqual(
+    ready.map((node) => node.line),
+    [2],
+  );
+  assert.equal(ready[0].kind, "boundary");
 });
