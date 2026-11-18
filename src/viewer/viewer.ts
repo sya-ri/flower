@@ -1342,12 +1342,15 @@ element("search").addEventListener("keydown", (event) => {
 });
 document.addEventListener("pointerdown", (event) => {
   const target = event.target as HTMLElement;
+  if (target.closest("#analysis-evidence")) return;
   if (!target.closest(".settings-control")) setSettings(false);
   if (!target.closest(".navigation-tools")) setSearch(false);
 });
 document.addEventListener("focusin", (event) => {
-  if (!(event.target as HTMLElement).closest(".settings-control")) setSettings(false);
-  if (!(event.target as HTMLElement).closest(".navigation-tools")) setSearch(false);
+  const target = event.target as HTMLElement;
+  if (target.closest("#analysis-evidence")) return;
+  if (!target.closest(".settings-control")) setSettings(false);
+  if (!target.closest(".navigation-tools")) setSearch(false);
 });
 document.addEventListener("keydown", (event) => {
   if (element<HTMLDialogElement>("analysis-evidence").open) return;

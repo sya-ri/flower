@@ -335,6 +335,23 @@ test("collapsed sidebar leaves no rail; settings open above the bottom-right but
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+test("analysis evidence keeps the settings control available and returns keyboard focus", async ({
+  page,
+}) => {
+  await page.goto(pathToFileURL(join(root, "normal.html")).href);
+  await page.getByRole("button", { name: "表示設定", exact: true }).click();
+  const opener = page.getByRole("button", { name: "判定根拠を見る" });
+  await opener.click();
+  const dialog = page.getByRole("dialog", { name: "全体の判定根拠" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator("summary")).toHaveCount(5);
+  await dialog.locator("summary").filter({ hasText: "接続先の種類を未判定" }).click();
+  await expect(dialog.getByText("endpoint-not-found", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(opener).toBeFocused();
+});
+
 test("native event entrypoints use the same graph, sidebar and detail interactions", async ({
   page,
 }) => {
