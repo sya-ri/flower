@@ -1,4 +1,11 @@
-import type { DisplayEdge, GraphEdge, Snapshot } from "./model.ts";
+import type { DisplayEdge, GraphEdge, GraphNode, Snapshot } from "./model.ts";
+
+/**
+ * Older snapshots recorded the endpoint protocol as the relationship kind.
+ */
+export function edgeProtocol(edge: GraphEdge, target: GraphNode): string | undefined {
+  return edge.protocol ?? (edge.kind === target.endpoint?.protocol ? edge.kind : undefined);
+}
 
 /**
  * Build adjacency once per traversal, including cycles and shared dependencies.
@@ -174,8 +181,7 @@ export function inspect(snapshot: Snapshot) {
   for (const edge of snapshot.edges) {
     const caller = byId.get(edge.from)!,
       target = byId.get(edge.to)!;
-    const protocol =
-      edge.protocol ?? (edge.kind === target.endpoint?.protocol ? edge.kind : undefined);
+    const protocol = edgeProtocol(edge, target);
     if (!protocol && caller.projectId !== target.projectId) {
       const key = `${caller.projectId}>${target.projectId}`;
       const entry = codeDependencies.get(key) ?? {

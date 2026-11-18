@@ -3,11 +3,21 @@
 Use JSON for AI investigations and standalone HTML for human exploration. Definitions and relationship occurrences have separate source spans. No command executes the analyzed application.
 
 ```sh
+flower explore snapshot.json --in-loop --awaited
+flower explore snapshot.json --path src/jobs --limit 10
 flower investigate snapshot.json node-id --depth 4 --max-nodes 80 --max-edges 160
 flower investigate snapshot.json node-id --target destination-id
 flower investigate snapshot.json node-id --direction up --root /path/to/source
 flower freshness snapshot.json /path/to/source --config analysis-config.json
 ```
+
+`explore` finds starting points without a node ID. It groups captured communication and storage paths by caller and innermost recorded loop. The first path edge gives the call site, direct result handling, and lexical guards. Later edges give one shortest captured route through up to three local calls to a boundary. Other destination paths may exist. Copy the group's `seed` and, optionally, a call's `target.id` into `investigate`.
+
+Calls appear in source order. Branches, repeated iterations, and results handled outside the captured expression may change execution order. Groups with more directly awaited call sites appear first. Use `--in-loop`, `--awaited`, or a workspace-relative `--path` to focus the list. `nextOffset` supplies the next page. Each group returns up to eight paths and eight timing facts and reports omitted counts.
+
+Timing facts identify their owner and how they relate to the group. A `caller` fact belongs to the caller's definition. An `enclosing` fact belongs to a definition whose source span contains the caller. A `supplied` fact has a `suppliedAt` call site on a displayed path. Check how these values are used before inferring a deadline for a specific operation.
+
+The command uses existing snapshot evidence without inspecting or returning source bodies. Old snapshots can still provide direct boundaries. Loop filters and indirect paths require the corresponding invocation metadata. A group is a place to inspect. Its counts represent recorded source occurrences.
 
 `investigate` writes bounded JSON to stdout: definitions, call sites, witness paths, inference, uncertainties, and relevant input fingerprints. Choose exact IDs from the snapshot or `inspect --node`. A target restricts one traversal direction to paths reaching that destination. Upstream and downstream traversal stay independent. Caller-bound callbacks and HTTP inputs retain separate IDs; a shared formal input does not select every caller's value.
 

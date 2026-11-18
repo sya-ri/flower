@@ -5,7 +5,8 @@ import { promisify } from "node:util";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
-import { sourceWorkspace } from "./helpers.ts";
+import { fixture, sourceWorkspace } from "./helpers.ts";
+import type { explore } from "../src/index.ts";
 
 /**
  * Exercise the distributed CLI entrypoint rather than private command functions.
@@ -74,4 +75,126 @@ test("CLI analyzes, renders, traces and inspects a project without source embedd
   await assert.rejects(cli("analyze", root, "--unknown"), /Unknown option/);
   await cli("analyze", root, "--out", join(root, "details.html"), "--details", "--allow-addons");
   assert.ok((await readFile(join(root, "details.html"), "utf8")).includes("SOURCE_ONLY_MARKER"));
+});
+
+test("explore finds loop call sites with bounded source paths and caller-specific timing", async (t) => {
+  const snapshot = fixture();
+  snapshot.sources = { "src/Main.java": "SOURCE_ONLY_MARKER" };
+  const [event, handler, shared, store, other] = snapshot.nodes;
+  event.endLine = 40;
+  handler.line = 5;
+  handler.endLine = 19;
+  const save = { ...snapshot.edges[3], from: handler.id, line: 10 };
+  const write = { ...save, id: "write", from: shared.id, line: 20 };
+  const loop = { file: handler.file, line: 7, column: 3, endLine: 14, branch: "loop" };
+  const condition = { file: handler.file, line: 11, branch: "then" };
+  const relay = {
+    ...snapshot.edges[1],
+    executes: true,
+    line: 12,
+    column: 11,
+    invocation: {
+      completion: "awaited" as const,
+      conditions: [loop, condition],
+    },
+  };
+  save.invocation = { completion: "captured", conditions: [loop] };
+  const sameSite = { ...relay, id: "alternative" };
+  const secondLoop = { ...loop, line: 16, endLine: 18 };
+  const secondWrite = {
+    ...save,
+    id: "another-loop",
+    line: 17,
+    invocation: { completion: "awaited" as const, conditions: [secondLoop] },
+  };
+  snapshot.edges = [
+    { ...snapshot.edges[0], from: event.id, kind: "registration", executes: false },
+    { ...snapshot.edges[4], from: other.id, kind: "call", executes: true },
+    relay,
+    sameSite,
+    save,
+    write,
+    secondWrite,
+    { ...snapshot.edges[2], executes: true },
+  ];
+  snapshot.nodes.push(
+    {
+      ...event,
+      id: "outer-timer",
+      line: 3,
+      properties: {
+        valueType: "timing",
+        timingKind: "absolute-deadline",
+        durationMs: 500,
+        callOwnerId: event.id,
+      },
+    },
+    {
+      ...shared,
+      id: "timer-a",
+      line: 25,
+      properties: {
+        valueType: "timing",
+        timingKind: "timer-delay",
+        durationMs: 90,
+        suppliedFile: handler.file,
+        suppliedLine: 12,
+        suppliedColumn: 11,
+      },
+    },
+    {
+      ...shared,
+      id: "timer-b",
+      line: 25,
+      properties: {
+        valueType: "timing",
+        timingKind: "timer-delay",
+        durationMs: 200,
+        suppliedFile: handler.file,
+        suppliedLine: 30,
+        suppliedColumn: 11,
+      },
+    },
+  );
+  const root = await sourceWorkspace({ "graph.json": JSON.stringify(snapshot) });
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const file = join(root, "graph.json");
+  const first = await cli("explore", file, "--in-loop", "--path", "src", "--limit", "1");
+  const result: ReturnType<typeof explore> = JSON.parse(first.stdout);
+  assert.equal(result.format, "flower-exploration");
+  assert.equal(result.total, 2);
+  assert.equal(result.nextOffset, 1);
+  const [lead] = result.leads;
+  assert.equal(lead.seed, handler.id);
+  assert.equal(lead.loop?.line, 7);
+  assert.equal(lead.awaitedCalls, 1);
+  assert.equal(lead.callSites, 2);
+  assert.deepEqual(
+    lead.calls.map((call) => call.path.map((edge) => edge.id)),
+    [[save.id], [sameSite.id, write.id], [relay.id, write.id]],
+  );
+  assert.deepEqual(
+    lead.calls[1].path[0].invocation?.conditions.map((item) => item.branch),
+    ["loop", "then"],
+  );
+  assert.deepEqual(
+    lead.timings.map((fact) => [fact.durationMs, fact.relation]),
+    [
+      [500, "enclosing"],
+      [90, "supplied"],
+    ],
+  );
+  assert.ok(!first.stdout.includes("SOURCE_ONLY_MARKER"));
+  const second = JSON.parse(
+    (await cli("explore", file, "--in-loop", "--awaited", "--limit", "1", "--offset", "1")).stdout,
+  );
+  assert.equal(second.leads[0].loop.line, 16);
+  assert.equal(second.nextOffset, undefined);
+  const all: ReturnType<typeof explore> = JSON.parse((await cli("explore", file)).stdout);
+  assert.ok(!all.leads.some((item) => item.seed === event.id));
+  const detailed = JSON.parse(
+    (await cli("investigate", file, lead.seed, "--target", store.id)).stdout,
+  );
+  assert.equal(detailed.targetReached, true);
+  await assert.rejects(cli("explore", file, "--limit", "0"), /limit/);
 });

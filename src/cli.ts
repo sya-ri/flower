@@ -9,6 +9,7 @@ import { inspect, trace, unresolvedSummary } from "./graph.ts";
 import { renderReport } from "./report.ts";
 import { checkFreshness } from "./provenance.ts";
 import { investigate } from "./investigate.ts";
+import { explore } from "./explore.ts";
 
 /**
  * CLI output remains JSON; human-facing visualization is a separate standalone artifact.
@@ -20,6 +21,7 @@ const help = `FLOWer
   flower trace <snapshot.json> <node-id> [--direction up|down|both]
   flower inspect <snapshot.json> [--node node-id | --unresolved]
   flower freshness <snapshot.json> [root] [--config flower.config.json]
+  flower explore <snapshot.json> [--path prefix] [--in-loop] [--awaited] [--limit 20] [--offset 0]
   flower investigate <snapshot.json> <node-id> [--target node-id] [--direction up|down|both]
                      [--depth 4] [--max-nodes 80] [--max-edges 160] [--details] [--root path]
 
@@ -33,7 +35,7 @@ Analyzers and protocol resolvers are optional add-ons; see docs/addons.md.
 function argumentsFor(args: string[]) {
   const positionals: string[] = [];
   const flags = new Map<string, string | true>();
-  const booleans = new Set(["details", "allow-addons", "help", "unresolved"]);
+  const booleans = new Set(["details", "allow-addons", "help", "unresolved", "in-loop", "awaited"]);
   const values = new Set([
     "out",
     "json",
@@ -45,6 +47,9 @@ function argumentsFor(args: string[]) {
     "max-nodes",
     "max-edges",
     "root",
+    "path",
+    "limit",
+    "offset",
   ]);
   for (let index = 0; index < args.length; index++) {
     const argument = args[index];
@@ -119,9 +124,11 @@ async function main(args: string[]) {
             ? ["node", "unresolved"]
             : command === "investigate"
               ? ["target", "direction", "depth", "max-nodes", "max-edges", "details", "root"]
-              : command === "freshness"
-                ? ["config"]
-                : [];
+              : command === "explore"
+                ? ["path", "in-loop", "awaited", "limit", "offset"]
+                : command === "freshness"
+                  ? ["config"]
+                  : [];
   for (const flag of flags.keys())
     if (!allowed.includes(flag)) throw new Error(`--${flag} is not valid for ${command}`);
   if (command === "analyze") {
@@ -162,11 +169,23 @@ async function main(args: string[]) {
     return;
   }
   if (
-    !["render", "trace", "inspect", "freshness", "investigate"].includes(command) ||
+    !["render", "trace", "inspect", "freshness", "explore", "investigate"].includes(command) ||
     !positionals[0]
   )
     throw new Error(`Unknown or incomplete command: ${command}\n${help}`);
   const snapshot = parseSnapshot(JSON.parse(await readFile(positionals[0], "utf8")));
+  if (command === "explore") {
+    if (positionals.length !== 1) throw new Error("explore accepts one snapshot file");
+    const result = explore(snapshot, {
+      path: flags.get("path") as string | undefined,
+      inLoop: flags.has("in-loop"),
+      awaited: flags.has("awaited"),
+      limit: flags.has("limit") ? Number(flags.get("limit")) : undefined,
+      offset: flags.has("offset") ? Number(flags.get("offset")) : undefined,
+    });
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
   if (command === "investigate") {
     if (positionals.length !== 2) throw new Error("investigate requires a snapshot and node ID");
     const direction = flags.get("direction") ?? "down";
