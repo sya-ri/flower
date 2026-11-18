@@ -81,13 +81,25 @@ def analyze(context):
             local = local[4:]
         return re.sub('(?:/__init__)?\\.py$', '', local).replace('/', '.')
 
+    exports = {}
+
+    def exported(name):
+        """Follow explicit re-exports between captured modules without importing them."""
+        if name not in exports:
+            return name
+        seen = set()
+        while name in exports and name not in seen and name not in bindings and name not in classes and name not in names:
+            seen.add(name)
+            name = exports[name]
+        return name
+
     def qualified(path, node):
-        """Resolve supported names and attributes through recorded import aliases."""
+        """Resolve source imports and package re-exports to their declaring module."""
         if isinstance(node, ast.Name):
-            return imports[path].get(node.id, f'{modules[path]}.{node.id}')
+            return exported(imports[path].get(node.id, f'{modules[path]}.{node.id}'))
         if isinstance(node, ast.Attribute):
             base = qualified(path, node.value)
-            return f'{base}.{node.attr}' if base else None
+            return exported(f'{base}.{node.attr}') if base else None
         return None
 
     def value(path, node, seen=None):
@@ -129,6 +141,14 @@ def analyze(context):
 
     def symbol(path, node, owner=None):
         """Find a known implementation, including methods reached through self or cls."""
+        if isinstance(node, ast.Name) and owner:
+            scope = owner['label'].split('.')
+            while scope:
+                parent = f'{modules[path]}.{".".join(scope)}'
+                target = names.get(f'{parent}.{node.id}') if parent in names else None
+                if target:
+                    return target
+                scope.pop()
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and (node.value.id in ('self', 'cls')) and owner:
             parent = owner['label'].rsplit('.', 1)[0]
             return names.get(f'{modules[path]}.{parent}.{node.attr}')
@@ -162,6 +182,19 @@ def analyze(context):
                 definitions(path, child, f'{prefix}{child.name}.')
             else:
                 definitions(path, child, prefix)
+    def import_aliases(path, node):
+        """Normalize explicit imports and leave wildcard imports unresolved."""
+        if isinstance(node, ast.Import):
+            return {alias.asname or alias.name.split('.')[0]: alias.name if alias.asname else alias.name.split('.')[0] for alias in node.names}
+        if isinstance(node, ast.ImportFrom):
+            base = node.module or ''
+            if node.level:
+                package = modules[path] if path.endswith('/__init__.py') else modules[path].rpartition('.')[0]
+                parts = package.split('.') if package else []
+                base = '.'.join(parts[:len(parts) - node.level + 1] + ([base] if base else []))
+            return {alias.asname or alias.name: f'{base}.{alias.name}'.strip('.') for alias in node.names if alias.name != '*'}
+        return {}
+
     for path, source in files.items():
         try:
             trees[path] = ast.parse(source['text'], filename=path)
@@ -170,22 +203,15 @@ def analyze(context):
             continue
         modules[path], imports[path], assignments[path] = (module_name(path), {}, {})
         for node in ast.walk(trees[path]):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    imports[path][alias.asname or alias.name.split('.')[0]] = alias.name if alias.asname else alias.name.split('.')[0]
-            elif isinstance(node, ast.ImportFrom):
-                base = node.module or ''
-                if node.level:
-                    package = modules[path] if path.endswith('/__init__.py') else modules[path].rsplit('.', 1)[0] if '.' in modules[path] else ''
-                    parts = package.split('.') if package else []
-                    base = '.'.join(parts[:len(parts) - node.level + 1] + ([base] if base else []))
-                for alias in node.names:
-                    imports[path][alias.asname or alias.name] = f'{base}.{alias.name}'.strip('.')
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                imports[path].update(import_aliases(path, node))
             elif isinstance(node, ast.Assign):
                 for target in node.targets:
                     if isinstance(target, ast.Name):
                         assignments[path][target.id] = node.value
         for statement in trees[path].body:
+            for alias, target in import_aliases(path, statement).items():
+                exports[f'{modules[path]}.{alias}'] = target
             if isinstance(statement, ast.ClassDef):
                 classes[f'{modules[path]}.{statement.name}'] = (path, statement)
             elif isinstance(statement, (ast.Assign, ast.AnnAssign)):

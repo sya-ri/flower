@@ -41,6 +41,22 @@ def create_rule(c):
         """Recognize a typed Session variable or a direct Session constructor."""
         return isinstance(node, ast.Name) and node.id in sessions or isinstance(node, ast.Call) and session_type(path, node.func)
 
+    def annotated_model(path, node, seen=None):
+        """Resolve a table annotation without assuming a multi-model union picks one table."""
+        if node is None:
+            return None
+        seen = set() if seen is None else seen
+        identity = c.qualified(path, node)
+        if identity in tables:
+            return tables[identity]
+        if identity in c.bindings and identity not in seen:
+            target_path, target = c.bindings[identity]
+            return annotated_model(target_path, target, seen | {identity})
+        if isinstance(node, ast.Subscript) and c.qualified(path, node.value) in ("typing.Annotated", "typing_extensions.Annotated"):
+            if isinstance(node.slice, ast.Tuple) and node.slice.elts:
+                return annotated_model(path, node.slice.elts[0], seen)
+        return None
+
     def selection(path, node):
         """Identify query chains originating from the SQLModel select constructor."""
         if isinstance(node, ast.Call):
@@ -97,6 +113,9 @@ def create_rule(c):
             sessions.discard(argument.arg)
             if session_type(path, argument.annotation):
                 sessions.add(argument.arg)
+            resource = annotated_model(path, argument.annotation)
+            if resource:
+                models[argument.arg] = resource
 
     def leave_function(path, node):
         """Restore the aliases owned by the surrounding lexical scope."""
