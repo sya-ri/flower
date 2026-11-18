@@ -55,7 +55,7 @@ test("SQLModel connects typed Session executions to tables through captured stat
     "data.py": `from contextlib import asynccontextmanager
 from typing import AsyncIterator
 from sqlalchemy import update
-from sqlmodel import SQLModel, select
+from sqlmodel import SQLModel, delete, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 class Entry(SQLModel, table=True):
@@ -68,6 +68,11 @@ async def scope() -> AsyncIterator[AsyncSession]:
 async def read(session: AsyncSession):
     statement = select(Entry.id).where(Entry.id == 1)
     await session.exec(statement)
+
+async def aggregate(session: AsyncSession):
+    await session.exec(select(func.max(Entry.id)))
+    await session.exec(select(func.count()).select_from(select(Entry.id).subquery()))
+    await session.exec(delete(Entry).where(Entry.id == 2))
 
 async def write_with_scope():
     async with scope() as connection:
@@ -104,6 +109,9 @@ async def opaque(session: AsyncSession, other, condition):
       .map((edge) => [snapshot.nodes.find((node) => node.id === edge.from)?.label, edge.kind])
       .sort(),
     [
+      ["aggregate", "read"],
+      ["aggregate", "read"],
+      ["aggregate", "write"],
       ["read", "read"],
       ["repeat", "read"],
       ["repeat", "read"],

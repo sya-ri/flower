@@ -80,7 +80,11 @@ def create_rule(c):
         if not isinstance(node, ast.Call):
             return None
         name = c.stable_reference(path, node.func)
-        if name in ('sqlmodel.select', 'sqlalchemy.select', 'sqlalchemy.insert', 'sqlalchemy.update', 'sqlalchemy.delete'):
+        if name in (
+            'sqlmodel.select', 'sqlmodel.insert', 'sqlmodel.update', 'sqlmodel.delete',
+            'sqlalchemy.select', 'sqlalchemy.insert', 'sqlalchemy.update', 'sqlalchemy.delete',
+            'sqlalchemy.sql.select', 'sqlalchemy.sql.insert', 'sqlalchemy.sql.update', 'sqlalchemy.sql.delete',
+        ):
             operation = 'read' if name.endswith('.select') else 'write'
             arguments = node.args if operation == 'read' else node.args[:1]
             return operation, statement_tables(path, arguments), name == 'sqlmodel.select'
@@ -106,6 +110,14 @@ def create_rule(c):
                 resource = tables.get(c.qualified(path, argument.value))
             if resource:
                 resources[resource['id']] = resource
+            elif isinstance(argument, ast.Call):
+                identity = c.stable_reference(path, argument.func) or ''
+                if identity == 'sqlmodel.col' or identity.startswith(('sqlmodel.func.', 'sqlalchemy.func.', 'sqlalchemy.sql.func.')):
+                    resources.update(statement_tables(path, argument.args))
+                elif isinstance(argument.func, ast.Attribute) and argument.func.attr in ('subquery', 'scalar_subquery'):
+                    nested = statement(path, argument.func.value)
+                    if nested and nested[0] == 'read':
+                        resources.update(nested[1])
         return resources
 
     def forwards_receiver(path, declaration, yielded):
