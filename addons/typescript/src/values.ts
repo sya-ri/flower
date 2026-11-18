@@ -85,95 +85,103 @@ export function libraryValueTarget(
   function origin(value: ts.Node, seen = new Set<ts.Node>()): LibraryValue | undefined {
     if (seen.has(value)) return;
     seen.add(value);
-    const imported = c.dependency(value);
-    if (imported) return { dependency: imported, expression: value };
-    if (
-      ts.isParenthesizedExpression(value) ||
-      ts.isAsExpression(value) ||
-      ts.isNonNullExpression(value) ||
-      ts.isAwaitExpression(value)
-    )
-      return origin(value.expression, seen);
-    if (ts.isConditionalExpression(value)) {
-      const yes = origin(value.whenTrue, new Set(seen));
-      const no = origin(value.whenFalse, new Set(seen));
-      return yes && no && yes.dependency.id === no.dependency.id ? yes : undefined;
-    }
-    if (ts.isCallExpression(value) || ts.isNewExpression(value)) {
-      const candidate = c.libraryTarget(value.expression);
-      const nativeResolvers =
-        candidate?.properties?.standardLibrary === true &&
-        candidate.properties.libraryExport === "PromiseConstructor.withResolvers";
-      const factory =
-        c.dependency(value.expression) ??
-        (candidate && (candidate.properties?.standardLibrary !== true || nativeResolvers)
-          ? candidate
-          : undefined);
-      if (factory) return { dependency: factory, expression: value };
-      const values = c.values(value);
-      const origins = values
-        ?.filter((item) => item.node !== value)
-        .map((item) =>
-          item.target?.runtime === "library"
-            ? { dependency: item.target, expression: item.node }
-            : origin(item.node, new Set(seen)),
-        );
+    try {
+      const imported = c.dependency(value);
+      if (imported) return { dependency: imported, expression: value };
       if (
-        origins?.length &&
-        origins.every((item) => item && item.dependency.id === origins[0]?.dependency.id)
+        ts.isParenthesizedExpression(value) ||
+        ts.isAsExpression(value) ||
+        ts.isNonNullExpression(value) ||
+        ts.isAwaitExpression(value)
       )
-        return origins[0];
-      return origin(value.expression, seen);
-    }
-    const declaration = c.binding(value);
-    if (
-      declaration &&
-      ts.isVariableDeclaration(declaration) &&
-      ts.isVariableDeclarationList(declaration.parent) &&
-      declaration.parent.flags & ts.NodeFlags.Const &&
-      declaration.initializer
-    )
-      return origin(declaration.initializer, seen);
-    if (declaration && ts.isParameter(declaration)) {
-      const values = c.values(value);
-      const origins = values
-        ?.filter((item) => item.node !== value)
-        .map((item) =>
-          item.target?.runtime === "library"
-            ? { dependency: item.target, expression: item.node }
-            : origin(item.node, new Set(seen)),
-        );
+        return origin(value.expression, seen);
+      if (ts.isConditionalExpression(value)) {
+        const yes = origin(value.whenTrue, seen);
+        const no = origin(value.whenFalse, seen);
+        return yes && no && yes.dependency.id === no.dependency.id ? yes : undefined;
+      }
+      if (ts.isCallExpression(value) || ts.isNewExpression(value)) {
+        const candidate = c.libraryTarget(value.expression);
+        const nativeResolvers =
+          candidate?.properties?.standardLibrary === true &&
+          candidate.properties.libraryExport === "PromiseConstructor.withResolvers";
+        const factory =
+          c.dependency(value.expression) ??
+          (candidate && (candidate.properties?.standardLibrary !== true || nativeResolvers)
+            ? candidate
+            : undefined);
+        if (factory) return { dependency: factory, expression: value };
+        const values = c.values(value);
+        const origins = values
+          ?.filter((item) => item.node !== value)
+          .map((item) =>
+            item.target?.runtime === "library"
+              ? { dependency: item.target, expression: item.node }
+              : origin(item.node, seen),
+          );
+        if (
+          origins?.length &&
+          origins.every((item) => item && item.dependency.id === origins[0]?.dependency.id)
+        )
+          return origins[0];
+        return origin(value.expression, seen);
+      }
+      const declaration = c.binding(value);
       if (
-        origins?.length &&
-        origins.every((item) => item && item.dependency.id === origins[0]?.dependency.id)
+        declaration &&
+        ts.isVariableDeclaration(declaration) &&
+        ts.isVariableDeclarationList(declaration.parent) &&
+        declaration.parent.flags & ts.NodeFlags.Const &&
+        declaration.initializer
       )
-        return origins[0];
-    }
-    if (ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value))
-      return origin(value.expression, seen);
-    if (
-      declaration &&
-      ts.isBindingElement(declaration) &&
-      ts.isVariableDeclaration(declaration.parent.parent)
-    ) {
-      const variable = declaration.parent.parent;
+        return origin(declaration.initializer, seen);
+      if (declaration && ts.isParameter(declaration)) {
+        const values = c.values(value);
+        const origins = values
+          ?.filter((item) => item.node !== value)
+          .map((item) =>
+            item.target?.runtime === "library"
+              ? { dependency: item.target, expression: item.node }
+              : origin(item.node, seen),
+          );
+        if (
+          origins?.length &&
+          origins.every((item) => item && item.dependency.id === origins[0]?.dependency.id)
+        )
+          return origins[0];
+      }
+      if (ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value))
+        return origin(value.expression, seen);
       if (
-        ts.isVariableDeclarationList(variable.parent) &&
-        variable.parent.flags & ts.NodeFlags.Const &&
-        variable.initializer
+        declaration &&
+        ts.isBindingElement(declaration) &&
+        ts.isVariableDeclaration(declaration.parent.parent)
+      ) {
+        const variable = declaration.parent.parent;
+        if (
+          ts.isVariableDeclarationList(variable.parent) &&
+          variable.parent.flags & ts.NodeFlags.Const &&
+          variable.initializer
+        )
+          return origin(variable.initializer, seen);
+      }
+      if (
+        declaration &&
+        ts.isPropertyDeclaration(declaration) &&
+        declaration.modifiers?.some(
+          (modifier) => modifier.kind === ts.SyntaxKind.ReadonlyKeyword,
+        ) &&
+        declaration.initializer
       )
-        return origin(variable.initializer, seen);
+        return origin(declaration.initializer, seen);
+    } finally {
+      seen.delete(value);
     }
-    if (
-      declaration &&
-      ts.isPropertyDeclaration(declaration) &&
-      declaration.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ReadonlyKeyword) &&
-      declaration.initializer
-    )
-      return origin(declaration.initializer, seen);
   }
 
   const declared = c.declaration(node);
+  // A value's origin cannot establish declaration ownership on its own.
+  if (!(declared && providerFor(declared)) && !(signature && providerFor(signature))) return;
   const value = origin(node);
   const declaration =
     node.kind === ts.SyntaxKind.SuperKeyword && signature && providerFor(signature)

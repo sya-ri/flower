@@ -679,11 +679,24 @@ export function createTypeScriptAdapter(
       const functions = new Map<string, GraphNode>();
       const implementations = new Map<string, ts.FunctionLikeDeclaration>();
       const nodes = new Map<string, GraphNode>();
+      const filePaths = new WeakMap<ts.SourceFile, string>();
+
+      /**
+       * Normalize a compiler file path once, including files from other compiler scopes.
+       */
+      const filePath = (file: ts.SourceFile) => {
+        let path = filePaths.get(file);
+        if (path === undefined) {
+          path = resolve(file.fileName);
+          filePaths.set(file, path);
+        }
+        return path;
+      };
 
       /**
        * Match declarations across compiler nodes by file identity and syntax offset.
        */
-      const key = (node: ts.Node) => `${resolve(node.getSourceFile().fileName)}@${node.getStart()}`;
+      const key = (node: ts.Node) => `${filePath(node.getSourceFile())}@${node.getStart()}`;
 
       const canonicalDeclarations = new Map<ts.SourceFile, Map<string, ts.Node>>();
       /**
@@ -691,7 +704,7 @@ export function createTypeScriptAdapter(
        */
       const canonical = (node: ts.Declaration): ts.Declaration => {
         const original = node.getSourceFile();
-        const file = parsed.get(resolve(original.fileName));
+        const file = parsed.get(filePath(original));
         if (!file || file === original) return node;
         let index = canonicalDeclarations.get(file);
         if (!index) {
@@ -705,7 +718,7 @@ export function createTypeScriptAdapter(
       /**
        * Recover the captured source input that owns a compiler node.
        */
-      const source = (node: ts.Node) => sourceByPath.get(resolve(node.getSourceFile().fileName))!;
+      const source = (node: ts.Node) => sourceByPath.get(filePath(node.getSourceFile()))!;
 
       /**
        * Convert zero-based compiler positions to portable one-based UTF-16 source ranges.
@@ -951,7 +964,7 @@ export function createTypeScriptAdapter(
                     ? "default"
                     : "*",
             };
-            const options = optionsByFile.get(resolve(node.getSourceFile().fileName)) ?? defaults;
+            const options = optionsByFile.get(filePath(node.getSourceFile())) ?? defaults;
             const module = localModule(
               direct.module,
               options,
@@ -1116,15 +1129,33 @@ export function createTypeScriptAdapter(
       /**
        * Follow immutable aliases and unambiguous synchronous factory returns to captured bodies.
        */
-      const target = (node: ts.Node, seen = new Set<ts.Node>()): GraphNode | undefined => {
-        if (seen.has(node)) return;
-        const visited = new Set([...seen, node]);
+      const target = (node: ts.Node): GraphNode | undefined => {
+        if (targetStack.has(node)) return;
+        const outermost = targetStack.size === 0;
+        if (outermost && targetCache.has(node)) return targetCache.get(node);
+        targetStack.add(node);
+        try {
+          const result = sourceTarget(node);
+          if (outermost) targetCache.set(node, result);
+          return result;
+        } finally {
+          targetStack.delete(node);
+        }
+      };
+
+      const targetCache = new WeakMap<ts.Node, GraphNode | undefined>();
+      const targetStack = new Set<ts.Node>();
+
+      /**
+       * Inspect one synchronous source value under the caller's cycle guard.
+       */
+      const sourceTarget = (node: ts.Node): GraphNode | undefined => {
         if (
           ts.isParenthesizedExpression(node) ||
           ts.isAsExpression(node) ||
           ts.isNonNullExpression(node)
         )
-          return target(node.expression, visited);
+          return target(node.expression);
         const direct = functions.get(key(node));
         if (direct) return direct;
         const decl = declaration(node);
@@ -1142,7 +1173,7 @@ export function createTypeScriptAdapter(
           decl.initializer &&
           decl.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ReadonlyKeyword)
         )
-          return target(decl.initializer, visited);
+          return target(decl.initializer);
         if (
           decl &&
           ts.isVariableDeclaration(decl) &&
@@ -1150,9 +1181,9 @@ export function createTypeScriptAdapter(
           ts.isVariableDeclarationList(decl.parent) &&
           decl.parent.flags & ts.NodeFlags.Const
         )
-          return target(decl.initializer, visited);
+          return target(decl.initializer);
         if (ts.isCallExpression(node)) {
-          const factory = target(node.expression, visited);
+          const factory = target(node.expression);
           const implementation = factory && implementations.get(factory.id);
           if (
             !implementation?.body ||
@@ -1162,7 +1193,7 @@ export function createTypeScriptAdapter(
             )
           )
             return;
-          if (!ts.isBlock(implementation.body)) return target(implementation.body, visited);
+          if (!ts.isBlock(implementation.body)) return target(implementation.body);
           const last = implementation.body.statements.at(-1);
           if (!last || !ts.isReturnStatement(last)) return;
           const returned: (GraphNode | undefined)[] = [];
@@ -1172,7 +1203,7 @@ export function createTypeScriptAdapter(
           const collect = (child: ts.Node) => {
             if (implemented(child)) return;
             if (ts.isReturnStatement(child))
-              returned.push(child.expression ? target(child.expression, visited) : undefined);
+              returned.push(child.expression ? target(child.expression) : undefined);
             else ts.forEachChild(child, collect);
           };
           collect(implementation.body);
@@ -1273,6 +1304,10 @@ export function createTypeScriptAdapter(
         }
       };
       const resolvingLibraryValues = new Set<ts.Node>();
+      const libraryTargets = new WeakMap<ts.Node, GraphNode | undefined>();
+      const dependencies = new WeakMap<ts.Node, GraphNode | undefined>();
+      const ambientModules = new WeakMap<ts.TypeChecker, Set<string>>();
+      let stableCallers = false;
 
       /**
        * Preserve both the public export and its aliased declaration in the owning compiler scope.
@@ -1456,26 +1491,39 @@ export function createTypeScriptAdapter(
          * Keep library provenance separate from application implementation resolution.
          */
         dependency(node) {
-          return libraryBoundary(context, node, (name, file) => {
+          if (dependencies.has(node)) return dependencies.get(node);
+          const result = libraryBoundary(context, node, (name, file) => {
             if (modules.external(name, file)) return true;
             if (name.startsWith(".") || isAbsolute(name)) return false;
             const input = parsed.get(resolve(file));
             const checker = input && checkers.get(input);
-            return !!checker
-              ?.getAmbientModules()
-              .some(
-                (symbol) =>
-                  symbol.name === JSON.stringify(name) &&
-                  symbol.declarations?.some((item) =>
-                    declarations.has(resolve(item.getSourceFile().fileName)),
-                  ),
+            if (!checker) return false;
+            let names = ambientModules.get(checker);
+            if (!names) {
+              names = new Set(
+                checker
+                  .getAmbientModules()
+                  .filter((symbol) =>
+                    symbol.declarations?.some((item) =>
+                      declarations.has(filePath(item.getSourceFile())),
+                    ),
+                  )
+                  .map((symbol) => symbol.name),
               );
+              ambientModules.set(checker, names);
+            }
+            return names.has(JSON.stringify(name));
           });
+          dependencies.set(node, result);
+          return result;
         },
         /**
          * Selected SDK signatures identify callable values; app callback fields keep their uncertainty.
          */
         libraryTarget(node) {
+          const outermost =
+            stableCallers && resolvingLibraryValues.size === 0 && !flows.resolving();
+          if (outermost && libraryTargets.has(node)) return libraryTargets.get(node);
           if (resolvingLibraryValues.has(node)) return;
           resolvingLibraryValues.add(node);
           try {
@@ -1488,13 +1536,17 @@ export function createTypeScriptAdapter(
               node.kind === ts.SyntaxKind.SuperKeyword && ts.isCallExpression(node.parent)
                 ? checker.getResolvedSignature(node.parent)
                 : type.getCallSignatures()[0];
-            if (!signature && !(type.flags & ts.TypeFlags.Any)) return;
-            return libraryValueTarget(
-              context,
-              node,
-              signature?.declaration,
-              context.declarationProvider,
-            );
+            const result =
+              signature || type.flags & ts.TypeFlags.Any
+                ? libraryValueTarget(
+                    context,
+                    node,
+                    signature?.declaration,
+                    context.declarationProvider,
+                  )
+                : undefined;
+            if (outermost) libraryTargets.set(node, result);
+            return result;
           } finally {
             resolvingLibraryValues.delete(node);
           }
@@ -1502,23 +1554,27 @@ export function createTypeScriptAdapter(
         addNode,
         addEdge,
       };
-      const flows = sourceValues(context, (node, path) => {
-        const candidates = resolvedValueRules
-          .map((rule) => rule(node, path))
-          .filter((value) => value !== undefined);
-        if (!candidates.length) return;
-        const signatures = candidates.map((values) =>
-          JSON.stringify(
-            values
-              .map((value) => [
-                value.target?.id ?? `${location(value.node).file}:${value.node.getStart()}`,
-                value.origin && `${location(value.origin).file}:${value.origin.getStart()}`,
-              ])
-              .sort(),
-          ),
-        );
-        return new Set(signatures).size === 1 ? candidates[0] : undefined;
-      });
+      const flows = sourceValues(
+        context,
+        (node, path) => {
+          const candidates = resolvedValueRules
+            .map((rule) => rule(node, path))
+            .filter((value) => value !== undefined);
+          if (!candidates.length) return;
+          const signatures = candidates.map((values) =>
+            JSON.stringify(
+              values
+                .map((value) => [
+                  value.target?.id ?? `${location(value.node).file}:${value.node.getStart()}`,
+                  value.origin && `${location(value.origin).file}:${value.origin.getStart()}`,
+                ])
+                .sort(),
+            ),
+          );
+          return new Set(signatures).size === 1 ? candidates[0] : undefined;
+        },
+        () => resolvingLibraryValues.size === 0,
+      );
       const rules = [
         reflectionRules(context),
         collectionRules(context),
@@ -1528,6 +1584,7 @@ export function createTypeScriptAdapter(
       for (const rule of rules) if (rule.resolveValue) resolvedValueRules.push(rule.resolveValue);
       for (const rule of rules) rule.prepare?.();
       flows.prepare();
+      stableCallers = true;
       for (const file of parsed.values()) {
         let standardCalls = 0;
         let declaredCalls = 0;

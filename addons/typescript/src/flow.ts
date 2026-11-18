@@ -79,11 +79,15 @@ export interface SourceValue {
 export function sourceValues(
   c: TypeScriptContext,
   frameworkValues: (node: ts.Node, path: readonly string[]) => SourceValue[] | undefined,
+  cacheable: () => boolean,
 ) {
   const callers = new Map<string, (ts.CallExpression | ts.NewExpression)[]>();
   const functions = new Map<string, ts.FunctionLikeDeclaration>();
   const indirect: (ts.CallExpression | ts.NewExpression)[] = [];
   const resolving = new Map<string, number>();
+  const occurrences = new WeakMap<ts.Node, string>();
+  const resolved = new WeakMap<ts.Node, Map<string, SourceValue[] | undefined>>();
+  let stable = false;
   const mutations = sourceMutations(c);
   const discriminantCache = new Map<ts.Node, SourceDiscriminant[]>();
 
@@ -548,188 +552,206 @@ export function sourceValues(
     seen = new Set<string>(),
     awaited = false,
   ): SourceValue[] | undefined {
-    const occurrence = `${c.location(node).file}:${node.getStart()}:${node.end}:${node.kind}`;
-    const identity = `${occurrence}:${JSON.stringify(path)}`;
+    let occurrence = occurrences.get(node);
+    if (occurrence === undefined) {
+      occurrence = `${c.source(node).path}:${node.getStart()}:${node.end}:${node.kind}`;
+      occurrences.set(node, occurrence);
+    }
+    const memberKey = path.length ? JSON.stringify(path) : "";
+    const identity = `${occurrence}:${memberKey}`;
+    const outermost = stable && resolving.size === 0 && cacheable();
+    const cacheKey = awaited ? `await:${memberKey}` : memberKey;
+    let cache = outermost ? resolved.get(node) : undefined;
+    if (cache?.has(cacheKey)) return cache.get(cacheKey);
     const previousDepth = resolving.get(occurrence);
     if (seen.has(identity) || (previousDepth !== undefined && path.length >= previousDepth)) return;
     resolving.set(occurrence, path.length);
+    seen.add(identity);
     try {
-      const visited = new Set([...seen, identity]);
-      const framework = frameworkValues(node, path);
-      if (framework !== undefined) return framework;
-      const resolvedMember =
-        path.length && !runtimeMemberWrites(node, path) ? c.memberTarget(node, path) : undefined;
-      if (resolvedMember) return [{ node, target: resolvedMember, type: c.memberType(node, path) }];
-      const type = c.type(node);
-      if (type && type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))
-        return [
-          {
-            node,
-            absent: true,
-            absentNull:
-              node.kind === ts.SyntaxKind.NullKeyword || !!(type.flags & ts.TypeFlags.Null),
-            absentPath: path.length,
-          },
-        ];
-      if (!path.length) {
-        const target = !memberAlternatives(node)
-          ? (c.target(node) ?? c.libraryTarget(node))
-          : runtimeMemberWrites(node)
-            ? undefined
-            : c.libraryTarget(node);
-        if (target) return [{ node, target, type: c.type(node) }];
+      const result = resolveValue(node, path, seen, awaited);
+      if (outermost) {
+        if (!cache) resolved.set(node, (cache = new Map()));
+        cache.set(cacheKey, result);
       }
-      if (
-        ts.isParenthesizedExpression(node) ||
-        ts.isAsExpression(node) ||
-        ts.isNonNullExpression(node) ||
-        ts.isSatisfiesExpression(node)
-      )
-        return resolve(node.expression, path, visited, awaited);
-      if (ts.isAwaitExpression(node)) return resolve(node.expression, path, visited, true);
-      if (ts.isConditionalExpression(node)) {
-        const yes = resolve(node.whenTrue, path, visited),
-          no = resolve(node.whenFalse, path, visited);
-        if (yes && no && path.length) {
-          if (!yes.length && no.length)
-            return [...no, { node: node.whenTrue, absent: true, missing: true }];
-          if (!no.length && yes.length)
-            return [...yes, { node: node.whenFalse, absent: true, missing: true }];
-        }
-        return yes && no ? [...yes, ...no] : undefined;
-      }
-      if (
-        ts.isBinaryExpression(node) &&
-        node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
-      ) {
-        const left = c.type(node.left);
-        const boolean =
-          left &&
-          (left.isUnion() ? left.types : [left]).every(
-            (type) => !!(type.flags & ts.TypeFlags.BooleanLike),
-          );
-        if (boolean) {
-          const values = resolve(node.right, path, visited, awaited);
-          return (
-            values && [
-              ...values,
-              { node: node.left, absent: true, absentFalsy: true, absentPath: path.length },
-            ]
-          );
-        }
-      }
-      if (ts.isPropertyAccessExpression(node)) {
-        const values = resolve(node.expression, [node.name.text, ...path], visited);
-        const target = !path.length && !memberWrites(node) && c.target(node);
-        return values ?? (target ? [{ node, target }] : undefined);
-      }
-      if (ts.isElementAccessExpression(node)) {
-        const key = node.argumentExpression && c.value(node.argumentExpression);
-        return key === undefined ? undefined : resolve(node.expression, [key, ...path], visited);
-      }
-      if (ts.isObjectLiteralExpression(node))
-        return path.length ? member(node, path, visited) : [{ node }];
-      const binding = c.binding(node);
-      if (
-        binding &&
-        ts.isVariableDeclaration(binding) &&
-        immutable(binding) &&
-        binding.initializer
-      ) {
-        const root = mutations.receiver(node);
-        const assigned =
-          root?.binding === binding && !root.path.length ? mutations.at(node, path) : [];
-        const initial = narrowed(node, binding.initializer, path, visited, awaited);
-        if (!assigned.length) return initial;
-        const later = assigned.map(
-          (write) => write.value && resolve(write.value, write.path, visited, awaited),
-        );
-        return initial && later.every((value) => value !== undefined)
-          ? [...initial, ...later.flatMap((value) => value!)]
-          : undefined;
-      }
-      if (binding && ts.isParameter(binding)) return parameter(binding, path, visited);
-      if (binding && ts.isBindingElement(binding) && !binding.initializer)
-        return bindingSource(binding, path, visited);
-      if (
-        binding &&
-        ts.isBindingElement(binding) &&
-        !binding.dotDotDotToken &&
-        ts.isObjectBindingPattern(binding.parent)
-      ) {
-        const key = name(binding.propertyName ?? binding.name);
-        if (key === undefined) return;
-        const container = binding.parent.parent;
-        if (ts.isParameter(container)) return parameter(container, [key, ...path], visited);
-        if (ts.isVariableDeclaration(container) && immutable(container) && container.initializer)
-          return resolve(container.initializer, [key, ...path], visited);
-      }
-      if (ts.isCallExpression(node)) {
-        if (awaited && path.length) {
-          if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-            const exported = c.moduleExport(node, path[0]);
-            if (exported && path.length === 1) return [{ node, target: exported }];
-            const value = c.moduleExportValue(node, path[0]);
-            return value && resolve(value, path.slice(1), visited);
-          }
-          const element = fulfilledTupleElement(node, path[0]);
-          if (element) return resolve(element, path.slice(1), visited, true);
-        }
-        const direct = c.target(node.expression);
-        const callees = direct
-          ? [{ node: node.expression, target: direct }]
-          : resolve(node.expression, [], visited);
-        const possible = callees?.some((value) => value.absent)
-          ? callees
-              .filter((value) => value.absent)
-              .every((value) => guarded(node, value.absentPath))
-            ? callees.filter((value) => !value.absent)
-            : undefined
-          : callees;
-        if (
-          path.length &&
-          possible?.length &&
-          possible.every((value) => value.target?.runtime === "library")
-        ) {
-          const members = possible.map((value) => {
-            const signatures = (value.type ?? c.type(value.node))?.getCallSignatures();
-            const returned = signatures?.map((signature) => signature.getReturnType());
-            if (!returned?.length || !returned.every((type) => type === returned[0])) return;
-            const target = c.memberTarget(value.node, path, returned[0], value.target);
-            return target
-              ? { ...value, target, type: c.memberType(value.node, path, returned[0]) }
-              : undefined;
-          });
-          if (members.every((value) => value !== undefined)) return members.map((value) => value!);
-        }
-        if (
-          possible?.length &&
-          possible.every(
-            (value) =>
-              !value.absent && functions.has((value.target ?? c.target(value.node))?.id ?? ""),
-          )
-        ) {
-          const values = possible.map((value) => {
-            const implementation = functions.get((value.target ?? c.target(value.node))!.id);
-            const returned = outcomes(implementation, awaited);
-            const results = returned?.map((value) =>
-              value.absent
-                ? [{ ...value, absentPath: path.length }]
-                : resolve(value.node, path, visited, awaited),
-            );
-            return results?.length && results.every((value) => value !== undefined)
-              ? results.flatMap((value) => value!)
-              : undefined;
-          });
-          if (values.every((value) => value !== undefined))
-            return values.flatMap((value) => value!);
-        }
-      }
-      if (!path.length) return [{ node }];
+      return result;
     } finally {
+      seen.delete(identity);
       if (previousDepth === undefined) resolving.delete(occurrence);
       else resolving.set(occurrence, previousDepth);
     }
+  }
+
+  /**
+   * Resolve one value while the occurrence is active on this traversal's stack.
+   */
+  function resolveValue(
+    node: ts.Node,
+    path: readonly string[],
+    visited: Set<string>,
+    awaited: boolean,
+  ): SourceValue[] | undefined {
+    const framework = frameworkValues(node, path);
+    if (framework !== undefined) return framework;
+    const resolvedMember =
+      path.length && !runtimeMemberWrites(node, path) ? c.memberTarget(node, path) : undefined;
+    if (resolvedMember) return [{ node, target: resolvedMember, type: c.memberType(node, path) }];
+    const type = c.type(node);
+    if (type && type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))
+      return [
+        {
+          node,
+          absent: true,
+          absentNull: node.kind === ts.SyntaxKind.NullKeyword || !!(type.flags & ts.TypeFlags.Null),
+          absentPath: path.length,
+        },
+      ];
+    if (!path.length) {
+      const target = !memberAlternatives(node)
+        ? (c.target(node) ?? c.libraryTarget(node))
+        : runtimeMemberWrites(node)
+          ? undefined
+          : c.libraryTarget(node);
+      if (target) return [{ node, target, type: c.type(node) }];
+    }
+    if (
+      ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isNonNullExpression(node) ||
+      ts.isSatisfiesExpression(node)
+    )
+      return resolve(node.expression, path, visited, awaited);
+    if (ts.isAwaitExpression(node)) return resolve(node.expression, path, visited, true);
+    if (ts.isConditionalExpression(node)) {
+      const yes = resolve(node.whenTrue, path, visited),
+        no = resolve(node.whenFalse, path, visited);
+      if (yes && no && path.length) {
+        if (!yes.length && no.length)
+          return [...no, { node: node.whenTrue, absent: true, missing: true }];
+        if (!no.length && yes.length)
+          return [...yes, { node: node.whenFalse, absent: true, missing: true }];
+      }
+      return yes && no ? [...yes, ...no] : undefined;
+    }
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+    ) {
+      const left = c.type(node.left);
+      const boolean =
+        left &&
+        (left.isUnion() ? left.types : [left]).every(
+          (type) => !!(type.flags & ts.TypeFlags.BooleanLike),
+        );
+      if (boolean) {
+        const values = resolve(node.right, path, visited, awaited);
+        return (
+          values && [
+            ...values,
+            { node: node.left, absent: true, absentFalsy: true, absentPath: path.length },
+          ]
+        );
+      }
+    }
+    if (ts.isPropertyAccessExpression(node)) {
+      const values = resolve(node.expression, [node.name.text, ...path], visited);
+      const target = !path.length && !memberWrites(node) && c.target(node);
+      return values ?? (target ? [{ node, target }] : undefined);
+    }
+    if (ts.isElementAccessExpression(node)) {
+      const key = node.argumentExpression && c.value(node.argumentExpression);
+      return key === undefined ? undefined : resolve(node.expression, [key, ...path], visited);
+    }
+    if (ts.isObjectLiteralExpression(node))
+      return path.length ? member(node, path, visited) : [{ node }];
+    const binding = c.binding(node);
+    if (binding && ts.isVariableDeclaration(binding) && immutable(binding) && binding.initializer) {
+      const root = mutations.receiver(node);
+      const assigned =
+        root?.binding === binding && !root.path.length ? mutations.at(node, path) : [];
+      const initial = narrowed(node, binding.initializer, path, visited, awaited);
+      if (!assigned.length) return initial;
+      const later = assigned.map(
+        (write) => write.value && resolve(write.value, write.path, visited, awaited),
+      );
+      return initial && later.every((value) => value !== undefined)
+        ? [...initial, ...later.flatMap((value) => value!)]
+        : undefined;
+    }
+    if (binding && ts.isParameter(binding)) return parameter(binding, path, visited);
+    if (binding && ts.isBindingElement(binding) && !binding.initializer)
+      return bindingSource(binding, path, visited);
+    if (
+      binding &&
+      ts.isBindingElement(binding) &&
+      !binding.dotDotDotToken &&
+      ts.isObjectBindingPattern(binding.parent)
+    ) {
+      const key = name(binding.propertyName ?? binding.name);
+      if (key === undefined) return;
+      const container = binding.parent.parent;
+      if (ts.isParameter(container)) return parameter(container, [key, ...path], visited);
+      if (ts.isVariableDeclaration(container) && immutable(container) && container.initializer)
+        return resolve(container.initializer, [key, ...path], visited);
+    }
+    if (ts.isCallExpression(node)) {
+      if (awaited && path.length) {
+        if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+          const exported = c.moduleExport(node, path[0]);
+          if (exported && path.length === 1) return [{ node, target: exported }];
+          const value = c.moduleExportValue(node, path[0]);
+          return value && resolve(value, path.slice(1), visited);
+        }
+        const element = fulfilledTupleElement(node, path[0]);
+        if (element) return resolve(element, path.slice(1), visited, true);
+      }
+      const direct = c.target(node.expression);
+      const callees = direct
+        ? [{ node: node.expression, target: direct }]
+        : resolve(node.expression, [], visited);
+      const possible = callees?.some((value) => value.absent)
+        ? callees.filter((value) => value.absent).every((value) => guarded(node, value.absentPath))
+          ? callees.filter((value) => !value.absent)
+          : undefined
+        : callees;
+      if (
+        path.length &&
+        possible?.length &&
+        possible.every((value) => value.target?.runtime === "library")
+      ) {
+        const members = possible.map((value) => {
+          const signatures = (value.type ?? c.type(value.node))?.getCallSignatures();
+          const returned = signatures?.map((signature) => signature.getReturnType());
+          if (!returned?.length || !returned.every((type) => type === returned[0])) return;
+          const target = c.memberTarget(value.node, path, returned[0], value.target);
+          return target
+            ? { ...value, target, type: c.memberType(value.node, path, returned[0]) }
+            : undefined;
+        });
+        if (members.every((value) => value !== undefined)) return members.map((value) => value!);
+      }
+      if (
+        possible?.length &&
+        possible.every(
+          (value) =>
+            !value.absent && functions.has((value.target ?? c.target(value.node))?.id ?? ""),
+        )
+      ) {
+        const values = possible.map((value) => {
+          const implementation = functions.get((value.target ?? c.target(value.node))!.id);
+          const returned = outcomes(implementation, awaited);
+          const results = returned?.map((value) =>
+            value.absent
+              ? [{ ...value, absentPath: path.length }]
+              : resolve(value.node, path, visited, awaited),
+          );
+          return results?.length && results.every((value) => value !== undefined)
+            ? results.flatMap((value) => value!)
+            : undefined;
+        });
+        if (values.every((value) => value !== undefined)) return values.flatMap((value) => value!);
+      }
+    }
+    if (!path.length) return [{ node }];
   }
 
   /**
@@ -934,6 +956,10 @@ export function sourceValues(
     });
   return {
     resolve,
+    /**
+     * Library resolution can reenter this solver and must avoid caching partial results.
+     */
+    resolving: () => resolving.size > 0,
     connect,
     memberAlternatives,
     memberWrites,
@@ -987,6 +1013,7 @@ export function sourceValues(
           }
         }
       }
+      stable = true;
     },
   };
 }
