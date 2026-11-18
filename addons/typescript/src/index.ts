@@ -116,9 +116,19 @@ export interface TypeScriptContext {
   moduleExportValue(node: ts.CallExpression, name: string): ts.Expression | undefined;
 
   /**
+   * Check whether a value names a specific export of a captured workspace module.
+   */
+  isSourceExport(node: ts.Node, file: string, name: string): boolean;
+
+  /**
    * Follow captured source arguments and object values while retaining their supplying callers.
    */
   values(node: ts.Node, path?: readonly string[]): SourceValue[] | undefined;
+
+  /**
+   * Captured writes that can replace an input or any member on its access path.
+   */
+  writes(node: ts.Node): readonly (ts.Node | undefined)[];
 
   /**
    * Captured application invocations distinguish exclusively runtime-provided callback inputs.
@@ -894,9 +904,13 @@ export function createTypeScriptAdapter(
               result;
           }
         }
-        return result && ts.isExportAssignment(result)
-          ? declaration(result.expression, new Set([...seen, node]))
-          : result && canonical(result);
+        if (result && ts.isExportAssignment(result)) {
+          const expression = result.expression;
+          if (ts.isArrowFunction(expression) || ts.isFunctionExpression(expression))
+            return canonical(expression);
+          return declaration(expression, new Set([...seen, node]));
+        }
+        return result && canonical(result);
       };
 
       /**
@@ -1514,6 +1528,12 @@ export function createTypeScriptAdapter(
           return flows.resolve(node, path);
         },
         /**
+         * Framework-specific value readers share the compiler's captured mutation index.
+         */
+        writes(node) {
+          return flows.writes(node);
+        },
+        /**
          * Source caller discovery is finalized before framework call extraction begins.
          */
         callSites(node) {
@@ -1523,6 +1543,23 @@ export function createTypeScriptAdapter(
         owner,
         value,
         imported,
+        /**
+         * Compare compiler symbols so same-named functions and local shadows cannot match a contract.
+         */
+        isSourceExport(node, file, name) {
+          const source = parsed.get(resolve(workspace.root, file));
+          const checker = source && checkers.get(source);
+          const module = source && checker?.getSymbolAtLocation(source);
+          if (!checker || !module) return false;
+          let symbol = checker.getExportsOfModule(module).find((item) => item.name === name);
+          if (symbol && symbol.flags & ts.SymbolFlags.Alias)
+            symbol = checker.getAliasedSymbol(symbol);
+          const exported = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+          const supplied = declaration(node);
+          if (!exported || !supplied) return false;
+          const actual = ts.isExportAssignment(exported) ? exported.expression : exported;
+          return key(actual) === key(supplied);
+        },
         /**
          * Keep library provenance separate from application implementation resolution.
          */
@@ -1590,6 +1627,48 @@ export function createTypeScriptAdapter(
         addNode,
         addEdge,
       };
+
+      /**
+       * Locate an untyped imported producer without mistaking an application parameter for a package.
+       */
+      function missingDependency(node: ts.Node, seen = new Set<ts.Node>()): string | undefined {
+        if (seen.has(node)) return;
+        seen.add(node);
+        const supplied = imported(node);
+        if (supplied) {
+          const type = context.type(node);
+          const implementation = declaration(node);
+          if (
+            !supplied.module.startsWith(".") &&
+            !isAbsolute(supplied.module) &&
+            !modules.internal(supplied.module) &&
+            type &&
+            !!(type.flags & ts.TypeFlags.Any) &&
+            !implementation
+          )
+            return supplied.module;
+          return;
+        }
+        if (
+          ts.isCallExpression(node) ||
+          ts.isNewExpression(node) ||
+          ts.isPropertyAccessExpression(node) ||
+          ts.isElementAccessExpression(node) ||
+          ts.isParenthesizedExpression(node) ||
+          ts.isNonNullExpression(node) ||
+          ts.isAwaitExpression(node)
+        )
+          return missingDependency(node.expression, seen);
+        const binding = context.binding(node);
+        if (
+          binding &&
+          ts.isVariableDeclaration(binding) &&
+          binding.initializer &&
+          ts.isVariableDeclarationList(binding.parent) &&
+          binding.parent.flags & ts.NodeFlags.Const
+        )
+          return missingDependency(binding.initializer, seen);
+      }
       workspace.onProgress?.("TypeScript: indexing direct calls");
       const flows = sourceValues(
         context,
@@ -1825,22 +1904,25 @@ export function createTypeScriptAdapter(
               const from = functionOwner(node);
               const expression = expressionLabel(node.expression).slice(0, 180);
               const dependency = imported(node.expression);
+              const missingTypes = missingDependency(node.expression);
+              const reason = missingTypes
+                ? `missing-dependency-types:${missingTypes}`
+                : dependency &&
+                    (!callee || !sourceByPath.has(resolve(callee.getSourceFile().fileName)))
+                  ? `external-library-call:${dependency.module}`
+                  : "dynamic-call";
               if (from)
                 fragment.unresolved.push({
                   fallback: true,
                   from: from.id,
                   ...location(node),
                   expression,
-                  reason:
-                    dependency &&
-                    (!callee || !sourceByPath.has(resolve(callee.getSourceFile().fileName)))
-                      ? `external-library-call:${dependency.module}`
-                      : "dynamic-call",
+                  reason,
                 });
               else
                 fragment.diagnostics.push({
                   code: "UNRESOLVED_INITIALIZER_CALL",
-                  message: expression,
+                  message: missingTypes ? `${expression} (${reason})` : expression,
                   file: source(node).path,
                   line: location(node).line,
                 });

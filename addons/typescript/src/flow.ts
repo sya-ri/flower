@@ -963,6 +963,12 @@ export function sourceValues(
     connect,
     memberAlternatives,
     memberWrites,
+    /**
+     * Expose only possible assignments and leave compound or nested changes opaque.
+     */
+    writes(node: ts.Node) {
+      return mutations.at(node).map((write) => (write.path.length ? undefined : write.value));
+    },
     runtimeMemberWrites,
     /**
      * Runtime contracts must account for source invocations of the same callback body.

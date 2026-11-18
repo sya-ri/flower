@@ -39,12 +39,44 @@ async function main() {
       "rule-options": { type: "string" },
     },
   });
+  const selections = values.rules ?? [];
+  const extensions = selections.length
+    ? [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
+    : undefined;
+  await serveAnalyzer({
+    ...createTypeScriptAdapter([], extensions),
+    /**
+     * Discovery only needs package scopes. Import declaration providers for analysis on demand.
+     */
+    async analyze(context) {
+      return analyze(context, values, selections, extensions);
+    },
+  });
+}
+
+/**
+ * Load executable selections only after the add-on protocol receives an analysis request.
+ */
+async function analyze(
+  context: TypeScriptContext["workspace"],
+  values: {
+    /** Rule factory export selections. */
+    rules?: string[];
+    /** Explicit declaration provider exports. */
+    declarations?: string[];
+    /** Additional compiler library exports. */
+    libraries?: string[];
+    /** Declarative options for the selected rule factories. */
+    "rule-options"?: string;
+  },
+  selections: string[],
+  extensions?: string[],
+) {
   const optionsFile = values["rule-options"] && resolve(values["rule-options"]);
   const optionsText = optionsFile ? readFileSync(optionsFile, "utf8") : undefined;
   const options: unknown = optionsText === undefined ? {} : JSON.parse(optionsText);
   if (!options || typeof options !== "object" || Array.isArray(options))
     throw new Error("Rule options must be a JSON object keyed by rule selection");
-  const selections = values.rules ?? [];
   if (new Set(selections).size !== selections.length)
     throw new Error("Duplicate TypeScript rule selection");
   for (const key of Object.keys(options))
@@ -72,25 +104,12 @@ async function main() {
       throw new Error(`Expected an array of compiler library names: ${selection}`);
     libraries.push(...names);
   }
-  const adapter = createTypeScriptAdapter(
-    factories,
-    factories.length ? [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] : undefined,
-    libraries,
-    declarations,
-  );
-  await serveAnalyzer({
-    ...adapter,
-    /**
-     * Record the selected data file as an analysis input when it belongs to the workspace.
-     */
-    async analyze(context) {
-      const fragment = await adapter.analyze(context);
-      const input = optionsFile && configurationInput(context.root, optionsFile, optionsText);
-      if (input && !fragment.inputs?.some((item) => item.file === input.file))
-        (fragment.inputs ??= []).push(input);
-      return fragment;
-    },
-  });
+  const adapter = createTypeScriptAdapter(factories, extensions, libraries, declarations);
+  const fragment = await adapter.analyze(context);
+  const input = optionsFile && configurationInput(context.root, optionsFile, optionsText);
+  if (input && !fragment.inputs?.some((item) => item.file === input.file))
+    (fragment.inputs ??= []).push(input);
+  return fragment;
 }
 
 await main();

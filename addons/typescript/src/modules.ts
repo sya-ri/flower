@@ -276,5 +276,18 @@ export async function workspaceModules(
     return false;
   }
 
-  return { resolve: resolveModule, external };
+  return {
+    resolve: resolveModule,
+    external,
+    /**
+     * A missing workspace export remains an application gap independently of installed types.
+     */
+    internal(name: string) {
+      const packageName = name
+        .split("/")
+        .slice(0, name.startsWith("@") ? 2 : 1)
+        .join("/");
+      return packages.has(packageName);
+    },
+  };
 }

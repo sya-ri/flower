@@ -28,6 +28,25 @@ export function libraryValueTarget(
 ): GraphNode | undefined {
   const direct = c.dependency(node);
   if (direct) return direct;
+  const imported = c.imported(node);
+  const declared = c.declaration(node);
+  const selected = declared && providerFor(declared);
+  if (imported && selected && signature && providerFor(signature) === selected) {
+    return c.addNode("external", `${imported.module}::${imported.name}`, node, {
+      id: `library:${c.source(node).projectId}:${imported.module}:${imported.name}`,
+      runtime: "library",
+      layer: "library",
+      properties: {
+        sourceRole: "reference",
+        libraryModule: imported.module,
+        libraryExport: imported.name,
+        implementationCaptured: false,
+        standardLibrary: selected.standard === true,
+        declarationPackage: selected.name,
+        ...(selected.version ? { declarationVersion: selected.version } : {}),
+      },
+    });
+  }
 
   /**
    * Native Promise executors receive runtime-owned resolve and reject functions, irrespective of names.
@@ -179,7 +198,6 @@ export function libraryValueTarget(
     }
   }
 
-  const declared = c.declaration(node);
   // A value's origin cannot establish declaration ownership on its own.
   if (!(declared && providerFor(declared)) && !(signature && providerFor(signature))) return;
   const value = origin(node);
