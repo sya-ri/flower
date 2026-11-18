@@ -6,6 +6,7 @@ import json
 import re
 import sys
 from collections import Counter, defaultdict
+from functools import cache
 from types import SimpleNamespace
 
 try:
@@ -85,6 +86,7 @@ def analyze(context):
     modules, trees, files = ({}, {}, {item['path']: item for item in context['files']})
     projects = {item['id']: item for item in context['projects']}
     bindings, classes, defaults = ({}, {}, set())
+    annotations, declarations = {}, {}
     parents = {}
     lines_by_path = {path: source['text'].splitlines() for path, source in files.items()}
     declared, workspace_packages = declared_dependencies(context.get('manifests', []), result['diagnostics'])
@@ -262,6 +264,64 @@ def analyze(context):
                 return name, owner_path, declaration
         return None
 
+    @cache
+    def class_member(identity, member, inherited_only=False, seen=frozenset()):
+        """Follow a single captured base chain while rejecting ambiguous or overwritten members."""
+        if identity in seen or identity not in classes:
+            return None
+        path, declaration = classes[identity]
+        if not inherited_only:
+            definitions = [item for item in declaration.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == member]
+            if len(definitions) > 1 or member in member_writes(identity):
+                return None
+            if definitions:
+                method = definitions[0]
+                if any(isinstance(item, ast.Name) and item.id == 'property' for item in method.decorator_list):
+                    return None
+                return functions[id(method)]
+        if len(declaration.bases) == 1 and not declaration.keywords:
+            base = source_class(path, declaration.bases[0])
+            if base:
+                return class_member(base[0], member, False, seen | {identity})
+        return None
+
+    @cache
+    def member_writes(identity):
+        """Reject instance or class attribute writes that can replace the selected method."""
+        _, declaration = classes[identity]
+        members = set()
+        for item in declaration.body:
+            if isinstance(item, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                targets = item.targets if isinstance(item, ast.Assign) else [item.target]
+                members.update(target.id for target in targets if isinstance(target, ast.Name))
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for node in ast.walk(item):
+                    if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                        members.add(node.attr)
+        return members
+
+    def instance_reference(path, receiver):
+        """Recover a single statically initialized module variable through imports or aliases."""
+        identity = stable_reference(path, receiver, allow_local=True)
+        if identity not in bindings:
+            return None
+        owner, value_node = bindings[identity]
+        name = identity.rsplit('.', 1)[-1]
+        if owner in wildcard_files or bound[owner][name] != 1 or name in mutated[owner] or name in all_imports[owner]:
+            return None
+        return identity, owner, value_node
+
+    def external_package(path, imported):
+        """Require a declared dependency in the project that introduces the imported value."""
+        if not imported or '.' not in imported:
+            return None
+        package, _, exported_name = imported.partition('.')
+        distribution = re.sub(r'[-_.]+', '-', package.lower())
+        project_id = files[path]['projectId']
+        if package in captured_roots or distribution in workspace_packages or distribution not in declared.get(project_id, ()):
+            return None
+        return package, exported_name, distribution
+
     def standard_call(path, node, imported):
         """Classify interpreter builtins and explicit standard-library namespaces."""
         if isinstance(node, ast.Name) and path not in wildcard_files and node.id not in all_imports[path] and not bound[path][node.id]:
@@ -301,6 +361,7 @@ def analyze(context):
                 item = add_node(path, child, 'function', label, metrics=counts(child))
                 functions[id(child)] = item
                 names[f'{modules[path]}.{label}'] = item
+                declarations[f'{modules[path]}.{label}'] = (path, child)
                 definitions(path, child, f'{label}.')
             elif isinstance(child, ast.ClassDef):
                 definitions(path, child, f'{prefix}{child.name}.')
@@ -359,11 +420,14 @@ def analyze(context):
                 if statement.value is not None:
                     for target in targets:
                         if isinstance(target, ast.Name):
-                            bindings[f'{modules[path]}.{target.id}'] = (path, statement.value)
+                            identity = f'{modules[path]}.{target.id}'
+                            bindings[identity] = (path, statement.value)
+                            if isinstance(statement, ast.AnnAssign):
+                                annotations[identity] = statement.annotation
     for path in trees:
         definitions(path, trees[path])
     captured_roots = {module.split('.', 1)[0] for module in modules.values()}
-    shared = SimpleNamespace(context=context, result=result, nodes=nodes, functions=functions, names=names, imports=imports, assignments=assignments, modules=modules, trees=trees, files=files, projects=projects, bindings=bindings, classes=classes, span=span, add_node=add_node, edge=edge, qualified=qualified, value=value, symbol=symbol)
+    shared = SimpleNamespace(context=context, result=result, nodes=nodes, functions=functions, names=names, imports=imports, assignments=assignments, modules=modules, trees=trees, files=files, projects=projects, bindings=bindings, classes=classes, declarations=declarations, span=span, add_node=add_node, edge=edge, qualified=qualified, value=value, symbol=symbol, stable_reference=stable_reference)
     for tree in trees.values():
         for parent in ast.walk(tree):
             for child in ast.iter_child_nodes(parent):
@@ -418,6 +482,18 @@ def analyze(context):
                     rule.assign(self.path, node)
             self.generic_visit(node)
 
+        def visit_With(self, node):
+            """Make context-manager values available only after their expressions have been visited."""
+            for item in node.items:
+                self.visit(item.context_expr)
+                for rule in rules:
+                    if hasattr(rule, 'bind_context'):
+                        rule.bind_context(self.path, item, isinstance(node, ast.AsyncWith))
+            for statement in node.body:
+                self.visit(statement)
+
+        visit_AsyncWith = visit_With
+
         def visit_Call(self, node):
             """Resolve known symbols and preserve unresolved calls not claimed by a rule."""
             path = self.path
@@ -444,7 +520,7 @@ def analyze(context):
             constructor = source_class(path, node.func)
             if constructor:
                 identity, definition_path, declaration = constructor
-                target = names.get(f'{identity}.__init__')
+                target = class_member(identity, '__init__')
                 if not target:
                     target = add_node(definition_path, declaration, 'function', declaration.name, properties={'constructor': True})
                 edge(self.owner, target, path, node, 'call', 'python-class-construction', 'inferred')
@@ -453,19 +529,53 @@ def analyze(context):
             if standard_call(path, node.func, imported):
                 self.standard_calls += 1
                 return True
-            if not imported or '.' not in imported:
+            package_identity = external_package(path, imported)
+            if not package_identity and isinstance(node.func, ast.Attribute):
+                target, package_identity = self.member_target(node.func)
+                if target:
+                    edge(self.owner, target, path, node, 'call', 'python-source-member', 'inferred')
+                    return True
+            if not package_identity:
                 return False
-            package, _, exported_name = imported.partition('.')
+            package, exported_name, distribution = package_identity
             project_id = files[path]['projectId']
-            distribution = re.sub(r'[-_.]+', '-', package.lower())
-            if package in captured_roots or distribution in workspace_packages or distribution not in declared.get(project_id, ()):
-                return False
             target = add_node(path, node, 'external', f'{package}::{exported_name}',
-                              id=f'library:{project_id}:python:{imported}', runtime='library', layer='library',
+                              id=f'library:{project_id}:python:{package}.{exported_name}', runtime='library', layer='library',
                               properties={'sourceRole': 'reference', 'libraryModule': package, 'libraryExport': exported_name,
                                           'declarationPackage': distribution, 'implementationCaptured': False})
             edge(self.owner, target, path, node, 'call', 'python-declared-library', 'inferred')
             return True
+
+        def member_target(self, expression):
+            """Resolve a captured receiver or an instance initialized by its declared library."""
+            path, receiver, member = self.path, expression.value, expression.attr
+            instance_receiver = isinstance(receiver, ast.Name) and receiver.id in ('self', 'cls')
+            super_receiver = (isinstance(receiver, ast.Call) and isinstance(receiver.func, ast.Name)
+                              and receiver.func.id == 'super' and not receiver.args and not receiver.keywords
+                              and standard_call(path, receiver.func, None))
+            if instance_receiver or super_receiver:
+                label, dot, _ = self.owner['label'].rpartition('.')
+                owner = declarations.get(f"{modules[path]}.{self.owner['label']}")
+                if dot and owner:
+                    _, method = owner
+                    arguments = [*method.args.posonlyargs, *method.args.args]
+                    static = any(isinstance(item, ast.Name) and item.id == 'staticmethod' for item in method.decorator_list)
+                    if not static and arguments and (super_receiver or arguments[0].arg == receiver.id):
+                        return class_member(f'{modules[path]}.{label}', member, super_receiver), None
+            instance = instance_reference(path, receiver)
+            if not instance:
+                return None, None
+            identity, origin, initializer = instance
+            if not isinstance(initializer, ast.Call):
+                return None, None
+            source = source_class(origin, initializer.func)
+            if source:
+                return class_member(source[0], member), None
+            annotation = stable_reference(origin, annotations.get(identity))
+            factory = stable_reference(origin, initializer.func)
+            if annotation and factory and annotation.split('.', 1)[0] == factory.split('.', 1)[0]:
+                return None, external_package(origin, f'{annotation}.{member}')
+            return None, None
 
     for path, tree in trees.items():
         calls = Calls(path)

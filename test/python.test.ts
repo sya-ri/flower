@@ -131,3 +131,66 @@ def handle(codec, len):
   assert.deepEqual(unresolved("shadow.py"), ["codec.loads", "len"]);
   assert.ok(snapshot.provenance?.inputs?.some((input) => input.file === "pyproject.toml"));
 });
+
+test("Python resolves captured receivers without attributing ambiguous or overridden methods", async (t) => {
+  const root = await sourceWorkspace({
+    "pyproject.toml": '[project]\nname = "inventory"\ndependencies = ["example-sdk"]\n',
+    "services.py": `import example_sdk
+
+class Base:
+    def save(self):
+        pass
+
+class Repository(Base):
+    def update(self):
+        self.save()
+        super().save()
+
+class Other:
+    def save(self):
+        pass
+
+class Ambiguous(Repository, Other):
+    def update(self):
+        self.save()
+
+class Rebound(Base):
+    def update(self, callback):
+        self.save = callback
+        self.save()
+
+repository = Repository()
+provider: example_sdk.Client = example_sdk.get_client()
+`,
+    "main.py": `from services import repository, provider
+
+def update():
+    repository.save()
+    provider.send()
+`,
+    "shadow.py": `from services import provider
+
+def opaque(provider):
+    provider.send()
+`,
+  });
+  t.after(async () => {
+    assert.ok(root.startsWith(resolve(tmpdir())));
+    await rm(root, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, { adapters: [pythonAdapter] });
+  const sourceEdges = snapshot.edges.filter((edge) => edge.evidence === "python-source-member");
+  assert.equal(sourceEdges.length, 3);
+  assert.ok(
+    sourceEdges.every(
+      (edge) => snapshot.nodes.find((node) => node.id === edge.to)?.label === "Base.save",
+    ),
+  );
+  assert.ok(
+    snapshot.nodes.some(
+      (node) => node.kind === "external" && node.label === "example_sdk::Client.send",
+    ),
+  );
+  assert.equal(snapshot.unresolved.filter((item) => item.expression === "self.save").length, 2);
+  assert.equal(snapshot.unresolved.filter((item) => item.expression === "provider.send").length, 1);
+});
