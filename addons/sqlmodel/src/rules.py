@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 def create_rule(c):
     """Keep model instances and Session aliases scoped to one analyzer invocation."""
-    tables, models, queries, sessions, stack = {}, {}, {}, set(), []
+    tables, models, queries, sessions, stack = {}, {}, {}, {}, []
     writes = Counter()
     context_names, linear_names = set(), set()
 
@@ -23,26 +23,30 @@ def create_rule(c):
                     return True
         return False
 
-    def session_type(path, node, seen=None):
+    def session_kind(path, node, annotation=False, seen=frozenset()):
         """Resolve Session annotations through imports and Annotated aliases."""
         if node is None:
-            return False
-        seen = set() if seen is None else seen
-        name = c.qualified(path, node)
-        if name in ("sqlmodel.Session", "sqlmodel.ext.asyncio.session.AsyncSession"):
-            return True
+            return None
+        name = c.annotation_reference(path, node) if annotation else c.stable_reference(path, node, allow_local=True)
+        if name in ('sqlmodel.Session', 'sqlmodel.orm.session.Session', 'sqlmodel.ext.asyncio.session.AsyncSession'):
+            return 'sqlmodel'
+        if name in ('sqlalchemy.orm.Session', 'sqlalchemy.orm.session.Session', 'sqlalchemy.ext.asyncio.AsyncSession', 'sqlalchemy.ext.asyncio.session.AsyncSession'):
+            return 'sqlalchemy'
         if name in c.bindings and name not in seen:
             target_path, target = c.bindings[name]
-            return session_type(target_path, target, seen | {name})
-        if isinstance(node, ast.Subscript):
-            if c.qualified(path, node.value) in ("typing.Annotated", "typing_extensions.Annotated"):
-                return isinstance(node.slice, ast.Tuple) and bool(node.slice.elts) and session_type(path, node.slice.elts[0], seen)
-            return session_type(path, node.value, seen)
-        return False
+            return session_kind(target_path, target, annotation, seen | {name})
+        if annotation and isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Tuple) and node.slice.elts:
+            if c.annotation_reference(path, node.value) in ('typing.Annotated', 'typing_extensions.Annotated'):
+                return session_kind(path, node.slice.elts[0], True, seen)
+        return None
 
     def session(path, node):
         """Recognize a typed Session variable or a direct Session constructor."""
-        return isinstance(node, ast.Name) and node.id in sessions or isinstance(node, ast.Call) and session_type(path, node.func)
+        if isinstance(node, ast.Name):
+            return sessions.get(node.id)
+        if isinstance(node, ast.Call):
+            return session_kind(path, node.func)
+        return None
 
     def annotated_model(path, node, seen=None):
         """Resolve a table annotation without assuming a multi-model union picks one table."""
@@ -79,7 +83,7 @@ def create_rule(c):
         if name in ('sqlmodel.select', 'sqlalchemy.select', 'sqlalchemy.insert', 'sqlalchemy.update', 'sqlalchemy.delete'):
             operation = 'read' if name.endswith('.select') else 'write'
             arguments = node.args if operation == 'read' else node.args[:1]
-            return operation, statement_tables(path, arguments)
+            return operation, statement_tables(path, arguments), name == 'sqlmodel.select'
         if not isinstance(node.func, ast.Attribute) or node.func.attr not in (
             'where', 'filter', 'filter_by', 'limit', 'offset', 'order_by', 'group_by', 'having',
             'distinct', 'options', 'select_from', 'join', 'outerjoin', 'values', 'returning',
@@ -88,10 +92,10 @@ def create_rule(c):
         previous = statement(path, node.func.value)
         if not previous:
             return None
-        operation, resources = previous
+        operation, resources, sqlmodel_select = previous
         if node.func.attr in ('select_from', 'join', 'outerjoin') and operation == 'read':
             resources = {**resources, **statement_tables(path, node.args[:1])}
-        return operation, resources
+        return operation, resources, sqlmodel_select
 
     def statement_tables(path, arguments):
         """Collect captured tables from model and model-column arguments."""
@@ -104,39 +108,66 @@ def create_rule(c):
                 resources[resource['id']] = resource
         return resources
 
-    def bind_context(path, item, is_async):
-        """Recognize Session constructors or annotated generator context managers."""
-        target, context = item.optional_vars, item.context_expr
-        if not isinstance(target, ast.Name):
-            return
-        sessions.discard(target.id)
-        queries.pop(target.id, None)
-        models.pop(target.id, None)
-        if not isinstance(context, ast.Call) or target.id not in context_names:
-            return
-        if session_type(path, context.func):
-            sessions.add(target.id)
-            return
+    def forwards_receiver(path, declaration, yielded):
+        """Recognize a session passed on from a receiver whose concrete provider is selected elsewhere."""
+        if not isinstance(yielded.value, ast.Name):
+            return False
+        parent = c.parents.get(id(yielded))
+        while parent is not None and parent is not declaration:
+            if isinstance(parent, (ast.With, ast.AsyncWith)):
+                for item in parent.items:
+                    alias, initializer = item.optional_vars, item.context_expr
+                    if isinstance(alias, ast.Name) and alias.id == yielded.value.id:
+                        if any(isinstance(node, ast.Name) and node.id == alias.id and node is not alias
+                               and isinstance(node.ctx, (ast.Store, ast.Del)) for node in ast.walk(parent)):
+                            return False
+                        return (isinstance(initializer, ast.Call) and isinstance(initializer.func, ast.Attribute)
+                                and c.stable_reference(path, initializer.func, allow_local=True) is None)
+            parent = c.parents.get(id(parent))
+        return False
+
+    def managed_session(path, context, is_async):
+        """Read the type yielded by a recognized context manager using annotation-only imports."""
+        kind = session_kind(path, context.func)
+        if kind:
+            return kind
         factory = c.declarations.get(c.stable_reference(path, context.func, allow_local=True))
         if not factory:
-            return
+            return None
         origin, declaration = factory
         decorator = 'contextlib.asynccontextmanager' if is_async else 'contextlib.contextmanager'
         annotation = declaration.returns
         if not isinstance(annotation, ast.Subscript) or not any(c.stable_reference(origin, item) == decorator for item in declaration.decorator_list):
-            return
-        generator = c.stable_reference(origin, annotation.value)
+            return None
+        generator = c.annotation_reference(origin, annotation.value)
         kinds = ('AsyncGenerator', 'AsyncIterator') if is_async else ('Generator', 'Iterator')
         if generator not in {f'{module}.{kind}' for module in ('typing', 'collections.abc') for kind in kinds}:
-            return
+            return None
         yielded = annotation.slice.elts[0] if isinstance(annotation.slice, ast.Tuple) and annotation.slice.elts else annotation.slice
-        if session_type(origin, yielded):
-            sessions.add(target.id)
+        kind = session_kind(origin, yielded, annotation=True)
+        if kind == 'sqlalchemy':
+            yields = [node for node in ast.walk(declaration) if isinstance(node, (ast.Yield, ast.YieldFrom)) and c.variable_scope(node) is declaration]
+            if yields and all(isinstance(node, ast.Yield) and forwards_receiver(origin, declaration, node) for node in yields):
+                return 'delegated-sqlalchemy'
+        return kind
+
+    def bind_context(path, item, is_async):
+        """Bind the session only for a context manager with captured type evidence."""
+        target, context = item.optional_vars, item.context_expr
+        if not isinstance(target, ast.Name):
+            return
+        sessions.pop(target.id, None)
+        queries.pop(target.id, None)
+        models.pop(target.id, None)
+        if isinstance(context, ast.Call) and target.id in context_names:
+            kind = managed_session(path, context, is_async)
+            if kind:
+                sessions[target.id] = kind
 
     def unbind_context(path, item):
         """Discard session ownership when leaving its managed context."""
         if isinstance(item.optional_vars, ast.Name):
-            sessions.discard(item.optional_vars.id)
+            sessions.pop(item.optional_vars.id, None)
 
     def model(path, node):
         """Identify a declared table or an instance produced by known model and Session operations."""
@@ -203,22 +234,23 @@ def create_rule(c):
 
     def enter_function(path, node):
         """Preserve captured aliases and apply the function's parameter annotations."""
-        stack.append((dict(models), dict(queries), set(sessions), writes.copy(), set(context_names), set(linear_names)))
+        stack.append((dict(models), dict(queries), dict(sessions), writes.copy(), set(context_names), set(linear_names)))
         writes.clear()
         context_names.clear()
         linear_names.clear()
         binding_suites(node)
         for name in writes:
             queries.pop(name, None)
-            sessions.discard(name)
+            sessions.pop(name, None)
         arguments = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
         arguments += [item for item in (node.args.vararg, node.args.kwarg) if item is not None]
         for argument in arguments:
             models.pop(argument.arg, None)
             queries.pop(argument.arg, None)
-            sessions.discard(argument.arg)
-            if not writes[argument.arg] and session_type(path, argument.annotation):
-                sessions.add(argument.arg)
+            sessions.pop(argument.arg, None)
+            kind = session_kind(path, argument.annotation, annotation=True)
+            if not writes[argument.arg] and kind:
+                sessions[argument.arg] = kind
             resource = annotated_model(path, argument.annotation)
             if resource:
                 models[argument.arg] = resource
@@ -233,31 +265,33 @@ def create_rule(c):
     def assign(path, node):
         """Track known model instances and Session constructors after an assignment."""
         resource = model(path, node.value)
-        is_session = session(path, node.value)
+        kind = session(path, node.value)
         query = statement(path, node.value)
         for target in node.targets:
             if isinstance(target, ast.Name):
                 models.pop(target.id, None)
-                sessions.discard(target.id)
+                sessions.pop(target.id, None)
                 queries.pop(target.id, None)
                 if resource:
                     models[target.id] = resource
-                if writes[target.id] <= 1:
-                    if is_session:
-                        sessions.add(target.id)
+                if writes[target.id] <= 1 and kind:
+                    sessions[target.id] = kind
                 if query and (writes[target.id] <= 1 or target.id in linear_names):
                     queries[target.id] = query
 
     def call(path, node, owner):
         """Emit query and Session resource evidence while avoiding unrelated get/add methods."""
         name = node.func.attr if isinstance(node.func, ast.Attribute) else ""
-        if name in ('exec', 'execute', 'scalars') and session(path, node.func.value):
+        kind = session(path, node.func.value) if name in ('exec', 'execute', 'scalars') else None
+        if kind and (name != 'exec' or kind != 'sqlalchemy'):
             argument = node.args[0] if node.args else next((item.value for item in node.keywords if item.arg == 'statement'), None)
             query = statement(path, argument)
-            if query and query[1]:
-                operation, resources = query
+            delegated = kind == 'delegated-sqlalchemy' and name == 'exec'
+            if query and query[1] and (not delegated or query[2]):
+                operation, resources, _ = query
+                evidence = 'sqlmodel-delegated-statement-target' if delegated else 'sqlmodel-statement-execution'
                 for resource in resources.values():
-                    c.edge(owner(), resource, path, node, operation, 'sqlmodel-statement-execution', 'inferred')
+                    c.edge(owner(), resource, path, node, operation, evidence, 'inferred')
                 return True
         if c.qualified(path, node.func) == "sqlmodel.select" and node.args:
             resource = tables.get(c.qualified(path, node.args[0]))

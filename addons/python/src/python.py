@@ -256,6 +256,29 @@ def analyze(context):
             return f'{modules[path]}.{root}'
         return None
 
+    @cache
+    def typing_imports(path):
+        """Read explicit imports under the standard type-checking guard without executing the file."""
+        imports_for_types = {}
+        for statement in trees[path].body:
+            if isinstance(statement, ast.If) and stable_reference(path, statement.test) in ('typing.TYPE_CHECKING', 'typing_extensions.TYPE_CHECKING'):
+                for item in statement.body:
+                    imports_for_types.update(import_aliases(path, item))
+        return imports_for_types
+
+    def annotation_reference(path, node):
+        """Allow type-only imports for annotations while preserving runtime binding rules elsewhere."""
+        direct = stable_reference(path, node, allow_local=True)
+        if direct:
+            return direct
+        root, suffix = reference_root(node)
+        if not root or path in wildcard_files or bound[path][root] or root in mutated[path]:
+            return None
+        imported = typing_imports(path).get(root)
+        if imported and all_imports[path].get(root) == {imported}:
+            return exported('.'.join([imported, *suffix]))
+        return None
+
     def source_class(path, node):
         """Resolve a captured class through explicit imports and single source aliases."""
         name = stable_reference(path, node, allow_local=True)
@@ -571,7 +594,7 @@ def analyze(context):
     for path in trees:
         definitions(path, trees[path])
     captured_roots = {module.split('.', 1)[0] for module in modules.values()}
-    shared = SimpleNamespace(context=context, result=result, nodes=nodes, functions=functions, names=names, imports=imports, assignments=assignments, modules=modules, trees=trees, files=files, projects=projects, bindings=bindings, classes=classes, declarations=declarations, parents=parents, span=span, add_node=add_node, edge=edge, qualified=qualified, value=value, symbol=symbol, stable_reference=stable_reference, variable_scope=variable_scope, input_parameters=input_parameters)
+    shared = SimpleNamespace(context=context, result=result, nodes=nodes, functions=functions, names=names, imports=imports, assignments=assignments, modules=modules, trees=trees, files=files, projects=projects, bindings=bindings, classes=classes, declarations=declarations, parents=parents, span=span, add_node=add_node, edge=edge, qualified=qualified, value=value, symbol=symbol, stable_reference=stable_reference, annotation_reference=annotation_reference, variable_scope=variable_scope, input_parameters=input_parameters)
     for tree in trees.values():
         for parent in ast.walk(tree):
             for child in ast.iter_child_nodes(parent):

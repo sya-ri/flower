@@ -135,3 +135,77 @@ async def opaque(session: AsyncSession, other, condition):
     1,
   );
 });
+
+test("SQLModel reads type-only context annotations and retains delegated statement targets", async (t) => {
+  const root = await sourceWorkspace({
+    "providers.py": `from __future__ import annotations
+from contextlib import asynccontextmanager
+from sqlalchemy.ext.asyncio import AsyncSession as PlainSession
+from typing import TYPE_CHECKING as CHECK_TYPES
+
+if CHECK_TYPES:
+    from collections.abc import AsyncIterator
+    from sqlalchemy.ext.asyncio import AsyncSession as SessionInterface
+    from sqlmodel.ext.asyncio.session import AsyncSession as ModelSession
+
+@asynccontextmanager
+async def managed() -> AsyncIterator[ModelSession]:
+    from sqlmodel.ext.asyncio.session import AsyncSession
+    async with AsyncSession() as active:
+        yield active
+
+@asynccontextmanager
+async def delegated(provider) -> AsyncIterator[SessionInterface]:
+    async with provider.open() as active:
+        yield active
+
+@asynccontextmanager
+async def base_only() -> AsyncIterator[SessionInterface]:
+    async with PlainSession() as active:
+        yield active
+`,
+    "queries.py": `from sqlmodel import SQLModel, select
+from providers import managed, delegated, base_only
+
+class Item(SQLModel, table=True):
+    id: int
+
+async def read():
+    async with managed() as session:
+        await session.exec(select(Item))
+
+async def read_delegated(provider):
+    async with delegated(provider) as session:
+        await session.exec(select(Item))
+
+async def read_base():
+    async with base_only() as session:
+        await session.execute(select(Item))
+        await session.exec(select(Item))
+`,
+  });
+  t.after(async () => {
+    assert.ok(root.startsWith(resolve(tmpdir())));
+    await rm(root, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, { adapters: [createPythonAdapter(pythonRules)] });
+  const nodes = new Map(snapshot.nodes.map((node) => [node.id, node]));
+  const operations = snapshot.edges
+    .filter(
+      (edge) =>
+        edge.evidence === "sqlmodel-statement-execution" ||
+        edge.evidence === "sqlmodel-delegated-statement-target",
+    )
+    .map((edge) => [nodes.get(edge.from)?.label, nodes.get(edge.to)?.label, edge.evidence]);
+  assert.deepEqual(operations.sort(), [
+    ["read", "item", "sqlmodel-statement-execution"],
+    ["read_base", "item", "sqlmodel-statement-execution"],
+    ["read_delegated", "item", "sqlmodel-delegated-statement-target"],
+  ]);
+  assert.deepEqual(
+    snapshot.unresolved
+      .filter((gap) => gap.expression === "session.exec")
+      .map((gap) => nodes.get(gap.from)?.label),
+    ["read_base"],
+  );
+});
