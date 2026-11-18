@@ -576,9 +576,11 @@ button {
   overflow-wrap: anywhere;
   margin-top: 4px;
 }
-.source-unavailable {
+.source-unavailable,
+.callsite-evidence {
   margin: 16px 26px;
   font-size: 15px;
+  overflow-wrap: anywhere;
 }
 .source-lines {
   margin: 0;

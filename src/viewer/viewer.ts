@@ -970,6 +970,7 @@ function switchTab(tab: "connections" | "definition" | "callsites") {
   element("source-tab").setAttribute("aria-selected", String(tab === "definition"));
   element("callsites-tab").setAttribute("aria-selected", String(tab === "callsites"));
   element("callsite-list").hidden = tab !== "callsites";
+  element("callsite-evidence").hidden = true;
   const node = snapshot.nodes.find((item) => item.id === pinned);
   const group = groups().find((item) => item.id === pinned);
   if (!node && !group) return;
@@ -1004,6 +1005,11 @@ function switchTab(tab: "connections" | "definition" | "callsites") {
  */
 function selectCallsite(edge: GraphEdge) {
   element("detail-location").textContent = locationLabel(edge);
+  const evidence = element("callsite-evidence");
+  evidence.hidden = !edge.evidence;
+  evidence.textContent = edge.evidence
+    ? `${edge.confidence === "inferred" ? "推定" : "特定"} ${edge.evidence}`
+    : "";
   const caller = snapshot.nodes.find((node) => node.id === edge.from)!;
   element("detail-project").textContent =
     snapshot.projects.find((item) => item.id === caller.projectId)?.root ?? caller.projectId;

@@ -283,6 +283,7 @@ test("actual analysis renders offline; API hover traces callers without sibling 
   await list.getByRole("button", { name: api.label, exact: true }).click();
   await page.getByRole("tab", { name: "呼び出し箇所", exact: true }).click();
   await expect(page.locator("#detail-location")).toContainText("web/load.ts:");
+  await expect(page.locator("#callsite-evidence")).toContainText("fetch");
   await expect(page.locator("#source-unavailable")).toBeVisible();
   await expect(page.getByRole("tab", { name: "定義", exact: true })).toBeHidden();
   await page.keyboard.press("Escape");
@@ -307,6 +308,8 @@ test("definitions and call sites show different files when details were explicit
     "fetch('/api/categories')",
   );
   await expect(page.locator("#callsite-list button")).toHaveCount(2);
+  await page.getByRole("tab", { name: "定義", exact: true }).click();
+  await expect(page.locator("#callsite-evidence")).toBeHidden();
 });
 
 test("collapsed sidebar leaves no rail; settings open above the bottom-right button", async ({

@@ -101,7 +101,7 @@ export function renderReport(
     </div>
     <div id="source-panel" class="source-panel" role="tabpanel" aria-labelledby="source-tab" hidden>
       <div id="callsite-list" class="callsite-list" hidden></div>
-      <div class="code-content"><p id="source-unavailable" class="source-unavailable" hidden>コード未同梱</p><ol id="source-lines" class="source-lines"></ol></div>
+      <div class="code-content"><p id="callsite-evidence" class="callsite-evidence" hidden></p><p id="source-unavailable" class="source-unavailable" hidden>コード未同梱</p><ol id="source-lines" class="source-lines"></ol></div>
     </div>
   </section>
   </section>
