@@ -37,6 +37,10 @@ interface RequestInput {
    */
   runtimeProvided?: boolean;
   /**
+   * Source evidence that injected runtime configuration supplies the URL or its origin.
+   */
+  runtimeDestinationEvidence?: string;
+  /**
    * Static URL or path, absent when its origin or input cannot be established.
    */
   address?: string;
@@ -136,6 +140,51 @@ function requestValue(
         .join("")
     );
   return c.value(node);
+}
+
+/**
+ * Follow a leading URL or base supplied by Node's environment without reading its value.
+ */
+function environmentOrigin(
+  c: TypeScriptContext,
+  input: ts.Expression | undefined,
+  bindings: RequestBindings,
+  seen = new Set<ts.Node>(),
+): string | undefined {
+  if (!input) return;
+  const value = requestExpression(c, input, new Set(), bindings);
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (ts.isTemplateExpression(value) && /^(?:https?:\/\/)?$/i.test(value.head.text))
+    return environmentOrigin(c, value.templateSpans[0].expression, bindings, seen);
+  if (ts.isBinaryExpression(value)) {
+    const operator = value.operatorToken.kind;
+    if (
+      operator === ts.SyntaxKind.PlusToken ||
+      ([ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(operator) &&
+        c.value(value.right) === "")
+    )
+      return environmentOrigin(c, value.left, bindings, seen);
+  }
+  if (!ts.isPropertyAccessExpression(value) && !ts.isElementAccessExpression(value)) return;
+  const env = requestExpression(c, value.expression, new Set(), bindings);
+  if (!ts.isPropertyAccessExpression(env) || env.name.text !== "env") return;
+  const receiver = requestExpression(c, env.expression, new Set(), bindings);
+  const imported = c.imported(receiver);
+  const declaration = c.declaration(receiver);
+  const provider = declaration && c.declarationProvider(declaration);
+  if (
+    !(
+      (imported?.module === "node:process" && ["default", "*"].includes(imported.name)) ||
+      (provider?.standard &&
+        provider.name === "@types/node" &&
+        ts.isIdentifier(receiver) &&
+        receiver.text === "process")
+    )
+  )
+    return;
+  const location = c.location(value);
+  return `The request URL can use the Node.js environment read at ${location.file}:${location.line}:${location.column}.`;
 }
 
 /**
@@ -247,6 +296,7 @@ function requestInput(
     return {
       target: inherited.target,
       runtimeProvided: inherited.runtimeProvided,
+      runtimeDestinationEvidence: inherited.runtimeDestinationEvidence,
       address: inherited.address,
       method: !override.present || override.method === null ? inherited.method : override.method,
       request: true,
@@ -262,6 +312,11 @@ function requestInput(
         /* Invalid or relative URLs need further evidence. */
       }
     }
+    if (path?.startsWith("/") && !path.startsWith("//")) {
+      const runtimeDestinationEvidence = environmentOrigin(c, node.arguments?.[1], bindings);
+      if (runtimeDestinationEvidence)
+        return { address: `{runtime-origin}${path}`, method: "GET", runtimeDestinationEvidence };
+    }
     return {};
   }
   if (
@@ -274,6 +329,11 @@ function requestInput(
     return receiver.request ? receiver : {};
   }
   const address = requestValue(c, node, bindings);
+  const runtimeDestinationEvidence =
+    address === undefined || /^(?:https?:\/\/)?\{param\}/i.test(address)
+      ? environmentOrigin(c, node, bindings)
+      : undefined;
+  if (runtimeDestinationEvidence) return { address, method: "GET", runtimeDestinationEvidence };
   return address !== undefined ? { address, method: "GET" } : {};
 }
 
@@ -385,6 +445,9 @@ export function addFetchRequest(
       serviceId: c.source(origin ?? node).serviceId,
       ...(targetServiceId ? { targetServiceId } : {}),
       ...(candidateTargetIds !== undefined ? { candidateTargetIds } : {}),
+      ...(input.runtimeDestinationEvidence
+        ? { runtimeDestinationEvidence: input.runtimeDestinationEvidence }
+        : {}),
       evidence,
       ...c.location(node),
     });

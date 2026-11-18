@@ -9,6 +9,37 @@ import { httpResolver, createHttpResolver } from "../addons/http/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 import ts from "typescript";
 import { addHttpInput } from "../addons/fetch/src/request.ts";
+import { nodeDeclarations } from "../addons/node/src/index.ts";
+
+test("fetch distinguishes environment-provided Node URLs from opaque URLs and dynamic path segments", async (t) => {
+  const root = await sourceWorkspace({
+    "main.mts": `import runtime from 'node:process';
+const external = runtime.env['HOST'] ?? '';
+export function request(key) {
+  fetch(\`\${external}/records/\${key}\`);
+  fetch(new Request(process.env.API_URL!));
+  fetch(new URL('/items', process.env.SERVER));
+  fetch(\`https://example.test/\${process.env.PATH_PART}\`);
+}
+export function shadow(process: { env: Record<string, string> }) { fetch(process.env.HOST); }`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([fetchRules], undefined, [], nodeDeclarations)],
+    resolvers: [httpResolver],
+  });
+  const runtime =
+    snapshot.callBoundaries?.filter((row) => row.kind === "runtime-destination") ?? [];
+  assert.deepEqual(
+    runtime.map((row) => row.line),
+    [4, 5, 6],
+  );
+  assert.ok(runtime.every((row) => row.evidence.includes("Node.js environment read")));
+  assert.deepEqual(
+    snapshot.unresolved.filter((row) => row.expression.startsWith("http:")).map((row) => row.line),
+    [7, 9],
+  );
+});
 
 test("registered HTTP inputs retain SDK and application callers without masking unknown inputs", async (t) => {
   const root = await sourceWorkspace({

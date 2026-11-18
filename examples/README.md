@@ -11,6 +11,8 @@ The Langflow report covers TypeScript, JavaScript, and Python source across the 
 
 The Langflow example declares the route prefixes mounted by its [API router](https://github.com/langflow-ai/langflow/blob/21381e5b2964fb4c714dc91fcd5187d4cfc2a67f/src/backend/base/langflow/api/router.py). The report can use that scope to show requests with no matching captured API definition.
 
+The example selects the shared Web and Node declarations so browser APIs and JavaScript examples with Node runtime inputs can retain standard-library and runtime destination evidence.
+
 ## Reproduce
 
 ```sh

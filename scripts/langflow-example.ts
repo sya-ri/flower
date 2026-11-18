@@ -11,6 +11,8 @@ import { sqlalchemyRules } from "../addons/sqlalchemy/src/index.ts";
 import { pythonSqlRules } from "../addons/python-sql/src/index.ts";
 import { pythonHttpRules } from "../addons/python-http/src/index.ts";
 import { createHttpResolver } from "../addons/http/src/index.ts";
+import { nodeDeclarations } from "../addons/node/src/index.ts";
+import { webPlatformDeclarations, webPlatformLibraries } from "../addons/web-platform/src/index.ts";
 import type { AnalyzeOptions } from "../src/index.ts";
 
 /**
@@ -24,6 +26,8 @@ export function adapters(
       createTypeScriptAdapter(
         [jsxRules, reactRules, reactQueryRules, fetchRules, axiosRules],
         jsxExtensions,
+        webPlatformLibraries,
+        [...webPlatformDeclarations, ...nodeDeclarations],
       ),
       createPythonAdapter([
         fastapiRules,
