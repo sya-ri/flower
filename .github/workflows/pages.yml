@@ -41,7 +41,32 @@ jobs:
       - run: pnpm run check
       - run: pnpm run build
       - run: pnpm run examples --details
-      - run: pnpm run examples --project langflow
+      - name: Check out pinned Python stubs for the Langflow report
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: python/typeshed
+          ref: 97419522cfa9b41ff97ed7c12fb698eedbafe26e
+          path: output/typeshed
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /stdlib/_collections_abc.pyi
+            /stdlib/_io.pyi
+            /stdlib/_sqlite3.pyi
+            /stdlib/io.pyi
+            /stdlib/logging/__init__.pyi
+            /stdlib/pathlib/__init__.pyi
+            /stdlib/pathlib/types.pyi
+            /stdlib/sqlite3/__init__.pyi
+            /stdlib/sqlite3/dbapi2.pyi
+            /stdlib/subprocess.pyi
+            /stubs/PyYAML/yaml/
+            /stubs/toml/toml/
+      - run: >-
+          pnpm run examples --project langflow
+          --python-stub-root output/typeshed/stdlib
+          --python-stub-root output/typeshed/stubs/PyYAML
+          --python-stub-root output/typeshed/stubs/toml
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
