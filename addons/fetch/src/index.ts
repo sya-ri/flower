@@ -1,5 +1,6 @@
 import type { TypeScriptContext, TypeScriptRule } from "@flower-code-analysis/typescript";
 import { addFetchRequest, requestExpression, platformReference } from "./request.ts";
+export { serverHttpRules } from "./server.ts";
 /**
  * Recognize the platform fetch function while respecting local declarations that shadow it.
  */

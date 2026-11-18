@@ -1,0 +1,299 @@
+import ts from "typescript";
+import { type TypeScriptContext, type TypeScriptRule } from "@flower-code-analysis/typescript";
+import { requestExpression } from "./request.ts";
+
+/**
+ * SDK contracts match an exact import and read only explicitly named data properties.
+ */
+interface Contract {
+  /**
+   * Package or literal module specifier that owns the boundary.
+   */
+  module: string;
+
+  /**
+   * Imported export name before any local aliasing.
+   */
+  export: string;
+
+  /**
+   * Optional method on the imported value.
+   */
+  member?: string;
+
+  /**
+   * Zero-based position of the argument containing request data.
+   */
+  argument?: number;
+
+  /**
+   * Property supplying the exact configured service name.
+   */
+  serviceProperty: string;
+
+  /**
+   * Property supplying an origin-relative path.
+   */
+  pathProperty: string;
+
+  /**
+   * Known verb of this call when it is fixed by the SDK contract.
+   */
+  method?: string;
+
+  /**
+   * Property supplying the verb when it varies with each call.
+   */
+  methodProperty?: string;
+}
+
+/**
+ * Validate configuration before matching any application calls.
+ */
+function contracts(input: unknown): Contract[] {
+  if (input === undefined) return [];
+  /**
+   * Names must be explicit and verbs must be HTTP tokens; no wildcard contracts are inferred.
+   */
+  const text = (value: unknown) => typeof value === "string" && value.length > 0;
+  if (
+    !Array.isArray(input) ||
+    !input.every(
+      (item) =>
+        item &&
+        typeof item === "object" &&
+        !Array.isArray(item) &&
+        text(item.module) &&
+        text(item.export) &&
+        text(item.serviceProperty) &&
+        text(item.pathProperty) &&
+        (item.member === undefined || text(item.member)) &&
+        (item.argument === undefined ||
+          (Number.isSafeInteger(item.argument) && item.argument >= 0)) &&
+        (item.method === undefined
+          ? text(item.methodProperty)
+          : typeof item.method === "string" &&
+            /^[A-Z]+$/i.test(item.method) &&
+            item.methodProperty === undefined),
+    )
+  )
+    throw new Error("Invalid server HTTP contract");
+  const identities = input.map((item) => JSON.stringify([item.module, item.export, item.member]));
+  if (new Set(identities).size !== identities.length)
+    throw new Error("Duplicate server HTTP contract");
+  return input;
+}
+
+/**
+ * Unknown options are distinct from absent options, including spreads that can overwrite earlier values.
+ */
+function option(
+  c: TypeScriptContext,
+  input: ts.Expression | undefined,
+  key: string,
+): ts.Expression | null | undefined {
+  if (!input) return;
+  const node = requestExpression(c, input);
+  if (!ts.isObjectLiteralExpression(node)) return null;
+  for (let index = node.properties.length - 1; index >= 0; index--) {
+    const property = node.properties[index];
+    if (!property.name || ts.isComputedPropertyName(property.name)) return null;
+    if (
+      (!ts.isIdentifier(property.name) && !ts.isStringLiteralLike(property.name)) ||
+      property.name.text !== key
+    )
+      continue;
+    if (ts.isPropertyAssignment(property)) return property.initializer;
+    if (ts.isShorthandPropertyAssignment(property)) return property.name;
+    return null;
+  }
+}
+
+/**
+ * Record HTTP destinations with usable origins and omit credentials, queries, and fragments.
+ */
+function address(input: string | undefined, base?: string): string | undefined {
+  if (!input || (!base && !/^https?:\/\//i.test(input)) || input.startsWith("//")) return;
+  try {
+    const url = new URL(input, base);
+    if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password)
+      return (url.origin + url.pathname).replaceAll("%7Bparam%7D", "{param}");
+  } catch {
+    return;
+  }
+}
+
+/**
+ * Recognize Got's default export and the defaults of an explicitly extended instance.
+ */
+function got(
+  c: TypeScriptContext,
+  input: ts.Expression,
+  seen = new Set<ts.Node>(),
+): ts.CallExpression[] | undefined {
+  const node = requestExpression(c, input);
+  if (seen.has(node)) return;
+  seen.add(node);
+  const reference = c.imported(node);
+  if (reference?.module === "got" && reference.name === "default") return [];
+  if (
+    ts.isCallExpression(node) &&
+    ts.isPropertyAccessExpression(node.expression) &&
+    node.expression.name.text === "extend"
+  ) {
+    const parent = got(c, node.expression.expression, seen);
+    if (parent) return [node, ...parent];
+  }
+}
+
+/**
+ * Supported HTTP shorthand methods on a Got instance.
+ */
+const gotMethods = new Set(["get", "post", "put", "patch", "head", "delete"]);
+
+/**
+ * Extract outbound server HTTP calls and declarative SDK boundaries within the TypeScript program.
+ */
+export function serverHttpRules(c: TypeScriptContext, input?: unknown): TypeScriptRule {
+  const definitions = contracts(input);
+
+  /**
+   * Keep opaque destinations explicit and attach only independently established service ownership.
+   */
+  function emit(
+    node: ts.CallExpression,
+    method: string | undefined,
+    destination: string | undefined,
+    evidence: string,
+    targetServiceId?: string,
+  ) {
+    const verb = method && /^[A-Z]+$/i.test(method) ? method.toUpperCase() : "UNKNOWN";
+    c.fragment.requests.push({
+      from: c.owner(node).id,
+      protocol: "http",
+      method: verb,
+      address: verb !== "UNKNOWN" && destination ? destination : "{dynamic}",
+      serviceId: c.source(node).serviceId,
+      targetServiceId,
+      evidence,
+      ...c.location(node),
+    });
+    return true;
+  }
+
+  return {
+    id: "server-http",
+    /**
+     * Match imported clients and preserve runtime gaps when request options are opaque.
+     */
+    call(node) {
+      const callee = requestExpression(c, node.expression);
+      const access = ts.isPropertyAccessExpression(callee) ? callee : undefined;
+      const first = node.arguments[0];
+      const second = node.arguments[1];
+      const name = access?.name.text;
+      const direct = c.imported(callee);
+      const receiver = access && c.imported(access.expression);
+
+      for (const contract of definitions) {
+        const reference = contract.member === undefined ? direct : receiver;
+        if (
+          reference?.module !== contract.module ||
+          reference.name !== contract.export ||
+          (contract.member !== undefined && contract.member !== name)
+        )
+          continue;
+        const data = node.arguments[contract.argument ?? 0];
+        /**
+         * Read one contract property without inspecting unrelated request data.
+         */
+        const read = (property: string) => c.value(option(c, data, property) ?? undefined);
+        const serviceName = read(contract.serviceProperty);
+        const service = c.workspace.services.find((item) => item.name === serviceName);
+        const path = read(contract.pathProperty);
+        const method = contract.method ?? read(contract.methodProperty!);
+        return emit(
+          node,
+          method,
+          service && path && /^\/(?!\/)/.test(path) ? path.split(/[?#]/, 1)[0] : undefined,
+          "configured-http-contract",
+          service?.id,
+        );
+      }
+
+      const defaults = got(c, access && name && gotMethods.has(name) ? access.expression : callee);
+      if (defaults) {
+        const supplied = first && requestExpression(c, first);
+        const objectForm = supplied && ts.isObjectLiteralExpression(supplied);
+        const optionSources = [
+          ...(objectForm ? [first] : [second]),
+          ...defaults.flatMap((call) => [...call.arguments].reverse()),
+        ];
+        /**
+         * Apply per-call overrides ahead of defaults from the newest extended client.
+         */
+        const setting = (key: string) => {
+          for (const source of optionSources) {
+            const value = option(c, source, key);
+            if (value !== undefined) return value;
+          }
+        };
+        const prefix = setting("prefixUrl");
+        const base = c.value(prefix ?? undefined);
+        const method = setting("method");
+        const verb =
+          name && gotMethods.has(name)
+            ? name
+            : method === undefined
+              ? "GET"
+              : c.value(method ?? undefined);
+        const path = c.value(objectForm ? (setting("url") ?? undefined) : first);
+        const destination =
+          prefix !== undefined && base === undefined
+            ? undefined
+            : base
+              ? path && !path.startsWith("/") && !/^[a-z][\w+.-]*:/i.test(path)
+                ? address(path, base.replace(/\/+$/, "") + "/")
+                : undefined
+              : address(path);
+        return emit(node, verb, destination, "got-request");
+      }
+
+      if (
+        (direct?.module === "undici" && direct.name === "request") ||
+        (receiver?.module === "undici" && receiver.name === "*" && name === "request")
+      ) {
+        const method = option(c, second, "method");
+        const body = option(c, second, "body");
+        const verb =
+          method !== undefined
+            ? c.value(method ?? undefined)
+            : body === undefined || body?.kind === ts.SyntaxKind.NullKeyword
+              ? "GET"
+              : body && ts.isStringLiteralLike(body)
+                ? body.text
+                  ? "PUT"
+                  : "GET"
+                : undefined;
+        const destination =
+          option(c, second, "dispatcher") === undefined ? address(c.value(first)) : undefined;
+        return emit(node, verb, destination, "undici-request");
+      }
+
+      const instance = access && name === "request" && requestExpression(c, access.expression);
+      if (instance && ts.isNewExpression(instance)) {
+        const constructor = c.imported(instance.expression);
+        if (constructor?.module === "undici" && ["Client", "Pool"].includes(constructor.name)) {
+          const origin = address(c.value(instance.arguments?.[0]));
+          const path = c.value(option(c, first, "path") ?? undefined);
+          return emit(
+            node,
+            c.value(option(c, first, "method") ?? undefined),
+            origin && path && /^\/(?!\/)/.test(path) ? address(path, origin) : undefined,
+            "undici-client-request",
+          );
+        }
+      }
+    },
+  };
+}

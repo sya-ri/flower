@@ -34,7 +34,7 @@ Install the required add-ons and put their executables on PATH. From a source ch
 
 Run language and syntax analyzers before framework overlays. The TypeScript executable selects plain script inputs; the JSX executable adds JSX / TSX support through the shared compiler backend. JSX inputs also include imported plain scripts so symbol references remain connected. Run protocol resolvers after every analyzer; the coordinator handles this ordering. Explicit project roots override discovery hints. Services describe deployed boundaries and do not have to match package boundaries.
 
-Use `includeFiles: ["generated/routes.ts"]` to select exact source files that Git ignores. Generate them with the target project's matching tool version before analysis; FLOWer does not run generators. Exclusions, extension selection, file-size limits, and workspace boundaries still apply. Missing files remain visible as source-read diagnostics.
+Use `includeFiles: ["generated/routes.ts", ".flower/helpers.ts"]` to select exact source files that Git ignores or that live under a dot directory. Generate files with the target project's matching tool version before analysis. Exclusions, extension selection, file-size limits, and workspace boundaries still apply. Missing files remain visible as source-read diagnostics. TypeScript discovers metadata such as `.flower/tsconfig.emit.json` independently of source selection. Explicit `exclude` globs apply to package manifests and compiler configuration in Git and non-Git workspaces.
 
 An add-on's discovery hints can supply `testPatterns` for its ecosystem. Add workspace-specific test globs with the same configuration key. Set `includeTests: true` to disable test exclusions while retaining ordinary `exclude` globs. The snapshot records the effective selection for `freshness`.
 
@@ -53,6 +53,63 @@ Source callback inputs follow captured call arguments, defaults, immutable objec
 Runtime discriminant guards narrow captured object alternatives. Direct property assignments retain callback candidates, while unknown overrides remain gaps. Private native Set registrations connect possible listener callbacks to iteration; escaping collections do not establish a complete registration set.
 
 Commands run without a shell. Because configuration can name executables, execution requires `--allow-addons`. Inspect the configured commands before enabling them. The core never executes analyzed application code or build configuration.
+
+Each executable analyzer invocation has a 120-second limit. Set `timeoutMs` in its `addons` entry to change the limit for discovery and analysis requests. Use `flower analyze --progress` to follow phases and add-on progress on stderr while stdout retains the JSON summary. Library callers can pass `onProgress(message)` to `analyze`. Synchronous in-process work runs on the caller's thread, so use an executable add-on for a process-level time limit.
+
+## Compose TypeScript rules
+
+Select installed rules, declaration providers, and compiler libraries inside a single TypeScript adapter to share compiler programs and source analysis. Each repeatable `--rules`, `--declarations`, or `--libraries` argument selects a `module#export`. Use an absolute JavaScript filename or a filename relative to the analyzed workspace when package resolution is unavailable. To run from a checkout on Windows, invoke `node` and pass the absolute path of `addons/typescript/dist/cli.js` before those arguments.
+
+```json
+{
+  "addons": [
+    {
+      "id": "typescript",
+      "command": [
+        "flower-typescript",
+        "--rules",
+        "/tools/flower/addons/express/dist/index.js#expressRules",
+        "--rules",
+        "/tools/flower/addons/axios/dist/index.js#axiosRules",
+        "--rules",
+        "/tools/flower/addons/fetch/dist/index.js#serverHttpRules",
+        "--declarations",
+        "/tools/flower/addons/node/dist/index.js#nodeDeclarations",
+        "--rule-options",
+        ".flower/http.json"
+      ],
+      "extensions": [".ts", ".tsx", ".js", ".jsx"],
+      "discovery": true,
+      "timeoutMs": 300000
+    }
+  ],
+  "resolvers": [{ "protocol": "http", "command": ["flower-http"] }],
+  "services": [{ "name": "inventory", "root": "services/inventory" }]
+}
+```
+
+The rule selections load trusted analyzer modules. `--rule-options` reads JSON keyed by the exact `module#export` string and passes each selected value to that rule factory. Omit this flag when the rules use their defaults.
+
+## Server HTTP clients
+
+The `fetch` executable includes recognition of Got calls, verb shortcuts, and `extend({ prefixUrl })`, as well as Undici's `request` and `Client` or `Pool` requests. A composed adapter can select `serverHttpRules` for these server clients, `fetchRules` for global `fetch`, and `axiosRules` for Axios. Select the HTTP resolver and configure service addresses to link known HTTP origins to captured routes. Opaque options and destinations remain visible as boundary evidence.
+
+To model a request through a client SDK, supply an array of contracts to `serverHttpRules` in the rule options file. This example models the imported `client.post({ service, path })` call. The `service` value must match a configured service name, and `path` must start with `/`. Set either a fixed `method` or a `methodProperty` to read the verb at the call site. `argument` defaults to `0`, and omitting `member` matches a call to the export itself.
+
+```json
+{
+  "/tools/flower/addons/fetch/dist/index.js#serverHttpRules": [
+    {
+      "module": "example-transport",
+      "export": "client",
+      "member": "post",
+      "serviceProperty": "service",
+      "pathProperty": "path",
+      "method": "POST"
+    }
+  ]
+}
+```
 
 ## Available packages
 
@@ -161,7 +218,16 @@ Hono middleware aliases and `createMiddleware` bodies retain their handler depen
 The executable receives a UTF-8 JSON object on stdin and writes one JSON object on stdout. Logs belong on stderr. Each process has a 120-second timeout and a 64 MiB response limit.
 
 ```ts
-const request = { protocolVersion: 1, root, projects, services, files, previous };
+const request = {
+  protocolVersion: 1,
+  root,
+  projects,
+  services,
+  files,
+  previous,
+  exclude,
+  progress,
+};
 const response = {
   protocolVersion: 1,
   analysis: { nodes, edges, requests, diagnostics, unresolved, analyzedFiles },
@@ -176,11 +242,11 @@ Kinds are `screen`, `entrypoint`, `api`, `function`, `store`, `external`, and `b
 
 Generic language-level unresolved calls may set `fallback: true`. A later overlay can replace these records by claiming the same source occurrence. Leave this flag unset for explicit framework or protocol failures, which remain visible even when partial evidence exists at that location.
 
-The TypeScript add-on resolves workspace package exports back to captured source when an explicit compiler emit directory and source root establish the mapping. Destructured members of statically typed module namespaces retain their declaration identities, including literal dynamic imports and re-exports. Declaration output, imported target modules, and target build scripts do not execute. Resolved ECMAScript built-ins are counted in `STANDARD_LIBRARY_CALLS` diagnostics rather than listed as missing application callees; callback dependencies remain in the graph. Unmodeled platform and library operations remain unresolved.
+The TypeScript add-on resolves workspace declaration exports back to captured source using the compiler's emit directory and source root. If `rootDir` is omitted, FLOWer takes the common directory of the selected non-declaration compiler inputs, or the configuration directory for a composite project. Name-only package lookup requires a unique workspace package. Destructured members of statically typed module namespaces retain their declaration identities, including literal dynamic imports and re-exports. Declaration output, imported target modules, and target build scripts do not execute. Resolved ECMAScript built-ins are counted in `STANDARD_LIBRARY_CALLS` diagnostics rather than listed as missing application callees; callback dependencies remain in the graph. Unmodeled platform and library operations remain unresolved.
 
 Awaited native `Promise.all` can preserve literal array positions through nested destructuring. A captured export can retain its local implementation or a callable provided by a selected library declaration. Local wrappers with the same name, variable import targets, and unknown tuple positions keep their uncertainty. The TanStack add-on follows source `fetch` handlers forwarded through the official [server entry wrapper](https://tanstack.com/start/latest/docs/framework/react/guide/server-entry-point).
 
-When `discovery: true` is configured, the executable first receives `{ protocolVersion: 1, action: 'discover', root }`. Return `{ protocolVersion: 1, discovery: { projects, exclude, testPatterns } }` with any applicable hints. Discovery must avoid executing target configuration.
+When `discovery: true` is configured, the executable first receives `{ protocolVersion: 1, action: 'discover', root, exclude }`. Return `{ protocolVersion: 1, discovery: { projects, exclude, testPatterns } }` with any applicable hints. Apply the optional workspace `exclude` globs to metadata enumeration. When an analysis request includes `progress: true`, send progress messages to stderr and continue to reserve stdout for the JSON response. Discovery must avoid executing target configuration.
 
 `serveAnalyzer(adapter)` implements executable framing for an in-process `LanguageAdapter`. Its `discover` method is optional. TypeScript framework add-ons can implement `TypeScriptRuleFactory` from the TypeScript add-on, reusing compiler symbols while keeping framework knowledge outside the core.
 
