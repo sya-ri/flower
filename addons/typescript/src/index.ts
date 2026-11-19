@@ -875,15 +875,44 @@ export function createTypeScriptAdapter(
       };
 
       /**
+       * Completed effective types are reused unless their inference was cut short by a cycle.
+       */
+      const effectiveTypes = new Map<ts.Node, ts.Type | undefined>();
+
+      /**
+       * Count cycle cuts so a result that depended on an unfinished ancestor is not reused.
+       */
+      let effectiveTypeCycles = 0;
+
+      /**
        * Selected runtime declarations may replace another runtime's ambient any placeholder.
        * Source shadows and conflicting concrete declarations never participate in this fallback.
        */
       const effectiveType = (node: ts.Node, seen = new Set<ts.Node>()): ts.Type | undefined => {
+        if (effectiveTypes.has(node)) return effectiveTypes.get(node);
         const checker = checkers.get(node.getSourceFile());
         if (!checker) return;
         const original = checker.getTypeAtLocation(node);
-        if (!(original.flags & ts.TypeFlags.Any) || seen.has(node)) return original;
-        const visited = new Set([...seen, node]);
+        if (!(original.flags & ts.TypeFlags.Any)) return original;
+        if (seen.has(node)) {
+          effectiveTypeCycles++;
+          return original;
+        }
+        const cycles = effectiveTypeCycles;
+        const result = inferEffectiveType(node, original, checker, new Set([...seen, node]));
+        if (effectiveTypeCycles === cycles) effectiveTypes.set(node, result);
+        return result;
+      };
+
+      /**
+       * Refine an ambient any type through selected declarations, const initializers, members, and calls.
+       */
+      const inferEffectiveType = (
+        node: ts.Node,
+        original: ts.Type,
+        checker: ts.TypeChecker,
+        visited: Set<ts.Node>,
+      ): ts.Type | undefined => {
         if (ts.isIdentifier(node)) {
           let symbol = checker.getSymbolAtLocation(node);
           if (symbol && symbol.flags & ts.SymbolFlags.Alias)
