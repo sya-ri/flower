@@ -7,6 +7,7 @@ import { reactState } from "./state.ts";
 import { reactRef, reactRefs, refCurrentValues } from "./refs.ts";
 import { reactHocs } from "./hocs.ts";
 import { reactNavigation } from "./navigation.ts";
+import { unrenderedComponents } from "./unrendered.ts";
 import {
   createTypeScriptAdapter,
   walk,
@@ -261,6 +262,7 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
   const navigation = reactNavigation(c, hocs.routes, hocs.component, (node) =>
     hocs.resolve(node, props.members),
   );
+  const unrendered = unrenderedComponents(c);
 
   /**
    * Preserve potential callback execution and distinguish missing application targets from known hooks.
@@ -284,6 +286,12 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
 
   return {
     id: "react",
+    /**
+     * Calls inside components the analyzed sources never render are unreached code.
+     */
+    unreached(node) {
+      return unrendered.unreached(node);
+    },
     /**
      * Hook-returned function values retain their implementations when forwarded through source code.
      */

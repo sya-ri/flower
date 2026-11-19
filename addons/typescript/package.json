@@ -31,6 +31,10 @@
     "./callbacks": {
       "types": "./dist/types/callbacks.d.ts",
       "import": "./dist/callbacks.js"
+    },
+    "./references": {
+      "types": "./dist/types/references.d.ts",
+      "import": "./dist/references.js"
     }
   },
   "dependencies": {

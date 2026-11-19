@@ -245,6 +245,12 @@ export interface TypeScriptRule {
    * Contribute framework-proven values to source flow without introducing framework names here.
    */
   resolveValue?(node: ts.Node, path: readonly string[]): SourceValue[] | undefined;
+
+  /**
+   * Explain why the code holding an otherwise unresolved call never runs from the analyzed
+   * sources, so the call is reported as unreached code rather than as a resolution gap.
+   */
+  unreached?(node: ts.CallExpression): string | undefined;
 }
 
 /**
@@ -2184,7 +2190,18 @@ export function createTypeScriptAdapter(
                     (!callee || !sourceByPath.has(resolve(callee.getSourceFile().fileName)))
                   ? `external-library-call:${dependency.module}`
                   : "dynamic-call";
-              if (from)
+              const unreached =
+                reason === "dynamic-call" && ts.isCallExpression(node)
+                  ? rules.map((rule) => rule.unreached?.(node)).find(Boolean)
+                  : undefined;
+              if (unreached)
+                fragment.diagnostics.push({
+                  code: "UNREACHED_CALL",
+                  message: `${expression} (${unreached})`,
+                  file: source(node).path,
+                  line: location(node).line,
+                });
+              else if (from)
                 fragment.unresolved.push({
                   fallback: true,
                   from: from.id,

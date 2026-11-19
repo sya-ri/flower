@@ -3,6 +3,7 @@ import { nodeId } from "flower-code-analysis";
 import type { TypeScriptContext, TypeScriptRule } from "@flower-code-analysis/typescript";
 import { connectHandlers } from "@flower-code-analysis/typescript/rules";
 import { callbackInputs } from "@flower-code-analysis/typescript/callbacks";
+import { sourceReferences } from "@flower-code-analysis/typescript/references";
 
 /**
  * HTTP methods a route handler module can export.
@@ -20,6 +21,12 @@ const routeFile = /^route\.[cm]?[jt]sx?$/;
  * See https://nextjs.org/docs/app/api-reference/file-conventions/error.
  */
 const errorFile = /^(?:global-)?error\.[cm]?[jt]sx?$/;
+
+/**
+ * Directories whose modules the framework loads by file convention.
+ * See https://nextjs.org/docs/app/getting-started/project-structure.
+ */
+const entryDirectories = new Set(["app", "pages"]);
 
 /**
  * Convert an App Router directory path to an HTTP route path, or skip non-routable folders.
@@ -51,17 +58,39 @@ export function appRoutePath(segments: readonly string[]): string | undefined {
  */
 export function nextRules(c: TypeScriptContext): TypeScriptRule {
   const inputs = callbackInputs(c);
+  const references = sourceReferences(c);
+  /**
+   * Path segments of a module relative to its project root.
+   */
+  const projectSegments = (file: ts.SourceFile): string[] | undefined => {
+    const input = c.source(file);
+    const project = c.workspace.projects.find((item) => item.id === input.projectId);
+    const root = project && project.root !== "." ? `${project.root}/` : "";
+    return input.path.startsWith(root) ? input.path.slice(root.length).split("/") : undefined;
+  };
+
   /**
    * Path segments of a module below its project's `app` directory.
    */
   const appSegments = (file: ts.SourceFile): string[] | undefined => {
-    const input = c.source(file);
-    const project = c.workspace.projects.find((item) => item.id === input.projectId);
-    const root = project && project.root !== "." ? `${project.root}/` : "";
-    if (!input.path.startsWith(root)) return undefined;
-    const segments = input.path.slice(root.length).split("/");
+    const segments = projectSegments(file);
+    if (!segments) return undefined;
     const app = segments[0] === "app" ? 1 : segments[0] === "src" && segments[1] === "app" ? 2 : 0;
     return app ? segments.slice(app) : undefined;
+  };
+
+  /**
+   * Whether the framework may load a module by convention, so it can run without being imported.
+   */
+  const entryModule = (file: ts.SourceFile): boolean => {
+    const segments = projectSegments(file);
+    if (!segments) return true;
+    const top = segments[0] === "src" ? segments[1] : segments[0];
+    return (
+      segments.length === 1 ||
+      (segments[0] === "src" && segments.length === 2) ||
+      entryDirectories.has(top ?? "")
+    );
   };
 
   /**
@@ -168,6 +197,19 @@ export function nextRules(c: TypeScriptContext): TypeScriptRule {
      */
     call(node) {
       return inputs.call(node);
+    },
+
+    /**
+     * A component renders only from an entry module or a module importing it, so a component in a
+     * module that is neither never runs.
+     */
+    unreached(node) {
+      return references.enclosing(node, (component) => {
+        const file = component.name.getSourceFile();
+        return !entryModule(file) && !references.imported(file) && !references.referenced(component)
+          ? `component ${component.name.text} is outside the Next.js entry directories and no analyzed module imports it`
+          : undefined;
+      });
     },
   };
 }

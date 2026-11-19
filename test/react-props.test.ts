@@ -795,3 +795,35 @@ test("function children and props forwarded into hooks keep the callbacks JSX us
   const save = snapshot.nodes.find((node) => node.label === "save")!;
   assert.ok(snapshot.edges.some((edge) => edge.to === save.id && edge.file === "main.tsx"));
 });
+
+test("calls inside components nothing renders are unreached rather than unresolved", async (t) => {
+  const root = await sourceWorkspace({
+    "parts.tsx": [
+      "export function Trigger({onPress}:{onPress:()=>void}){return <button onClick={()=>onPress()}/>}",
+      "export const Toggle=({onFlip}:{onFlip:()=>void})=>{const flip=()=>onFlip();return <button onClick={flip}/>};",
+      "export function Routed({onLeave}:{onLeave:()=>void}){return <button onClick={()=>onLeave()}/>}",
+      "export {Trigger as Unused};",
+    ].join("\n"),
+    "page.tsx":
+      "export default function Page({onOpen}:{onOpen:()=>void}){return <button onClick={()=>onOpen()}/>}",
+    "routes.ts": "import {Routed} from './parts.tsx';export const routes=[Routed];",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  // A default export may be a framework entry, and a component passed as a value may render.
+  assert.deepEqual(snapshot.unresolved.map((item) => `${item.file}:${item.expression}`).sort(), [
+    "page.tsx:onOpen",
+    "parts.tsx:onLeave",
+  ]);
+  assert.deepEqual(
+    snapshot.diagnostics
+      .filter((item) => item.code === "UNREACHED_CALL")
+      .map((item) => `${item.line}:${item.message}`),
+    [
+      "1:onPress (component Trigger is never rendered or referenced)",
+      "2:onFlip (component Toggle is never rendered or referenced)",
+    ],
+  );
+});

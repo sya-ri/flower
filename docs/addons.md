@@ -143,6 +143,8 @@ Select `nextRules` from `flower-nextjs` in a composed TypeScript adapter to reco
 
 The default export of an `error.*` or `global-error.*` module receives the runtime's `reset` and `retry` callbacks, so calls to them become `runtime-callback-input` boundaries. The file convention establishes these inputs, so application annotations on the props are accepted. A callback input contract with an empty `providers` list expresses such a convention; destructured parameters supply their named members.
 
+Modules at the project root, directly under `src`, or below `app` or `pages` are entries the framework may load. A component in any other module that no analyzed module imports never renders, so calls inside it are `UNREACHED_CALL` diagnostics. Non-component functions there, such as scripts and tool configuration, stay possible roots.
+
 The HTTP resolver matches `{name+}` against one or more remaining segments and `{name*}` against zero or more. When a specific route and a catch-all route both match, the specific route wins.
 
 ## Gateway rewrites
@@ -228,6 +230,8 @@ Runtime callback inputs follow a rest parameter's elements, array destructuring 
 
 Composed TypeScript rules can expose source-backed function values with `resolveValue(node, path)`. The language adapter preserves their targets and supplying callers through ordinary source helpers. Hono uses this for registered middleware's `Next` function, and React uses it for hook-returned callbacks. Conflicting rule results do not establish a value.
 
+A rule can also implement `unreached(node)` to explain why the code holding an otherwise unresolved call never runs from the analyzed sources. The adapter asks only for calls it would record as `dynamic-call` gaps and reports an explained call as an `UNREACHED_CALL` diagnostic instead. React and Next.js use this for components that cannot render from the analyzed sources, because nothing there supplies their props or context. Only references in analyzed files count, so a component used only from excluded files, such as stories, is unreached.
+
 The optional Better Auth add-on recognizes documented `createAuthMiddleware` context operations. The Milkdown add-on recognizes previous-schema and node-view position callbacks, and renderers supplied by an unmodified imported preset schema. These rules require both a verified registration API and selected SDK declarations. SDK-shaped application props and customized or untraceable render functions remain unresolved. See the [Better Auth hook contract](https://better-auth.com/docs/concepts/hooks) and [Milkdown utility contracts](https://milkdown.dev/docs/api/utils).
 
 Captured Better Auth provider-map plugins retain SDK methods and earlier source overrides as inferred candidates in registration order. Opaque preceding plugins, mutated inputs, and mixed application invocations preserve gaps; a provider type alone does not establish a runtime implementation.
@@ -241,6 +245,8 @@ React Router `<Route>` paths become `screen` nodes connected to the components t
 Literal imports stored in `useState` can retain their captured component and forwarded callback props. Lazy initializers, direct updates, and previous-state identity returns contribute possible values. Unknown updater results and escaping setters preserve gaps; runtime object guards are required to exclude primitive states before reading component fields.
 
 A plain `useRef` object's `current` holds its initial value and every captured `ref.current = value` assignment in the declaring function; a ref used in any other way inside that function is left to the other ref rules. Array iteration callbacks also receive the elements of an array parameter whose every caller supplies an array literal, unless the function writes to the parameter. Omitted optional props use `valueAbsent` reference nodes, and an omission does not keep a usage from recording the callbacks other usages supply. Optional or guarded calls do not invent callback execution; an unguarded required callback still remains unresolved. Captured `useImperativeHandle` factories connect ref methods to source bodies, including callback refs, constant `current` aliases, and source assignments. Unsupported handle producers or overrides preserve their gaps. DOM iterators augment only compiler scopes that already select DOM declarations.
+
+Calls inside a capitalized component are `UNREACHED_CALL` diagnostics rather than gaps when other analyzed modules import its module but no analyzed identifier references the component except import and export specifiers. A component passed as a value, such as to a route table, stays reachable, and so do default exports, which a framework may load, and components of modules nothing imports, which may be runtime entries.
 
 Shared component definitions reference formal callback inputs. Contextual function nodes expose `callbackBinding`, `inputId`, `callOwnerId`, `bindingFile`, and `bindingLine` properties. To inspect a shared function's callback dependencies, trace its contextual bindings by `callOwnerId`; a definition-level traversal alone does not select a caller's prop value.
 

@@ -82,3 +82,30 @@ test("error boundary modules receive the runtime's recovery callbacks", async (t
     3,
   );
 });
+
+test("components in modules that are neither entries nor imported are unreached", async (t) => {
+  const root = await sourceWorkspace({
+    "src/app/page.tsx":
+      "export default function Page(){return null}export function Inline({onOpen}:{onOpen:()=>void}){onOpen();return null}",
+    "src/features/unused.tsx":
+      "export function Unused({onPick}:{onPick:()=>void}){return <button onClick={()=>onPick()}/>}",
+    "src/features/helper.ts": "export function run(task:()=>void){task()}",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([nextRules], [".ts", ".tsx"])],
+  });
+  // Entry modules and non-component functions stay possible roots.
+  assert.deepEqual(snapshot.unresolved.map((item) => `${item.file}:${item.expression}`).sort(), [
+    "src/app/page.tsx:onOpen",
+    "src/features/helper.ts:task",
+  ]);
+  assert.deepEqual(
+    snapshot.diagnostics
+      .filter((item) => item.code === "UNREACHED_CALL")
+      .map((item) => `${item.file}:${item.message}`),
+    [
+      "src/features/unused.tsx:onPick (component Unused is outside the Next.js entry directories and no analyzed module imports it)",
+    ],
+  );
+});
