@@ -94,3 +94,30 @@ test("workspace declarations follow inferred emit roots and exclude duplicate ch
   assert.ok(snapshot.provenance?.inputs.some((item) => item.file === ".flower/tsconfig.emit.json"));
   assert.ok(!snapshot.provenance?.inputs.some((item) => item.file.startsWith("copy/")));
 });
+
+test("a configured source size limit admits large generated inputs and records the selection", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": "export function start(){}",
+    "contract.json": JSON.stringify({ padding: "x".repeat(2 * 1024 * 1024) }),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const defaults = await discover(root, {}, [".ts", ".json"]);
+  assert.deepEqual(
+    defaults.files.map((file) => file.path),
+    ["main.ts"],
+  );
+  assert.ok(
+    defaults.diagnostics.some(
+      (item) => item.code === "FILE_TOO_LARGE" && item.file === "contract.json",
+    ),
+  );
+  const raised = await discover(root, { maxFileBytes: 4 * 1024 * 1024 }, [".ts", ".json"]);
+  assert.deepEqual(raised.files.map((file) => file.path).sort(), ["contract.json", "main.ts"]);
+  for (const value of [0, -1, 1.5, "1"])
+    assert.throws(() => parseConfig({ maxFileBytes: value }), /Invalid/);
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([])],
+    config: { maxFileBytes: 4 * 1024 * 1024 },
+  });
+  assert.equal(snapshot.provenance?.selection.maxFileBytes, 4 * 1024 * 1024);
+});

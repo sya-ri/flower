@@ -36,6 +36,8 @@ Run language and syntax analyzers before framework overlays. The TypeScript exec
 
 Use `includeFiles: ["generated/routes.ts", ".flower/helpers.ts"]` to select exact source files that Git ignores or that live under a dot directory. Generate files with the target project's matching tool version before analysis. Exclusions, extension selection, file-size limits, and workspace boundaries still apply. Missing files remain visible as source-read diagnostics. TypeScript discovers metadata such as `.flower/tsconfig.emit.json` independently of source selection. Explicit `exclude` globs apply to package manifests and compiler configuration in Git and non-Git workspaces.
 
+Discovery skips source files larger than 1 MiB and reports them as `FILE_TOO_LARGE` diagnostics. Set `maxFileBytes` to a larger byte count when generated inputs, such as API contracts, exceed this limit. The snapshot records a raised limit so `freshness` rediscovers the same inputs.
+
 An add-on's discovery hints can supply `testPatterns` for its ecosystem. Add workspace-specific test globs with the same configuration key. Set `includeTests: true` to disable test exclusions while retaining ordinary `exclude` globs. The snapshot records the effective selection for `freshness`.
 
 TypeScript uses each source scope's `tsconfig` compiler libraries, including explicit `lib` and `noLib` settings. Calls resolved to these declarations appear as `STANDARD_LIBRARY_CALLS` diagnostics rather than unknown application calls. Library implementations are not captured, and framework rules still extract HTTP or storage evidence before this classification. Dependency implementation files are never loaded through this mechanism.

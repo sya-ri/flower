@@ -108,6 +108,11 @@ export interface FlowerConfig {
   includeTests?: boolean;
 
   /**
+   * Largest source file read during discovery, in bytes; large generated contracts can raise it.
+   */
+  maxFileBytes?: number;
+
+  /**
    * Additional workspace-relative globs for test sources, ignored when tests are included.
    */
   testPatterns?: string[];
@@ -238,7 +243,9 @@ export function parseConfig(input: unknown): FlowerConfig {
     (input.exclude !== undefined && !strings(input.exclude)) ||
     (input.testPatterns !== undefined && !strings(input.testPatterns)) ||
     (input.includeFiles !== undefined && !strings(input.includeFiles)) ||
-    (input.includeTests !== undefined && typeof input.includeTests !== "boolean")
+    (input.includeTests !== undefined && typeof input.includeTests !== "boolean") ||
+    (input.maxFileBytes !== undefined &&
+      (!Number.isSafeInteger(input.maxFileBytes) || (input.maxFileBytes as number) <= 0))
   )
     throw new Error("Invalid FLOWer config");
   if (
@@ -445,6 +452,7 @@ export async function discover(
   const diagnostics: Diagnostic[] = [];
   const config = parseConfig(configInput ?? (await loadConfig(root)));
   const patterns = [...(config.exclude ?? [])];
+  const maxFileBytes = config.maxFileBytes ?? 1024 * 1024;
   if (!config.includeTests)
     patterns.push(
       "**/*.test.*",
@@ -522,10 +530,10 @@ export async function discover(
         });
         continue;
       }
-      if ((await stat(absolute)).size > 1024 * 1024) {
+      if ((await stat(absolute)).size > maxFileBytes) {
         diagnostics.push({
           code: "FILE_TOO_LARGE",
-          message: "Skipped source larger than 1 MiB",
+          message: `Skipped source larger than ${maxFileBytes} bytes; raise maxFileBytes to include it`,
           file: path,
         });
         continue;

@@ -16,7 +16,7 @@ Common graph <---- optional protocol resolvers
 
 Source projects and deployed services are independent scopes. Node identities refer to source definitions; edges retain the individual call-site span, extraction rule, and confidence. Entry points include screens, events, commands, jobs, and initialization code. Storage resources can include databases, files, and other persistent resources.
 
-The coordinator discovers generic input paths using Git's ignore handling or directory traversal. Analyzers select extensions and may provide ecosystem-specific ownership and exclusion hints. Explicit configuration overrides hints. Input capture rejects files outside the root and files larger than 1 MiB. `coverage` measures processed input files, not complete execution-path coverage.
+The coordinator discovers generic input paths using Git's ignore handling or directory traversal. Analyzers select extensions and may provide ecosystem-specific ownership and exclusion hints. Explicit configuration overrides hints. Input capture rejects files outside the root and files larger than `maxFileBytes` (1 MiB by default). `coverage` measures processed input files, not complete execution-path coverage.
 
 Language add-ons run first. Overlays can reference earlier node identities without duplicating definitions. Protocol resolvers run after all languages and overlays, allowing callers and destinations from different languages to share one graph. Analyzer-provided destination scopes constrain resolver matches. Unsupported protocols, unmapped origins, and ambiguous destinations produce unresolved boundary nodes; only confirmed integrations are classified as external.
 

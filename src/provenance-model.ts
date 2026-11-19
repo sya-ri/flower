@@ -90,6 +90,10 @@ export interface SnapshotProvenance {
      * Preserve whether default test exclusions were disabled during capture.
      */
     includeTests?: boolean;
+    /**
+     * Preserve a raised source size limit so freshness rediscovers the same large inputs.
+     */
+    maxFileBytes?: number;
   };
   /**
    * Source and configuration fingerprints supplied by the coordinator and optional analyzers.
@@ -149,6 +153,8 @@ export function validProvenance(value: unknown): value is SnapshotProvenance {
     strings(selection.exclude) &&
     strings(selection.includeFiles) &&
     (selection.includeTests === undefined || typeof selection.includeTests === "boolean") &&
+    (selection.maxFileBytes === undefined ||
+      (Number.isSafeInteger(selection.maxFileBytes) && (selection.maxFileBytes as number) > 0)) &&
     Array.isArray(p.analyzers) &&
     p.analyzers.every(
       (item) =>

@@ -97,6 +97,7 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
         exclude: config.includeTests ? exclude : [...exclude, ...testPatterns],
         includeFiles: config.includeFiles ?? [],
         includeTests: config.includeTests ?? false,
+        ...(config.maxFileBytes !== undefined ? { maxFileBytes: config.maxFileBytes } : {}),
       },
       adapters,
     ),

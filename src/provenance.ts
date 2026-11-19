@@ -202,6 +202,7 @@ export async function checkFreshness(snapshot: Snapshot, root: string, config?: 
       exclude: captured.selection.exclude,
       includeFiles: captured.selection.includeFiles,
       includeTests: captured.selection.includeTests,
+      maxFileBytes: captured.selection.maxFileBytes,
     },
     captured.selection.extensions,
   );
