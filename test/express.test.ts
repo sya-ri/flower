@@ -4,6 +4,8 @@ import { rm } from "node:fs/promises";
 import { analyze } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { expressRules } from "../addons/express/src/index.ts";
+import { fetchRules } from "../addons/fetch/src/index.ts";
+import { httpResolver } from "../addons/http/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
 test("Express expands chained routes, nested use arguments, and class-owned mounts", async (t) => {
@@ -229,4 +231,43 @@ app.get("/d", members.pick("d"), either(true), function d(req, res) { res.json({
       path,
     );
   }
+});
+
+test("Express routes passed on with next('route') link a request to each registration", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `import express from "express";
+const app = express();
+app.get(
+  "/items/:id",
+  (req, res, next) => (/^\\d+$/.test(req.params.id) ? next() : next("route")),
+  function byNumber(req, res) { res.json({}); },
+);
+app.get("/items/:id", function byName(req, res) { res.json({}); });
+app.get("/other/:id", function first(req, res) { res.json({}); });
+app.get("/other/:id", function second(req, res) { res.json({}); });
+`,
+    "client.ts": `export const item = (id: string) => fetch(\`/items/\${id}\`);
+export const other = (id: string) => fetch(\`/other/\${id}\`);
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([expressRules, fetchRules])],
+    resolvers: [httpResolver],
+  });
+  /** Captured API nodes registered for one path. */
+  const routes = (path: string) =>
+    snapshot.nodes.filter((node) => node.kind === "api" && node.endpoint?.path === path);
+  const item = snapshot.nodes.find((node) => node.label === "item")!;
+  assert.deepEqual(
+    routes("/items/:id").map((route) =>
+      snapshot.edges.some((edge) => edge.from === item.id && edge.to === route.id),
+    ),
+    [true, true],
+  );
+  assert.ok(
+    snapshot.unresolved.some(
+      (row) => row.expression.includes("/other/") && row.reason.startsWith("ambiguous-endpoint:"),
+    ),
+  );
 });

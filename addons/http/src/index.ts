@@ -60,6 +60,29 @@ function mostSpecific(routes: readonly GraphNode[]): GraphNode | undefined {
 }
 
 /**
+ * Registrations of one route in one file run in source order; when each but the last may
+ * pass the request on (`httpRoutePassing`), every registration can handle it.
+ */
+function passedOn(routes: readonly GraphNode[]): GraphNode[] | undefined {
+  const [first] = routes;
+  const pattern = routePattern(first.endpoint!.path);
+  if (
+    !routes.every(
+      (node) =>
+        node.serviceId === first.serviceId &&
+        node.file === first.file &&
+        node.endpoint!.method === first.endpoint!.method &&
+        routePattern(node.endpoint!.path) === pattern,
+    )
+  )
+    return;
+  const ordered = [...routes].sort((left, right) => left.line - right.line);
+  return ordered.slice(0, -1).every((node) => node.properties?.httpRoutePassing === true)
+    ? ordered
+    : undefined;
+}
+
+/**
  * Unbounded prefixes leave a suffix that cannot by itself establish a deployment or route.
  * A requested path is also partial when one of its segments has an unknown value; route
  * templates may spell parameters the same way, so only requests are read like this.
@@ -298,6 +321,17 @@ export function createHttpResolver(
             evidence: [
               rewriteEvidence,
               `${specific.endpoint!.path} is more specific than the other matching routes.`,
+            ]
+              .filter(Boolean)
+              .join(" "),
+          };
+        const passing = passedOn(candidates);
+        if (passing)
+          return {
+            targets: passing.map((node) => node.id),
+            evidence: [
+              rewriteEvidence,
+              "Earlier registrations of the route pass the request on to the next one.",
             ]
               .filter(Boolean)
               .join(" "),

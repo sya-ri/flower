@@ -308,6 +308,33 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
   }
 
   /**
+   * A handler calling `next("route")` passes the request on to the next route matching it.
+   */
+  function passesRoute(handlers: readonly ts.Expression[]): boolean {
+    return handlers
+      .flatMap((entry) => leaves(entry))
+      .some((handler) => {
+        const signature = handler && handlerSignature(handler);
+        const next = signature?.parameters[2];
+        const body = signature && "body" in signature ? signature.body : undefined;
+        if (!body || !next || signature!.parameters.length > 3) return false;
+        let found = false;
+        walk(body, (node) => {
+          if (
+            ts.isCallExpression(node) &&
+            ts.isIdentifier(node.expression) &&
+            c.binding(node.expression) === next &&
+            node.arguments.length === 1 &&
+            ts.isStringLiteralLike(node.arguments[0]) &&
+            node.arguments[0].text === "route"
+          )
+            found = true;
+        });
+        return found;
+      });
+  }
+
+  /**
    * Follow immutable aliases, readonly path constants, and type-only wrappers.
    */
   function unwrap(node: ts.Expression, seen = new Set<ts.Node>()): ts.Expression {
@@ -571,6 +598,7 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
       }
       for (const { app, method, alternatives, handlers, node } of routes) {
         rememberChain(handlers);
+        const passes = passesRoute(handlers);
         for (const { base, prefixKnown, parents } of ancestry(app.key)) {
           const scope = [...parents, { router: app.key, base, node, index: 0 }];
           for (const route of alternatives) {
@@ -591,7 +619,14 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
                 },
               ],
               endpoint: { protocol: "http", method, path },
-              ...(prefixKnown ? {} : { properties: { prefixKnown: false } }),
+              ...(prefixKnown && !passes
+                ? {}
+                : {
+                    properties: {
+                      ...(prefixKnown ? {} : { prefixKnown: false }),
+                      ...(passes ? { httpRoutePassing: true } : {}),
+                    },
+                  }),
             });
             connectRegistration(entry, handlers, node, "http-route-handler");
             const preceding: ts.Expression[] = [];
