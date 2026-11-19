@@ -121,6 +121,26 @@ export function libraryValueTarget(
   if (resolver) return resolver;
 
   /**
+   * A library factory call that produces a value directly. Stored bindings trace only these, since
+   * evaluating every assignment through value flow multiplies across ordinary mutable locals.
+   */
+  function producer(value: ts.Node): LibraryValue | undefined {
+    while (
+      ts.isParenthesizedExpression(value) ||
+      ts.isAsExpression(value) ||
+      ts.isNonNullExpression(value) ||
+      ts.isAwaitExpression(value)
+    )
+      value = value.expression;
+    if (!ts.isCallExpression(value) && !ts.isNewExpression(value)) return;
+    const candidate = c.libraryTarget(value.expression);
+    const factory =
+      c.dependency(value.expression) ??
+      (candidate?.properties?.standardLibrary !== true ? candidate : undefined);
+    return factory && { dependency: factory, expression: value };
+  }
+
+  /**
    * Follow SDK producers through captured source wrappers and immutable bindings.
    */
   function origin(value: ts.Node, seen = new Set<ts.Node>()): LibraryValue | undefined {
@@ -178,7 +198,7 @@ export function libraryValueTarget(
         !(declaration.parent.flags & ts.NodeFlags.Const)
       ) {
         const assigned = assignedValues(c, declaration);
-        const combined = assigned?.length && combine(assigned.map((item) => origin(item, seen)));
+        const combined = assigned?.length && combine(assigned.map(producer));
         if (combined) return combined;
       }
       if (declaration && ts.isParameter(declaration)) {
@@ -200,7 +220,7 @@ export function libraryValueTarget(
       ) {
         const field = c.declaration(value);
         const assigned = field && ts.isPropertyDeclaration(field) ? fieldValues(field) : undefined;
-        const combined = assigned?.length && combine(assigned.map((item) => origin(item, seen)));
+        const combined = assigned?.length && combine(assigned.map(producer));
         if (combined) return combined;
       }
       if (ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value))
