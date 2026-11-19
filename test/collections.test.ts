@@ -34,7 +34,8 @@ test("private native Set iterations retain captured listeners while escaped and 
 test("array iteration callbacks receive captured literal elements until the array can be written", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `function save(){}function finish(){}
-const steps=[{run:save},{run:finish}] as const;
+const extra=[{run:finish}];
+const steps=[{run:save},...(Math.random()>0.5?extra:[])] as const;
 export function all(){steps.forEach((step)=>step.run())}
 export function picked(){return steps.map(({run})=>run())}
 export function filtered(){steps.filter((step)=>step.run!==save).forEach((step)=>step.run())}

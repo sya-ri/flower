@@ -152,12 +152,26 @@ export function collectionRules(c: TypeScriptContext): TypeScriptRule {
       ts.isSatisfiesExpression(node)
     )
       node = node.expression;
-    if (ts.isArrayLiteralExpression(node))
-      return node.elements.some(
-        (element) => ts.isSpreadElement(element) || ts.isOmittedExpression(element),
-      )
-        ? undefined
-        : node.elements;
+    if (ts.isConditionalExpression(node)) {
+      // Each branch contributes possible elements, as in a feature-gated `...(flag ? [a] : [])`.
+      const yes = elements(node.whenTrue);
+      const no = elements(node.whenFalse);
+      return yes && no ? [...yes, ...no] : undefined;
+    }
+    if (ts.isArrayLiteralExpression(node)) {
+      const items: ts.Expression[] = [];
+      for (const element of node.elements) {
+        if (ts.isOmittedExpression(element)) return;
+        if (!ts.isSpreadElement(element)) {
+          items.push(element);
+          continue;
+        }
+        const spread = elements(element.expression);
+        if (!spread) return;
+        items.push(...spread);
+      }
+      return items;
+    }
     // Possible elements of a filtered or sliced array are the receiver's elements.
     if (
       ts.isCallExpression(node) &&
