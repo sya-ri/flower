@@ -1,6 +1,8 @@
 import ts from "typescript";
 import type { TypeScriptContext, TypeScriptRule } from "@flower-code-analysis/typescript";
 import type { ProtocolInput, SuppliedInputs } from "flower-code-analysis";
+import { walk } from "@flower-code-analysis/typescript";
+import { addHttpInput } from "@flower-code-analysis/fetch/request";
 
 /**
  * openapi-fetch exposes one uppercase method per HTTP verb on its client.
@@ -470,8 +472,58 @@ export function openapiFetchRules(context: TypeScriptContext): TypeScriptRule {
     };
   };
 
+  /**
+   * A transport option given as a function value, declaration, or immutable alias.
+   */
+  const transportFunction = (node: ts.Node): ts.SignatureDeclaration | undefined => {
+    if (ts.isFunctionLike(node)) return node;
+    if (!ts.isIdentifier(node)) return undefined;
+    const declaration = context.binding(node);
+    if (declaration && ts.isFunctionDeclaration(declaration)) return declaration;
+    const initializer =
+      declaration && ts.isVariableDeclaration(declaration) && declaration.initializer
+        ? unwrap(declaration.initializer)
+        : undefined;
+    return initializer && ts.isFunctionLike(initializer) ? initializer : undefined;
+  };
+
   return {
     id: "openapi-fetch",
+
+    /**
+     * A custom `fetch` option receives the Request each client call builds; the call sites record
+     * the destinations, so the transport sends to the client's runtime receiver.
+     */
+    prepare() {
+      for (const file of context.files)
+        walk(file, (node) => {
+          if (!isClientFactory(node) || !node.arguments[0]) return;
+          const transports = (context.values(node.arguments[0], ["fetch"]) ?? [])
+            .map((value) => (value.absent ? undefined : transportFunction(value.node)))
+            .filter((fn): fn is ts.SignatureDeclaration => !!fn?.parameters[0]);
+          if (!transports.length) return;
+          const receiver = context.addNode("external", "openapi-fetch::createClient fetch", node, {
+            id: `library:${context.source(node).projectId}:openapi-fetch:createClient fetch:${context.location(node).file}:${context.location(node).line}`,
+            runtime: "library",
+            layer: "library",
+            properties: {
+              sourceRole: "reference",
+              libraryModule: "openapi-fetch",
+              libraryExport: "createClient fetch",
+              requestAddressKnown: false,
+              endpointSelectionKnown: false,
+              implementationCaptured: false,
+            },
+          });
+          for (const transport of transports)
+            addHttpInput(context, transport.parameters[0].name, {
+              targetId: receiver.id,
+              inputKind: "request",
+              module: "openapi-fetch",
+              exported: "createClient fetch",
+            });
+        });
+    },
 
     /**
      * Record the declared operation path and supplied members without executing the client.

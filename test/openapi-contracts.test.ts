@@ -9,6 +9,7 @@ import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { openapiFetchRules } from "../addons/openapi-fetch/src/index.ts";
 import { openapiAdapter } from "../addons/openapi/src/index.ts";
 import { httpResolver } from "../addons/http/src/index.ts";
+import { fetchRules } from "../addons/fetch/src/index.ts";
 
 /**
  * A small synthetic contract with parameters, a referenced body schema, and nested array items.
@@ -146,4 +147,39 @@ test("openapi-fetch reports undeclared inputs and fully known unused parameters"
     list.undeclaredInputs.map((input) => `${input.location}:${input.name}`),
     ["query:typo"],
   );
+});
+
+test("a custom openapi-fetch transport forwards each client request to its runtime receiver", async (t) => {
+  const root = await sourceWorkspace({
+    "client.ts": [
+      "import createClient from 'openapi-fetch';",
+      "async function send(request:Request){const response=await fetch(request);return response}",
+      "export const client=createClient({baseUrl:process.env.API_URL,fetch:send});",
+      "export const plain=createClient({baseUrl:process.env.API_URL,fetch:(request)=>fetch(request)});",
+      "export function list(){return client.GET('/records',{params:{query:{page:1}}})}",
+    ].join("\n"),
+    "openapi.json": JSON.stringify(contract),
+  });
+  t.after(async () => {
+    assert.ok(root.startsWith(resolve(tmpdir())));
+    await rm(root, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([fetchRules, openapiFetchRules]), openapiAdapter],
+    resolvers: [httpResolver],
+  });
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.line}:${item.expression}`),
+    [],
+  );
+  // Each client has its own runtime receiver, reached by the request its transport forwards.
+  const receivers = snapshot.nodes.filter(
+    (node) =>
+      node.properties?.libraryExport === "createClient fetch" &&
+      node.properties.requestAddressKnown === false,
+  );
+  assert.equal(receivers.length, 2);
+  for (const receiver of receivers)
+    assert.equal(snapshot.edges.filter((edge) => edge.to === receiver.id).length, 1);
+  assert.ok(snapshot.edges.some((edge) => edge.evidence.startsWith("openapi-fetch-client")));
 });
