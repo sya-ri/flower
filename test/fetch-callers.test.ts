@@ -105,3 +105,45 @@ export function descend(){return nested({endpoint:'/items',q:'a'})}`,
   assert.equal(snapshot.unresolved.length, 2);
   assert.ok(snapshot.unresolved.every((item) => item.reason === "dynamic-address"));
 });
+
+test("conditional spreads keep request keys they cannot supply and curried factories bind their arguments", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({ name: "application", dependencies: { hono: "4.0.0" } }),
+    "api.ts": `import{Hono}from'hono';new Hono().patch('/mine',()=>new Response()).get('/docs',()=>new Response()).get('/v1/kinds/:kind',()=>new Response());`,
+    "main.ts": `type Req={method:string;endpoint:string;params?:object};
+declare function run(task:unknown,...args:unknown[]):void;
+function send({method,endpoint}:Req){return fetch(endpoint,{method})}
+export function update(flag?:boolean){return send({method:'PATCH',endpoint:'/mine',...(flag!==undefined?{params:{flag}}:{})})}
+export function page(tag?:string){return send({method:'GET',...(tag&&{params:{tag}}),endpoint:'/docs'})}
+export function unknown(flag:boolean){return send({method:'GET',endpoint:'/docs',...(flag?{endpoint:'/other'}:{})})}
+const kinds=({base}:{base:string})=>(kind:string)=>send({method:'GET',endpoint:\`\${base}/kinds/\${kind}\`});
+export function direct(kind:string){return kinds({base:'/v1'})(kind)}
+export function* worker(base:string){yield run(kinds({base}),'b')}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([honoRules, fetchRules])],
+    resolvers: [httpResolver],
+  });
+  for (const [label, path] of [
+    ["update", "PATCH /mine"],
+    ["page", "GET /docs"],
+    ["unknown", undefined],
+    ["direct", "GET /v1/kinds/:kind"],
+  ] as [string, string | undefined][]) {
+    const owner = snapshot.nodes.find((node) => node.label === label)!;
+    const reachable = trace(snapshot, owner.id, "down");
+    const routes = snapshot.nodes
+      .filter((node) => node.kind === "api" && reachable.nodes.has(node.id))
+      .map((node) => node.label);
+    assert.deepEqual(routes, path ? [path] : [], label);
+  }
+  // The factory result handed to an unknown runner keeps a request with the factory's input unknown.
+  assert.deepEqual(
+    snapshot.unresolved
+      .filter((item) => item.reason === "dynamic-address")
+      .map((item) => item.expression)
+      .sort(),
+    ["http:GET {dynamic}", "http:GET {origin}/kinds/{param}"],
+  );
+});

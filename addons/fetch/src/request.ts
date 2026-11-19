@@ -55,7 +55,18 @@ function property(
   if (ts.isObjectLiteralExpression(node)) {
     for (const member of [...node.properties].reverse()) {
       if (ts.isSpreadAssignment(member)) {
-        const value = property(c, member.expression, key, bindings, visited);
+        // Spreading a falsy operand adds no keys, so `...(flag && { key })` supplies only its right side.
+        const spread = requestExpression(c, member.expression, new Set(visited), bindings);
+        const value = property(
+          c,
+          ts.isBinaryExpression(spread) &&
+            spread.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+            ? spread.right
+            : member.expression,
+          key,
+          bindings,
+          visited,
+        );
         if (value !== null) return value;
         continue;
       }
@@ -73,6 +84,11 @@ function property(
     }
     return null;
   }
+  if (ts.isConditionalExpression(node))
+    return agreed(
+      c,
+      [node.whenTrue, node.whenFalse].map((branch) => property(c, branch, key, bindings, visited)),
+    );
   const declaration = c.binding(node);
   if (
     declaration &&
@@ -104,14 +120,26 @@ function property(
       supplied.set(parameter, node.arguments[index] ?? parameter.initializer),
     );
     // Every return must agree, as when a helper only drops an empty key from the same options.
-    const values = returned.map((value) => property(c, value, key, supplied, visited));
-    const [first] = values;
-    if (values.every((value) => value === first)) return first;
-    const literal = first ? c.value(first) : undefined;
-    return literal !== undefined && values.every((value) => value && c.value(value) === literal)
-      ? first
-      : undefined;
+    return agreed(
+      c,
+      returned.map((value) => property(c, value, key, supplied, visited)),
+    );
   }
+}
+
+/**
+ * Alternative values of one property establish it only when they are the same node or literal.
+ */
+function agreed(
+  c: TypeScriptContext,
+  values: readonly (ts.Expression | null | undefined)[],
+): ts.Expression | null | undefined {
+  const [first] = values;
+  if (values.every((value) => value === first)) return first;
+  const literal = first ? c.value(first) : undefined;
+  return literal !== undefined && values.every((value) => value && c.value(value) === literal)
+    ? first
+    : undefined;
 }
 
 /**
@@ -834,6 +862,16 @@ export function addFetchRequest(
       if (ts.isFunctionLike(parent)) return parent;
   };
   /**
+   * The function whose call returns this one, as with the inner function of `factory(base)(path)`.
+   */
+  const factoryOf = (owner: ts.SignatureDeclaration): ts.SignatureDeclaration | undefined => {
+    let returned: ts.Node = owner;
+    while (ts.isParenthesizedExpression(returned.parent)) returned = returned.parent;
+    if (ts.isArrowFunction(returned.parent) && returned.parent.body === returned)
+      return returned.parent;
+    if (ts.isReturnStatement(returned.parent)) return scope(returned.parent);
+  };
+  /**
    * Expand only unresolved values that actually depend on this caller's parameters.
    */
   const dependent = (
@@ -858,7 +896,10 @@ export function addFetchRequest(
         const binding = c.binding(value);
         const parameter = binding && ts.isBindingElement(binding) ? binding.parent.parent : binding;
         if (parameter && ts.isParameter(parameter)) {
-          if (parameter.parent === owner && !bindings.has(parameter)) {
+          if (
+            (parameter.parent === owner || parameter.parent === factoryOf(owner)) &&
+            !bindings.has(parameter)
+          ) {
             found = true;
             return;
           }
@@ -1001,6 +1042,28 @@ export function addFetchRequest(
       });
   };
   /**
+   * Skip parentheses around a call so its use as a callee can be checked.
+   */
+  const outermost = (node: ts.Node): ts.Node => {
+    let value = node;
+    while (ts.isParenthesizedExpression(value.parent)) value = value.parent;
+    return value;
+  };
+  /**
+   * A returned function escapes its captured call sites when some call of its factory hands the
+   * function on instead of invoking it, as in `run(factory(base))`.
+   */
+  const escapes = (owner: ts.SignatureDeclaration): boolean => {
+    const factory = factoryOf(owner);
+    return (
+      !!factory &&
+      c.callSites(factory).some((call) => {
+        const value = outermost(call);
+        return !ts.isCallExpression(value.parent) || value.parent.expression !== value;
+      })
+    );
+  };
+  /**
    * Source calls supply finite alternatives; recursion and unknown callers retain a request gap.
    */
   const collect = (
@@ -1012,7 +1075,7 @@ export function addFetchRequest(
     const input = requestInput(c, node.arguments[0], new Set(), bindings);
     const calls =
       owner && !seen.has(owner) && dependent(owner, bindings, chain) ? c.callSites(owner) : [];
-    if (input.runtimeProvided && calls.length) emit(bindings, chain);
+    if ((input.runtimeProvided || (owner && escapes(owner))) && calls.length) emit(bindings, chain);
     if (!calls.length || !owner) {
       emit(bindings, chain);
       return;
@@ -1026,6 +1089,19 @@ export function addFetchRequest(
       owner.parameters.forEach((parameter, index) =>
         supplied.set(parameter, call.arguments?.[index] ?? parameter.initializer),
       );
+      // Invoking a factory's result directly also supplies the factory's parameters.
+      const factory = factoryOf(owner);
+      let made: ts.Expression = call.expression;
+      while (ts.isParenthesizedExpression(made)) made = made.expression;
+      if (
+        factory &&
+        ts.isCallExpression(made) &&
+        !made.arguments.some(ts.isSpreadElement) &&
+        c.callSites(factory).includes(made)
+      )
+        factory.parameters.forEach((parameter, index) =>
+          supplied.set(parameter, made.arguments[index] ?? parameter.initializer),
+        );
       collect(scope(call), supplied, [...chain, call], new Set([...seen, owner]));
     }
   };
