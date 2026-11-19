@@ -74,20 +74,51 @@ export interface SourceValue {
 }
 
 /**
+ * Shared lookup stack for value and library resolution, which reenter each other.
+ * A result is reusable when every cycle it hit closed at its own frame or deeper.
+ */
+export interface ResolutionCycles {
+  /**
+   * Start a lookup and return its stack depth.
+   */
+  enter(): number;
+
+  /**
+   * Record that a reentrant lookup stopped at the active frame of the given depth.
+   */
+  cut(depth: number): void;
+
+  /**
+   * Finish a lookup and report whether its result is independent of its active ancestors.
+   */
+  leave(depth: number): boolean;
+}
+
+/**
  * Follow source inputs, object members, and factory returns without executing application code.
  */
 export function sourceValues(
   c: TypeScriptContext,
   frameworkValues: (node: ts.Node, path: readonly string[]) => SourceValue[] | undefined,
-  cacheable: () => boolean,
+  cycles: ResolutionCycles,
 ) {
   const callers = new Map<string, (ts.CallExpression | ts.NewExpression)[]>();
   const functions = new Map<string, ts.FunctionLikeDeclaration>();
   const indirect: (ts.CallExpression | ts.NewExpression)[] = [];
   const resolving = new Map<string, number>();
   const occurrences = new WeakMap<ts.Node, string>();
-  const resolved = new WeakMap<ts.Node, Map<string, SourceValue[] | undefined>>();
-  let stable = false;
+  let resolved = new WeakMap<ts.Node, Map<string, SourceValue[] | undefined>>();
+
+  /**
+   * Stack depth of each active identity and occurrence, used to locate the frame a cycle closes at.
+   */
+  const frames = new Map<string, number>();
+
+  /**
+   * Caller discovery invalidates earlier values; cached results belong to one caller generation.
+   */
+  let generation = 0;
+  let cachedGeneration = 0;
   const mutations = sourceMutations(c);
   const discriminantCache = new Map<ts.Node, SourceDiscriminant[]>();
 
@@ -559,25 +590,39 @@ export function sourceValues(
     }
     const memberKey = path.length ? JSON.stringify(path) : "";
     const identity = `${occurrence}:${memberKey}`;
-    const outermost = stable && resolving.size === 0 && cacheable();
     const cacheKey = awaited ? `await:${memberKey}` : memberKey;
-    let cache = outermost ? resolved.get(node) : undefined;
+    if (cachedGeneration !== generation) {
+      resolved = new WeakMap();
+      cachedGeneration = generation;
+    }
+    let cache = resolved.get(node);
     if (cache?.has(cacheKey)) return cache.get(cacheKey);
     const previousDepth = resolving.get(occurrence);
-    if (seen.has(identity) || (previousDepth !== undefined && path.length >= previousDepth)) return;
+    if (seen.has(identity) || (previousDepth !== undefined && path.length >= previousDepth)) {
+      cycles.cut(frames.get(seen.has(identity) ? identity : occurrence) ?? 0);
+      return;
+    }
     resolving.set(occurrence, path.length);
     seen.add(identity);
+    const frame = cycles.enter();
+    const previousFrame = frames.get(occurrence);
+    frames.set(identity, frame);
+    frames.set(occurrence, frame);
+    let result: SourceValue[] | undefined;
     try {
-      const result = resolveValue(node, path, seen, awaited);
-      if (outermost) {
-        if (!cache) resolved.set(node, (cache = new Map()));
-        cache.set(cacheKey, result);
-      }
+      result = resolveValue(node, path, seen, awaited);
       return result;
     } finally {
       seen.delete(identity);
+      frames.delete(identity);
+      if (previousFrame === undefined) frames.delete(occurrence);
+      else frames.set(occurrence, previousFrame);
       if (previousDepth === undefined) resolving.delete(occurrence);
       else resolving.set(occurrence, previousDepth);
+      if (cycles.leave(frame)) {
+        if (!cache) resolved.set(node, (cache = new Map()));
+        cache.set(cacheKey, result);
+      }
     }
   }
 
@@ -952,6 +997,7 @@ export function sourceValues(
         const calls = callers.get(target.id) ?? [];
         calls.push(node);
         callers.set(target.id, calls);
+        generation++;
       }
     });
   return {
@@ -960,6 +1006,10 @@ export function sourceValues(
      * Library resolution can reenter this solver and must avoid caching partial results.
      */
     resolving: () => resolving.size > 0,
+    /**
+     * Callers discovered so far; results computed under an older generation are stale.
+     */
+    generation: () => generation,
     connect,
     memberAlternatives,
     memberWrites,
@@ -1016,11 +1066,11 @@ export function sourceValues(
             if (calls.includes(call)) continue;
             calls.push(call);
             callers.set(target.id, calls);
+            generation++;
             changed = true;
           }
         }
       }
-      stable = true;
     },
   };
 }

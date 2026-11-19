@@ -4,7 +4,7 @@ export { invocationEvidence } from "./invocation.ts";
 import { workspaceModules } from "./modules.ts";
 import { libraryBoundary, libraryCallbacks } from "./libraries.ts";
 import { libraryValueTarget } from "./values.ts";
-import { sourceValues, type SourceValue } from "./flow.ts";
+import { sourceValues, type ResolutionCycles, type SourceValue } from "./flow.ts";
 import { reflectionRules } from "./reflection.ts";
 import { collectionRules } from "./collections.ts";
 import { completeFactoryReturns, frozenArgument } from "./rules.ts";
@@ -1489,10 +1489,52 @@ export function createTypeScriptAdapter(
         }
       };
       const resolvingLibraryValues = new Set<ts.Node>();
-      const libraryTargets = new WeakMap<ts.Node, GraphNode | undefined>();
+      const libraryTargets = new WeakMap<
+        ts.Node,
+        {
+          /**
+           * Caller generation in which the library target was resolved.
+           */
+          generation: number;
+
+          /**
+           * Library boundary selected for the value, if any.
+           */
+          result: GraphNode | undefined;
+        }
+      >();
+
+      /**
+       * Current caller generation of source value flow; negative while callers are still being indexed.
+       */
+      let valueGeneration = () => -1;
+      const resolutionLows: number[] = [];
+
+      /**
+       * Value flow and library lookups reenter each other, so they share one lookup stack.
+       */
+      const resolutionCycles: ResolutionCycles = {
+        enter: () => resolutionLows.push(Infinity) - 1,
+        /**
+         * Lower the current frame's link to the active frame where a cycle closed.
+         */
+        cut(depth) {
+          const last = resolutionLows.length - 1;
+          if (last >= 0) resolutionLows[last] = Math.min(resolutionLows[last], depth);
+        },
+        /**
+         * Pop a frame, propagate its lowest link to the caller, and accept it as a reusable result.
+         */
+        leave(depth) {
+          const low = resolutionLows.pop() ?? Infinity;
+          const last = resolutionLows.length - 1;
+          if (last >= 0) resolutionLows[last] = Math.min(resolutionLows[last], low);
+          return low >= depth;
+        },
+      };
+      const libraryFrames = new Map<ts.Node, number>();
       const dependencies = new WeakMap<ts.Node, GraphNode | undefined>();
       const ambientModules = new WeakMap<ts.TypeChecker, Set<string>>();
-      let stableCallers = false;
 
       /**
        * Preserve both the public export and its aliased declaration in the owning compiler scope.
@@ -1729,11 +1771,16 @@ export function createTypeScriptAdapter(
          * Selected SDK signatures identify callable values; app callback fields keep their uncertainty.
          */
         libraryTarget(node) {
-          const outermost =
-            stableCallers && resolvingLibraryValues.size === 0 && !flows.resolving();
-          if (outermost && libraryTargets.has(node)) return libraryTargets.get(node);
-          if (resolvingLibraryValues.has(node)) return;
+          const cached = libraryTargets.get(node);
+          if (cached && cached.generation === valueGeneration()) return cached.result;
+          if (resolvingLibraryValues.has(node)) {
+            resolutionCycles.cut(libraryFrames.get(node) ?? 0);
+            return;
+          }
           resolvingLibraryValues.add(node);
+          const frame = resolutionCycles.enter();
+          libraryFrames.set(node, frame);
+          let result: GraphNode | undefined;
           try {
             const checker = checkers.get(node.getSourceFile());
             if (!checker) return;
@@ -1744,7 +1791,7 @@ export function createTypeScriptAdapter(
               node.kind === ts.SyntaxKind.SuperKeyword && ts.isCallExpression(node.parent)
                 ? checker.getResolvedSignature(node.parent)
                 : type.getCallSignatures()[0];
-            const result =
+            result =
               signature || type.flags & ts.TypeFlags.Any
                 ? libraryValueTarget(
                     context,
@@ -1753,10 +1800,13 @@ export function createTypeScriptAdapter(
                     context.declarationProvider,
                   )
                 : undefined;
-            if (outermost) libraryTargets.set(node, result);
             return result;
           } finally {
             resolvingLibraryValues.delete(node);
+            libraryFrames.delete(node);
+            const generation = valueGeneration();
+            if (resolutionCycles.leave(frame) && generation >= 0)
+              libraryTargets.set(node, { generation, result });
           }
         },
         addNode,
@@ -1829,8 +1879,9 @@ export function createTypeScriptAdapter(
           );
           return new Set(signatures).size === 1 ? candidates[0] : undefined;
         },
-        () => resolvingLibraryValues.size === 0,
+        resolutionCycles,
       );
+      valueGeneration = flows.generation;
       stableConstantMember = flows.stableConstantMember;
       const rules = [
         reflectionRules(context),
@@ -1846,7 +1897,6 @@ export function createTypeScriptAdapter(
         }
       workspace.onProgress?.("TypeScript: indexing source call flow");
       flows.prepare();
-      stableCallers = true;
       let index = 0;
       for (const file of parsed.values()) {
         if (index++ % 25 === 0 || index === parsed.size)
