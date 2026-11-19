@@ -75,6 +75,7 @@ export function renderReport(
         <label class="grouping-control">表示単位<select id="grouping" aria-label="表示単位"><option value="service">サービス・アプリ</option><option value="project">プロジェクト</option></select></label>
         <label class="method-toggle"><input id="show-functions" type="checkbox">メソッドを表示</label>
         <label class="method-toggle"><input id="hide-disconnected" type="checkbox">つながりのない項目を隠す</label>
+        <label class="method-toggle"><input id="show-libraries" type="checkbox">ライブラリの呼び出しを表示</label>
         <p id="analysis-coverage" class="analysis-coverage"></p>
         <button id="explain-analysis" class="analysis-evidence-button" type="button">判定根拠を見る</button>
       </div>

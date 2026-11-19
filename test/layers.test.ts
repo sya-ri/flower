@@ -9,7 +9,7 @@ import { jsxAdapter } from "../addons/jsx/src/index.ts";
 import { webRules, scriptExtensions } from "./rules.ts";
 import { sourceWorkspace } from "./helpers.ts";
 import { layoutGraph, viewGroups } from "../src/viewer/layout.ts";
-import { projectView } from "../src/viewer/projection.ts";
+import { libraryNode, projectView } from "../src/viewer/projection.ts";
 
 test("configured depths place project scopes and resources in arbitrary lanes", async (t) => {
   const root = await sourceWorkspace({
@@ -42,6 +42,7 @@ test("configured depths place project scopes and resources in arbitrary lanes", 
     expanded: null,
     showFunctions: true,
     hideDisconnected: false,
+    showLibraries: true,
   });
   const layout = layoutGraph(view.groups, view.nodes, view.edges, 1440, snapshot.layers);
   const store = snapshot.nodes.find((node) => node.kind === "store")!;
@@ -78,4 +79,40 @@ test("JSX dialect inputs and component references belong to the optional JSX ana
   assert.equal(plain.nodes.length, 0);
   const jsx = await analyze(root, { adapters: [jsxAdapter] });
   assert.ok(jsx.edges.some((edge) => edge.evidence === "jsx-component-reference"));
+});
+
+test("library call boundaries are hidden from the view on request while remote APIs remain", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": "export function run(values: number[]) { return values.map((value) => value + 1); }",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  const library = snapshot.nodes.find(libraryNode)!;
+  const remote = {
+    ...library,
+    id: "remote-api",
+    label: "sdk::REST API",
+    properties: { ...library.properties, httpOrigin: "https://api.example" },
+  };
+  snapshot.nodes.push(remote);
+  snapshot.edges.push({
+    ...snapshot.edges.find((edge) => edge.to === library.id)!,
+    id: "remote-call",
+    to: remote.id,
+  });
+  /**
+   * Node IDs visible with or without library boundaries.
+   */
+  const shown = (showLibraries: boolean) =>
+    projectView(snapshot, viewGroups(snapshot, "service"), {
+      overview: false,
+      expanded: null,
+      showFunctions: true,
+      hideDisconnected: false,
+      showLibraries,
+    }).nodes.map((node) => node.id);
+  assert.ok(!shown(false).includes(library.id));
+  assert.ok(shown(false).includes(remote.id));
+  assert.ok(shown(true).includes(library.id));
+  assert.ok(snapshot.nodes.some((node) => node.id === library.id));
 });

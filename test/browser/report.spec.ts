@@ -12,7 +12,7 @@ import { renderReport } from "../../src/report.ts";
 import type { Snapshot } from "../../src/model.ts";
 import type { Position, BoundingBox12 } from "cytoscape";
 import { layoutGraph, viewGroups } from "../../src/viewer/layout.ts";
-import { projectView } from "../../src/viewer/projection.ts";
+import { libraryNode, projectView } from "../../src/viewer/projection.ts";
 
 /**
  * Temporary source workspace and generated reports owned by this browser-test worker.
@@ -506,6 +506,7 @@ test("group frames and collapsed summaries ignore hover and remain clickable", a
       expanded: null,
       showFunctions: false,
       hideDisconnected: false,
+      showLibraries: !data.nodes.some((node) => !libraryNode(node)),
     });
     const layout = layoutGraph(
       view.groups,
@@ -562,6 +563,7 @@ test("hover brings offscreen dependencies into view, keeps the pointer anchor, a
     expanded: null,
     showFunctions: false,
     hideDisconnected: false,
+    showLibraries: !hoverFixture.nodes.some((node) => !libraryNode(node)),
   });
   const layout = layoutGraph(
     view.groups,
@@ -608,4 +610,44 @@ test("reduced motion and interrupted hovers leave no queued movement", async ({ 
   await expect(graph).toHaveAttribute("data-hover-layout", "false");
   await expect(graph).toHaveAttribute("data-hover-motion", "idle");
   await expect(graph).toHaveAttribute("data-viewport", camera);
+});
+
+test("library call boundaries stay hidden until the settings option shows them", async ({
+  page,
+}) => {
+  const workspace = await sourceWorkspace({
+    "main.ts": "export function run(values: number[]) { return values.map((value) => value + 1); }",
+  });
+  try {
+    const analyzed = await analyze(workspace, { adapters: [createTypeScriptAdapter()] });
+    const library = analyzed.nodes.find(libraryNode)!;
+    const assets = {
+      script: await readFile("dist/assets/viewer.js", "utf8"),
+      style: await readFile("dist/assets/viewer.css", "utf8"),
+    };
+    await writeFile(join(workspace, "libraries.html"), renderReport(analyzed, assets));
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(pathToFileURL(join(workspace, "libraries.html")).href);
+    await expect(page.locator("html")).toHaveAttribute("data-ready", "true");
+    const entry = page.locator(`#graph-list button[data-node="${library.id}"]`);
+    await expect(entry).toHaveCount(0);
+    await page.getByRole("button", { name: "表示設定", exact: true }).click();
+    const option = page.getByRole("checkbox", { name: "ライブラリの呼び出しを表示", exact: true });
+    await expect(option).not.toBeChecked();
+    await option.check();
+    await page.keyboard.press("Escape");
+    await expect(entry).toHaveCount(1);
+    await page.getByRole("button", { name: "表示設定", exact: true }).click();
+    await option.uncheck();
+    await page.keyboard.press("Escape");
+    await expect(entry).toHaveCount(0);
+    await page.getByRole("combobox", { name: /検索/ }).fill(library.label);
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#graph")).toHaveAttribute("data-selected", library.id);
+    await expect(entry).toHaveCount(1);
+    expect(errors).toEqual([]);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
 });

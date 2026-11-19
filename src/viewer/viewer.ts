@@ -8,7 +8,7 @@ import {
   unresolvedInScope,
 } from "../graph.ts";
 import { layoutGraph, routeBelow, viewGroups, viewLayers } from "./layout.ts";
-import { primaryNode, projectView } from "./projection.ts";
+import { libraryNode, primaryNode, projectView } from "./projection.ts";
 import { createHoverLayout } from "./hover-layout.ts";
 import type {
   GraphEdge,
@@ -365,6 +365,11 @@ const connectedNodes = new Set(
 let hideDisconnected = false;
 
 /**
+ * Library call boundaries start hidden unless the report has nothing else to show.
+ */
+let showLibraries = !snapshot.nodes.some((node) => !libraryNode(node));
+
+/**
  * Immutable membership indexes are reused across selection and hover events.
  */
 const groupCache = new Map<string, ReturnType<typeof viewGroups>>();
@@ -633,6 +638,7 @@ function rebuild(fit = true) {
     focus: focusNode,
     showFunctions,
     hideDisconnected,
+    showLibraries,
   });
   element("empty-graph").hidden = visible.nodes.length > 0;
   const layout = layoutGraph(
@@ -810,7 +816,8 @@ function buildList(nodes: GraphNode[]) {
   for (const group of ordered) {
     const collapsed = overview && expandedListGroup !== group.id;
     const eligible = group.members.filter(
-      (node) => !hideDisconnected || connectedNodes.has(node.id),
+      (node) =>
+        (!hideDisconnected || connectedNodes.has(node.id)) && (showLibraries || !libraryNode(node)),
     );
     const hasPrimary = eligible.some(primaryNode);
     const matching = overview
@@ -1265,6 +1272,10 @@ function revealNode(id: string) {
     hideDisconnected = false;
     element<HTMLInputElement>("hide-disconnected").checked = false;
   }
+  if (!showLibraries && libraryNode(node)) {
+    showLibraries = true;
+    element<HTMLInputElement>("show-libraries").checked = true;
+  }
   if (overview) {
     if (!focusNode) {
       hoverLayout.restore(false);
@@ -1412,6 +1423,12 @@ element("hide-disconnected").addEventListener("change", () => {
   clearSelection();
   rebuild();
 });
+element("show-libraries").addEventListener("change", () => {
+  showLibraries = element<HTMLInputElement>("show-libraries").checked;
+  const node = snapshot.nodes.find((node) => node.id === pinned);
+  if (!showLibraries && node && libraryNode(node)) clearSelection();
+  rebuild();
+});
 element("grouping").addEventListener("change", () => {
   grouping = element<HTMLSelectElement>("grouping").value as "project" | "service";
   clearSelection();
@@ -1547,6 +1564,7 @@ element("graph").addEventListener("keydown", (event) => {
 });
 
 element<HTMLInputElement>("show-functions").checked = showFunctions;
+element<HTMLInputElement>("show-libraries").checked = showLibraries;
 setSidebar(innerWidth >= 900, false);
 rebuild();
 new ResizeObserver(() => {

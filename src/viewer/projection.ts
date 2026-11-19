@@ -10,6 +10,14 @@ export function primaryNode(node: GraphNode): boolean {
 }
 
 /**
+ * Package and platform call boundaries mark where application code ends. A boundary that names a
+ * network destination, such as an SDK's remote API, remains an integration.
+ */
+export function libraryNode(node: GraphNode): boolean {
+  return node.runtime === "library" && node.properties?.httpOrigin === undefined;
+}
+
+/**
  * Collapse unexpanded scopes before traversing implementations, retaining original evidence IDs.
  */
 export function projectView(
@@ -40,6 +48,11 @@ export function projectView(
      * Hide nodes without incoming or outgoing source relationships, including hidden methods.
      */
     hideDisconnected: boolean;
+
+    /**
+     * Show package and platform call boundaries; the snapshot retains them either way.
+     */
+    showLibraries: boolean;
   },
 ) {
   const connected = new Set(
@@ -48,7 +61,11 @@ export function projectView(
   const members = new Map(
     groups.map((group) => [
       group.id,
-      group.members.filter((node) => !options.hideDisconnected || connected.has(node.id)),
+      group.members.filter(
+        (node) =>
+          (!options.hideDisconnected || connected.has(node.id)) &&
+          (options.showLibraries || !libraryNode(node)),
+      ),
     ]),
   );
   const summaries = new Map<string, GraphNode[]>();
