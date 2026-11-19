@@ -839,10 +839,34 @@ export function sourceValues(
         );
       }
     }
+    if (
+      ts.isBinaryExpression(node) &&
+      (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
+        node.operatorToken.kind === ts.SyntaxKind.BarBarToken)
+    ) {
+      // An absent left operand falls through to the right operand.
+      const left = resolve(node.left, path, visited, awaited);
+      const right = left && resolve(node.right, path, visited, awaited);
+      return left && right
+        ? [
+            ...left.filter((value) => !(value.absent && (value.absentPath ?? 0) === path.length)),
+            ...right,
+          ]
+        : undefined;
+    }
     if (ts.isPropertyAccessExpression(node)) {
       const values = resolve(node.expression, [node.name.text, ...path], visited);
       const target = !path.length && !memberWrites(node) && c.target(node);
-      return values ?? (target ? [{ node, target }] : undefined);
+      if (values ?? target) return values ?? [{ node, target: target as GraphNode }];
+      // A static name can select a member whose computed key evaluates to it; static members that
+      // ordinary resolution rejected, such as ones replaced by captured writes, stay unresolved.
+      const computed = memberWrites(node)
+        ? []
+        : evaluator.members(node.expression, node.name, new Map(), true);
+      const resolved = computed.map((value) => resolve(value, path, visited, awaited));
+      return computed.length && resolved.every((value) => value !== undefined)
+        ? resolved.flatMap((value) => value!)
+        : undefined;
     }
     if (ts.isElementAccessExpression(node)) {
       // Static evaluation marks unknown template parts as `{param}`; such a key is not exact.
@@ -850,9 +874,10 @@ export function sourceValues(
       if (key !== undefined && !key.includes("{param}"))
         return resolve(node.expression, [key, ...path], visited);
       // A computed key derived from the same inputs as a computed member selects that member.
-      const values = node.argumentExpression
-        ? evaluator.members(node.expression, node.argumentExpression)
-        : [];
+      const values =
+        node.argumentExpression && !memberWrites(node)
+          ? evaluator.members(node.expression, node.argumentExpression)
+          : [];
       const resolved = values.map((value) => resolve(value, path, visited, awaited));
       return values.length && resolved.every((value) => value !== undefined)
         ? resolved.flatMap((value) => value!)

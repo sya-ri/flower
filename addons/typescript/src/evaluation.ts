@@ -538,10 +538,16 @@ export function evaluation(c: TypeScriptContext) {
    */
   function members(
     receiver: ts.Node,
-    key: ts.Expression,
+    key: ts.Expression | ts.MemberName,
     environment: Environment = new Map(),
+    computedOnly = false,
   ): ts.Node[] {
-    const wanted = term(key, environment);
+    const wanted =
+      ts.isIdentifier(key) && ts.isPropertyAccessExpression(key.parent) && key.parent.name === key
+        ? text(key.text)
+        : ts.isPrivateIdentifier(key)
+          ? undefined
+          : term(key, environment);
     if (!wanted) return [];
     /**
      * Values assigned to the wanted key within one object-producing expression.
@@ -565,9 +571,10 @@ export function evaluation(c: TypeScriptContext) {
             continue;
           const name = ts.isComputedPropertyName(property.name)
             ? term(property.name.expression, scope)
-            : ts.isIdentifier(property.name) ||
-                ts.isStringLiteralLike(property.name) ||
-                ts.isNumericLiteral(property.name)
+            : !computedOnly &&
+                (ts.isIdentifier(property.name) ||
+                  ts.isStringLiteralLike(property.name) ||
+                  ts.isNumericLiteral(property.name))
               ? text(property.name.text)
               : undefined;
           if (name && same(name, wanted))
