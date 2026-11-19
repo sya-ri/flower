@@ -710,3 +710,27 @@ export default withRouter(Page);
     "page.tsx:@types/history::History.replace",
   ]);
 });
+
+test("functions supplied through connect receive the arguments of calls made through props", async (t) => {
+  const root = await sourceWorkspace({
+    "panel.tsx": `import React from "react";
+import { connect } from "react-redux";
+function finish() {}
+const mapDispatchToProps = (dispatch) => ({
+  save: (value, onDone) => { dispatch({ type: "save", value }); onDone(); },
+});
+class Panel extends React.Component { render() { this.props.save(1, finish); return null; } }
+export default connect(null, mapDispatchToProps)(Panel);
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules], [".tsx"])],
+  });
+  assert.deepEqual(
+    snapshot.unresolved.map((row) => `${row.line}:${row.expression}`),
+    [],
+  );
+  const finish = snapshot.nodes.find((node) => node.label === "finish")!;
+  assert.ok(snapshot.edges.some((edge) => edge.line === 5 && edge.to === finish.id));
+});

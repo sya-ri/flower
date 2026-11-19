@@ -289,6 +289,12 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
       const state = states.resolveValue?.(node, path);
       if (state !== undefined) return state;
       if (path.length) return;
+      // A prop a wrapper or JSX caller supplies, so calls through it reach the supplied function.
+      if (ts.isPropertyAccessExpression(node) || ts.isIdentifier(node)) {
+        const injected = hocs.resolve(node, props.members);
+        if (injected?.length)
+          return injected.map((value) => ({ node, target: value.target, origin: value.origin }));
+      }
       const declaration = c.binding(node);
       const tuple =
         declaration &&
