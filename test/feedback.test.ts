@@ -135,6 +135,12 @@ const client = () => {
   return shared;
 };
 export function cached() { return client().run(); }
+let task: ReturnType<typeof create> | undefined;
+const current = () => {
+  if (!task) task = create(1);
+  return task;
+};
+export function reused() { current().pipe(2); }
 export function dynamic(value) { return value.run(); }`,
     "node_modules/example-task/package.json":
       '{"name":"example-task","version":"1","types":"types.d.ts"}',
@@ -173,6 +179,16 @@ export function create(value: number): Task;`,
     snapshot.unresolved.some(
       (row) =>
         row.expression === "client().run" && row.reason === "missing-dependency-types:missing-task",
+    ),
+  );
+  const reused = snapshot.nodes.find((node) => node.label === "reused")!;
+  assert.ok(
+    snapshot.edges.some(
+      (edge) =>
+        edge.from === reused.id &&
+        snapshot.nodes.some(
+          (node) => node.id === edge.to && node.label === "example-task::Task.pipe",
+        ),
     ),
   );
   assert.ok(

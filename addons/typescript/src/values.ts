@@ -1,6 +1,7 @@
 import ts from "typescript";
 import type { GraphNode } from "flower-code-analysis";
 import type { TypeScriptContext, TypeScriptDeclarations } from "./index.ts";
+import { assignedValues } from "./assignments.ts";
 
 /**
  * An external value keeps the source occurrence of its supplying import or factory.
@@ -169,6 +170,17 @@ export function libraryValueTarget(
         declaration.initializer
       )
         return origin(declaration.initializer, seen);
+      // A lazily assigned binding keeps a producer that every plain assignment shares.
+      if (
+        declaration &&
+        ts.isVariableDeclaration(declaration) &&
+        ts.isVariableDeclarationList(declaration.parent) &&
+        !(declaration.parent.flags & ts.NodeFlags.Const)
+      ) {
+        const assigned = assignedValues(c, declaration);
+        const combined = assigned?.length && combine(assigned.map((item) => origin(item, seen)));
+        if (combined) return combined;
+      }
       if (declaration && ts.isParameter(declaration)) {
         const values = c.values(value);
         const origins = values
