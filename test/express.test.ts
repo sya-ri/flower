@@ -233,6 +233,32 @@ app.get("/d", members.pick("d"), either(true), function d(req, res) { res.json({
   }
 });
 
+test("Express next calls in handlers a factory returns as an array reach the following handler", async (t) => {
+  const root = await sourceWorkspace({
+    "middleware.ts": `export function check(code = 0) { return (req, res, next) => (code ? next() : next(new Error("x"))); }
+export const validate = () => [check(0)];
+export const both = () => [check(1), (req, res, next) => next()];
+`,
+    "main.ts": `import express from "express";
+import * as middleware from "./middleware";
+const router = express.Router();
+router.route("/a").get(middleware.validate(), function a(req, res) { res.json({}); });
+router.get("/b", ...middleware.both(), function b(req, res) { res.json({}); });
+export default router;
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([expressRules])] });
+  assert.deepEqual(
+    snapshot.unresolved.map((row) => `${row.line}:${row.expression}`),
+    [],
+  );
+  const order = snapshot.edges
+    .filter((edge) => edge.evidence === "express-next-registration-order")
+    .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)!.label);
+  assert.ok(order.includes("a") && order.includes("b"), order.join(", "));
+});
+
 test("Express routes passed on with next('route') link a request to each registration", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `import express from "express";

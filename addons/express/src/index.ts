@@ -453,9 +453,14 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
     const spread = ts.isSpreadElement(input);
     const node = unwrap(spread ? input.expression : input);
     if (seen.has(node) || ts.isOmittedExpression(node)) return [undefined];
-    if (!ts.isArrayLiteralExpression(node)) return [spread ? undefined : input];
+    // A factory whose only return is an array literal supplies that array's elements in order.
+    const returned = ts.isCallExpression(node)
+      ? completeFactoryReturns(factoryImplementation(node.expression))
+      : undefined;
+    const array = returned?.length === 1 ? unwrap(returned[0]) : node;
+    if (!ts.isArrayLiteralExpression(array)) return [spread ? undefined : input];
     seen.add(node);
-    const elements = node.elements.flatMap((element) => leaves(element, seen));
+    const elements = array.elements.flatMap((element) => leaves(element, seen));
     seen.delete(node);
     return elements;
   }
