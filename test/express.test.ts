@@ -184,3 +184,49 @@ app.get("/items", auth({ optional: true }), function handle(req, res) { res.json
     ),
   );
 });
+
+test("Express registrations expand curried factories, spread arrays, and conditional handlers", async (t) => {
+  const root = await sourceWorkspace({
+    "middleware.ts": `const check = (field) => (req, res, next) => { req.get(field); next(); };
+const finish = (req, res, next) => next();
+const choose = (optional) => (field) => optional ? [check(field), finish] : [finish];
+export const optional = choose(true);
+export const nested = (options) => (field) => [check(field), finish];
+export const shared = () => [check("shared"), finish];
+export const collected = (fields) => {
+  const handlers = [];
+  fields.forEach((field) => handlers.push(check(field)));
+  return [...handlers, ...shared(), finish];
+};
+export const members = { pick: (field) => [check(field), finish] };
+export const either = (flag) => (flag ? check("a") : finish);
+`,
+    "main.ts": `import express from "express";
+import { optional, nested, collected, members, either } from "./middleware";
+const app = express();
+app.get("/a", optional("a"), function a(req, res) { res.json({}); });
+app.get("/b", nested({})("b"), function b(req, res) { res.json({}); });
+app.get("/c", collected(["c"]), function c(req, res) { res.json({}); });
+app.get("/d", members.pick("d"), either(true), function d(req, res) { res.json({}); });
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([expressRules])] });
+  assert.deepEqual(
+    snapshot.unresolved
+      .filter((row) => /handler/.test(row.reason))
+      .map((row) => `${row.line}:${row.expression}:${row.reason}`),
+    [],
+  );
+  for (const path of ["/a", "/b", "/c", "/d"]) {
+    const api = snapshot.nodes.find((node) => node.kind === "api" && node.endpoint?.path === path)!;
+    assert.ok(
+      snapshot.edges.some(
+        (edge) =>
+          edge.from === api.id &&
+          snapshot.nodes.some((node) => node.id === edge.to && node.label === "finish"),
+      ),
+      path,
+    );
+  }
+});

@@ -1,7 +1,7 @@
 import ts from "typescript";
 import { addExecutionContext } from "flower-code-analysis";
 import type { GraphNode } from "flower-code-analysis";
-import { expressionLabel, type TypeScriptContext } from "./index.ts";
+import { expressionLabel, walk, type TypeScriptContext } from "./index.ts";
 
 /**
  * Join framework base paths without changing URL origins.
@@ -70,6 +70,77 @@ export function factoryReturns(declaration: ts.Declaration | undefined): ts.Expr
   };
   visit(candidate.body);
   return returned;
+}
+
+/**
+ * The implementation a factory call invokes, including the function returned by a curried factory
+ * call such as `validate(options)(input)` or `const optional = validate(true)`.
+ */
+function factoryDeclaration(
+  c: TypeScriptContext,
+  node: ts.Expression,
+  seen = new Set<ts.Node>(),
+): ts.Declaration | undefined {
+  if (seen.has(node)) return;
+  seen.add(node);
+  /**
+   * The single function a factory call returns.
+   */
+  const returnedFunction = (call: ts.CallExpression) => {
+    const returned = factoryReturns(factoryDeclaration(c, call.expression, seen));
+    const [value] = returned;
+    return returned.length === 1 && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))
+      ? value
+      : undefined;
+  };
+  if (ts.isCallExpression(node)) return returnedFunction(node);
+  const declaration = c.declaration(node);
+  if (
+    declaration &&
+    ts.isVariableDeclaration(declaration) &&
+    declaration.initializer &&
+    ts.isCallExpression(declaration.initializer) &&
+    ts.isVariableDeclarationList(declaration.parent) &&
+    declaration.parent.flags & ts.NodeFlags.Const
+  )
+    return returnedFunction(declaration.initializer) ?? declaration;
+  if (
+    declaration &&
+    ts.isPropertyAssignment(declaration) &&
+    (ts.isArrowFunction(declaration.initializer) ||
+      ts.isFunctionExpression(declaration.initializer))
+  )
+    return declaration.initializer;
+  return declaration;
+}
+
+/**
+ * Values appended to a const array literal by push or unshift calls in its scope.
+ */
+function pushedElements(
+  c: TypeScriptContext,
+  declaration: ts.VariableDeclaration,
+): ts.Expression[] {
+  if (
+    !declaration.initializer ||
+    !ts.isArrayLiteralExpression(declaration.initializer) ||
+    !ts.isVariableDeclarationList(declaration.parent) ||
+    !(declaration.parent.flags & ts.NodeFlags.Const)
+  )
+    return [];
+  const scope = ts.findAncestor(declaration, (node) => ts.isBlock(node) || ts.isSourceFile(node));
+  const pushed: ts.Expression[] = [];
+  if (scope)
+    walk(scope, (node) => {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        ["push", "unshift"].includes(node.expression.name.text) &&
+        c.binding(node.expression.expression) === declaration
+      )
+        pushed.push(...node.arguments);
+    });
+  return pushed;
 }
 
 /**
@@ -144,6 +215,15 @@ export function connectHandlers(
       connectHandlers(c, entry, handler.elements, evidence, visited, unwrap);
       continue;
     }
+    // A spread array or a conditional registers each handler it can supply.
+    if (ts.isSpreadElement(handler) || ts.isParenthesizedExpression(handler)) {
+      connectHandlers(c, entry, [handler.expression], evidence, visited, unwrap);
+      continue;
+    }
+    if (ts.isConditionalExpression(handler)) {
+      connectHandlers(c, entry, [handler.whenTrue, handler.whenFalse], evidence, visited, unwrap);
+      continue;
+    }
     const target = c.target(handler);
     const declaration = c.declaration(handler);
     if (target) {
@@ -162,7 +242,14 @@ export function connectHandlers(
       }
       c.addEdge(entry, target, handler, "call", "resolved", evidence);
     } else if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer) {
-      connectHandlers(c, entry, [declaration.initializer], evidence, visited, unwrap);
+      connectHandlers(
+        c,
+        entry,
+        [declaration.initializer, ...pushedElements(c, declaration)],
+        evidence,
+        visited,
+        unwrap,
+      );
     } else if (ts.isCallExpression(handler) && c.target(handler.expression)) {
       c.addEdge(
         entry,
@@ -172,7 +259,7 @@ export function connectHandlers(
         "inferred",
         `${evidence}-factory`,
       );
-      const returned = factoryReturns(c.declaration(handler.expression));
+      const returned = factoryReturns(factoryDeclaration(c, handler.expression));
       if (!returned.length)
         c.fragment.unresolved.push({
           from: entry.id,
