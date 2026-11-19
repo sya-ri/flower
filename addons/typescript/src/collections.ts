@@ -118,6 +118,11 @@ export function collectionRules(c: TypeScriptContext): TypeScriptRule {
   ]);
 
   /**
+   * Standard array methods returning a subset or reordering of the receiver's elements.
+   */
+  const subsets = new Set(["filter", "slice", "toSorted", "toReversed"]);
+
+  /**
    * Array methods and writes that can replace elements after the literal is created.
    */
   const mutators = new Set([
@@ -153,6 +158,14 @@ export function collectionRules(c: TypeScriptContext): TypeScriptRule {
       )
         ? undefined
         : node.elements;
+    // Possible elements of a filtered or sliced array are the receiver's elements.
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      subsets.has(node.expression.name.text) &&
+      standard(node.expression, node.expression.name.text)
+    )
+      return elements(node.expression.expression);
     const declaration = c.declaration(node);
     if (
       !declaration ||

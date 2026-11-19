@@ -37,6 +37,7 @@ test("array iteration callbacks receive captured literal elements until the arra
 const steps=[{run:save},{run:finish}] as const;
 export function all(){steps.forEach((step)=>step.run())}
 export function picked(){return steps.map(({run})=>run())}
+export function filtered(){steps.filter((step)=>step.run!==save).forEach((step)=>step.run())}
 const open=[save];export function grow(extra){open.push(extra)}
 export function changing(){open.forEach((item)=>item())}`,
   });
@@ -44,7 +45,7 @@ export function changing(){open.forEach((item)=>item())}`,
   const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
   const save = snapshot.nodes.find((node) => node.label === "save")!;
   const finish = snapshot.nodes.find((node) => node.label === "finish")!;
-  for (const name of ["all", "picked"]) {
+  for (const name of ["all", "picked", "filtered"]) {
     const owner = snapshot.nodes.find((node) => node.label === name)!;
     const result = trace(snapshot, owner.id, "down");
     assert.ok(result.nodes.has(save.id) && result.nodes.has(finish.id), name);
