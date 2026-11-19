@@ -54,6 +54,22 @@ export function reactContexts(c: TypeScriptContext, api: (node: ts.Node) => stri
   return {
     read,
     /**
+     * Members read from a context value: each provider's value, and the default outside providers.
+     */
+    members(node: ts.Node, path: readonly string[]): ReturnType<TypeScriptContext["values"]> {
+      if (!ts.isCallExpression(node) || !path.length) return;
+      const usage = read(node);
+      const context = usage && creation(usage.arguments[0]);
+      const supplied = context && providers.get(context);
+      if (!context?.arguments[0] || !supplied?.length) return;
+      // A provider with spread attributes supplies an unknown value.
+      if (supplied.some((value) => ts.isJsxOpeningLikeElement(value))) return;
+      const values = [context.arguments[0], ...supplied].map((value) => c.values(value, path));
+      return values.every((value) => value !== undefined)
+        ? values.flatMap((value) => value!)
+        : undefined;
+    },
+    /**
      * Source providers are collected before callback resolution and are never executed.
      */
     prepare() {

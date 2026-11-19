@@ -292,6 +292,8 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
       if (dispatch) return [{ node, target: dispatch }];
       const state = states.resolveValue?.(node, path);
       if (state !== undefined) return state;
+      const context = contexts.members(node, path);
+      if (context !== undefined) return context;
       if (path.length) return;
       // A prop a wrapper or JSX caller supplies, so calls through it reach the supplied function.
       if (ts.isPropertyAccessExpression(node) || ts.isIdentifier(node)) {

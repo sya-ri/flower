@@ -389,6 +389,89 @@ export function sourceValues(
   }
 
   /**
+   * Whether a statement always leaves its block, so code after it runs only when it is skipped.
+   */
+  function exits(statement: ts.Statement): boolean {
+    if (
+      ts.isThrowStatement(statement) ||
+      ts.isReturnStatement(statement) ||
+      ts.isBreakStatement(statement) ||
+      ts.isContinueStatement(statement)
+    )
+      return true;
+    if (ts.isBlock(statement)) {
+      const last = statement.statements.at(-1);
+      return !!last && exits(last);
+    }
+    return (
+      ts.isIfStatement(statement) &&
+      !!statement.elseStatement &&
+      exits(statement.thenStatement) &&
+      exits(statement.elseStatement)
+    );
+  }
+
+  /**
+   * Whether a condition is true whenever the bound value is absent.
+   */
+  function absentTest(condition: ts.Expression, binding: ts.Declaration): boolean {
+    while (ts.isParenthesizedExpression(condition)) condition = condition.expression;
+    /**
+     * The expression names the guarded binding.
+     */
+    const names = (value: ts.Expression) => ts.isIdentifier(value) && c.binding(value) === binding;
+    /**
+     * A null or undefined literal.
+     */
+    const nullish = (value: ts.Expression) =>
+      value.kind === ts.SyntaxKind.NullKeyword ||
+      (ts.isIdentifier(value) && value.text === "undefined");
+    if (
+      ts.isPrefixUnaryExpression(condition) &&
+      condition.operator === ts.SyntaxKind.ExclamationToken
+    )
+      return names(condition.operand);
+    if (!ts.isBinaryExpression(condition)) return false;
+    const operator = condition.operatorToken.kind;
+    if (operator === ts.SyntaxKind.BarBarToken)
+      return absentTest(condition.left, binding) || absentTest(condition.right, binding);
+    if (operator === ts.SyntaxKind.EqualsEqualsToken)
+      return (
+        (names(condition.left) && nullish(condition.right)) ||
+        (names(condition.right) && nullish(condition.left))
+      );
+    if (operator === ts.SyntaxKind.EqualsEqualsEqualsToken)
+      return (
+        (names(condition.left) && nullish(condition.right)) ||
+        (names(condition.right) && nullish(condition.left))
+      );
+    return false;
+  }
+
+  /**
+   * An earlier statement in an enclosing block exits whenever the reference's value is absent.
+   */
+  function guardedPresent(node: ts.Identifier, binding: ts.Declaration): boolean {
+    let current: ts.Node = node;
+    while (current.parent && !ts.isFunctionLike(current) && !ts.isSourceFile(current)) {
+      const parent: ts.Node = current.parent;
+      if (ts.isBlock(parent) || ts.isSourceFile(parent)) {
+        const index = parent.statements.indexOf(current as ts.Statement);
+        for (const statement of parent.statements.slice(0, Math.max(index, 0)))
+          if (
+            ts.isIfStatement(statement) &&
+            !statement.elseStatement &&
+            absentTest(statement.expression, binding) &&
+            exits(statement.thenStatement)
+          )
+            return true;
+      }
+      current = parent;
+    }
+    return false;
+  }
+
+  /**
    * Source factories retain nullish and implicit returns as values instead of losing guarded paths.
    */
   function outcomes(
@@ -782,7 +865,14 @@ export function sourceValues(
       const root = mutations.receiver(node);
       const assigned =
         root?.binding === binding && !root.path.length ? mutations.at(node, path) : [];
-      const initial = narrowed(node, binding.initializer, path, visited, awaited);
+      const narrowedValues = narrowed(node, binding.initializer, path, visited, awaited);
+      // An exiting `if (!value)` guard before this reference excludes the value's own absence.
+      const initial =
+        narrowedValues && ts.isIdentifier(node) && guardedPresent(node, binding)
+          ? narrowedValues.filter(
+              (value) => !(value.absent && (value.absentPath ?? 0) === path.length),
+            )
+          : narrowedValues;
       if (!assigned.length) return initial;
       const later = assigned.map(
         (write) => write.value && resolve(write.value, write.path, visited, awaited),
