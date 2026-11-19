@@ -107,3 +107,37 @@ test("Express leaves replaced class fields and locally defined freeze methods op
   );
   assert.equal(snapshot.diagnostics.filter((item) => item.code === "DYNAMIC_ROUTE").length, 1);
 });
+
+test("Express handler inputs follow controller members and handler factories", async (t) => {
+  const root = await sourceWorkspace({
+    "app.ts": `import express from "express";
+const controller = {
+  show: (req, res) => { res.cookie("seen", req.get("host")); },
+  redirect: (kind) => (req, res) => { res.redirect(303, "/" + kind); },
+};
+const guard = {
+  require: (enabled) => (req, res, next) => { if (!enabled) return next(); next(); },
+};
+const router = express.Router();
+router.get("/show", controller.show);
+router.get("/away", controller.redirect("home"));
+router.get("/guarded", guard.require(true), controller.show);
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([expressRules])] });
+  for (const label of [
+    "express::Request.get",
+    "express::Response.cookie",
+    "express::Response.redirect",
+    "express::NextFunction",
+  ])
+    assert.ok(
+      snapshot.nodes.some((node) => node.label === label),
+      label,
+    );
+  assert.deepEqual(
+    snapshot.unresolved.filter((row) => /^(req|res)\.|^next$/.test(row.expression)),
+    [],
+  );
+});

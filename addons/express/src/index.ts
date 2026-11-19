@@ -213,12 +213,28 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
       ts.isMethodDeclaration(declaration)
     )
       return declaration;
-    if (ts.isVariableDeclaration(declaration) && declaration.initializer)
+    if (
+      (ts.isVariableDeclaration(declaration) || ts.isPropertyAssignment(declaration)) &&
+      declaration.initializer
+    )
       return handlerSignature(declaration.initializer, seen);
     if (ts.isCallExpression(input)) {
-      const returned = completeFactoryReturns(c.declaration(input.expression));
+      const returned = completeFactoryReturns(factoryImplementation(input.expression));
       if (returned?.length === 1) return handlerSignature(returned[0], seen);
     }
+  }
+
+  /**
+   * A handler factory may also be a function stored as an object member, such as a controller method.
+   */
+  function factoryImplementation(node: ts.Expression): ts.Declaration | undefined {
+    const declaration = c.declaration(node);
+    return declaration &&
+      ts.isPropertyAssignment(declaration) &&
+      (ts.isArrowFunction(declaration.initializer) ||
+        ts.isFunctionExpression(declaration.initializer))
+      ? declaration.initializer
+      : declaration;
   }
 
   /**
@@ -347,8 +363,8 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
             if (verbs.has(method) || (!base.route && method === "use")) return base;
           }
         }
-        const returned = completeFactoryReturns(c.declaration(node.expression))?.map((value) =>
-          router(value, seen),
+        const returned = completeFactoryReturns(factoryImplementation(node.expression))?.map(
+          (value) => router(value, seen),
         );
         if (
           returned?.[0] &&
