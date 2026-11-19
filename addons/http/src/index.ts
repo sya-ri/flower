@@ -1,4 +1,4 @@
-import type { RequestResolver } from "flower-code-analysis";
+import type { GraphNode, RequestResolver } from "flower-code-analysis";
 import { compileRewrite, type HttpRewrite } from "./rewrites.ts";
 export type { HttpRewrite } from "./rewrites.ts";
 
@@ -34,6 +34,29 @@ function fitsRouteParameters(path: string, route: string): boolean {
     requested.length === declared.length &&
     declared.every((segment, index) => segment === requested[index] || segment === ":param")
   );
+}
+
+/**
+ * Routers try a literal segment before a parameter in the same position, so among routes
+ * matching one request, a route literal wherever any other is literal (and somewhere more)
+ * is the one the request reaches.
+ */
+function mostSpecific(routes: readonly GraphNode[]): GraphNode | undefined {
+  const literals = routes.map((node) =>
+    routePattern(node.endpoint!.path)
+      .split("/")
+      .map((segment) => segment !== ":param"),
+  );
+  const index = literals.findIndex((own, position) =>
+    literals.every(
+      (other, index) =>
+        index === position ||
+        (other.length === own.length &&
+          other.every((literal, segment) => !literal || own[segment]) &&
+          own.some((literal, segment) => literal && !other[segment])),
+    ),
+  );
+  return index < 0 ? undefined : routes[index];
 }
 
 /**
@@ -268,6 +291,17 @@ export function createHttpResolver(
           const exact = candidates.find((node) => paths.includes(node.endpoint!.path));
           return { targets: [(exact ?? first).id], evidence: rewriteEvidence };
         }
+        const specific = mostSpecific(candidates);
+        if (specific)
+          return {
+            targets: [specific.id],
+            evidence: [
+              rewriteEvidence,
+              `${specific.endpoint!.path} is more specific than the other matching routes.`,
+            ]
+              .filter(Boolean)
+              .join(" "),
+          };
         return {
           targets: [],
           reason: `ambiguous-endpoint:${candidates.map((node) => node.id).join(",")}`,

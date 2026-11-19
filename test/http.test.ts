@@ -146,6 +146,49 @@ test("relative HTTP URLs prefer caller-owned routes while explicit scopes and am
   assert.ok(ambiguous.applicationEvidence);
 });
 
+test("rewritten HTTP requests reach a literal route before a parameter in the same segment", () => {
+  const snapshot = fixture();
+  /** A GET route registered in the fixture service. */
+  const route = (id: string, path: string): GraphNode => ({
+    ...snapshot.nodes[0],
+    id,
+    kind: "api",
+    endpoint: { protocol: "http", method: "GET", path },
+  });
+  snapshot.nodes.push(
+    route("detail", "/:tenant/items/:id"),
+    route("archived", "/:tenant/items/archived"),
+    route("tenant-archived", "/acme/items/:id"),
+  );
+  const resolver = createHttpResolver(
+    [],
+    [],
+    [{ from: "/api/{rest*}", to: "/{rest*}", service: "plugin" }],
+  );
+  const request: BoundaryRequest = {
+    from: snapshot.nodes[0].id,
+    file: "client.ts",
+    line: 1,
+    protocol: "http",
+    method: "GET",
+    address: "/api/{param}/items/archived",
+    serviceId: snapshot.services[0].id,
+    evidence: "test",
+  };
+  const archived = resolver.resolve(request, snapshot);
+  assert.deepEqual(archived.targets, ["archived"]);
+  assert.match(archived.evidence!, /more specific/);
+  assert.deepEqual(
+    resolver.resolve({ ...request, address: "/api/{param}/items/42" }, snapshot).targets,
+    ["detail"],
+  );
+  // Neither of two routes literal in different segments covers the other.
+  assert.match(
+    resolver.resolve({ ...request, address: "/api/acme/items/archived" }, snapshot).reason!,
+    /^ambiguous-endpoint:/,
+  );
+});
+
 test("HTTP alias registrations with one captured handler select the literal route", () => {
   const snapshot = fixture();
   const route: GraphNode = {
