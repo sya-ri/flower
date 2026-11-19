@@ -148,6 +148,11 @@ const choose = (flag: number) => {
 };
 export function picked() { choose(1).pipe(3); }
 export function dynamic(value) { return value.run(); }`,
+    "logger.ts": `import { make } from "missing-task";
+const root = make();
+export const logger = root.child("app");`,
+    "report.ts": `import { logger } from "./logger";
+export function report() { logger.error("failed"); }`,
     "node_modules/example-task/package.json":
       '{"name":"example-task","version":"1","types":"types.d.ts"}',
     "node_modules/example-task/types.d.ts": `export function fork(value: number): (value: number) => (value: number) => void;
@@ -181,12 +186,14 @@ export function create(value: number): Task;`,
         row.expression === "make().run" && row.reason === "missing-dependency-types:missing-task",
     ),
   );
-  assert.ok(
-    snapshot.unresolved.some(
-      (row) =>
-        row.expression === "client().run" && row.reason === "missing-dependency-types:missing-task",
-    ),
-  );
+  for (const expression of ["client().run", "logger.error"])
+    assert.ok(
+      snapshot.unresolved.some(
+        (row) =>
+          row.expression === expression && row.reason === "missing-dependency-types:missing-task",
+      ),
+      expression,
+    );
   for (const label of ["reused", "picked"]) {
     const caller = snapshot.nodes.find((node) => node.label === label)!;
     assert.ok(

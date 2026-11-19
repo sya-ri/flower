@@ -1842,17 +1842,20 @@ export function createTypeScriptAdapter(
             ? resolve(workspace.root, supplied.declarationFile)
             : filePath(node.getSourceFile());
           const options = optionsByFile.get(file) ?? defaults;
-          if (
+          const external =
             !supplied.module.startsWith(".") &&
             !isAbsolute(supplied.module) &&
-            !modules.internal(supplied.module) &&
+            !modules.internal(supplied.module);
+          if (
+            external &&
             type &&
             !!(type.flags & ts.TypeFlags.Any) &&
             !selectedImports.get(options)?.has(`${file}\0${supplied.module}`) &&
             !implementation
           )
             return supplied.module;
-          return;
+          // A workspace import continues at the source declaration it binds.
+          if (external || !ts.isIdentifier(node)) return;
         }
         const binding = ts.isIdentifier(node) ? context.binding(node) : undefined;
         if (
