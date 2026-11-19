@@ -906,6 +906,39 @@ export function createTypeScriptAdapter(
       };
 
       /**
+       * A string `replace` callback receives the match and its capture groups as strings, which the
+       * standard declarations type as `any[]`. See ECMA-262 GetSubstitution and String.prototype.replace.
+       */
+      const replacementCapture = (parameter: ts.ParameterDeclaration, checker: ts.TypeChecker) => {
+        const callback = parameter.parent;
+        const call = callback.parent;
+        if (
+          !(ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) ||
+          parameter.dotDotDotToken ||
+          !ts.isCallExpression(call) ||
+          call.arguments[1] !== callback ||
+          !ts.isPropertyAccessExpression(call.expression) ||
+          !["replace", "replaceAll"].includes(call.expression.name.text) ||
+          !(
+            (checker.getBaseConstraintOfType(checker.getTypeAtLocation(call.expression.expression))
+              ?.flags ?? 0) & ts.TypeFlags.StringLike
+          )
+        )
+          return false;
+        const pattern = call.arguments[0];
+        if (!pattern || !ts.isRegularExpressionLiteral(pattern)) return false;
+        const end = pattern.text.lastIndexOf("/");
+        let groups: number;
+        try {
+          groups = new RegExp(`${pattern.text.slice(1, end)}|`).exec("")!.length - 1;
+        } catch {
+          return false;
+        }
+        const index = callback.parameters.indexOf(parameter);
+        return index >= 0 && index <= groups;
+      };
+
+      /**
        * Refine an ambient any type through selected declarations, const initializers, members, and calls.
        */
       const inferEffectiveType = (
@@ -954,6 +987,8 @@ export function createTypeScriptAdapter(
             binding.initializer
           )
             return effectiveType(binding.initializer, visited) ?? original;
+          if (binding && ts.isParameter(binding) && replacementCapture(binding, checker))
+            return checker.getStringType();
         }
         if (ts.isPropertyAccessExpression(node)) {
           const receiver = effectiveType(node.expression, visited);

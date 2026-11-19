@@ -44,3 +44,19 @@ test("computed keys derived from the same inputs select the matching computed me
   );
   assert.ok(!calls.some((node) => node.label.includes("clear")));
 });
+
+test("string replace callbacks receive their match and capture groups as strings", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": [
+      "export const camel=<S extends string>(text:S)=>text.replace(/-([a-z])/g,(_,letter)=>letter.toUpperCase());",
+      "export const offsets=(text:string)=>text.replace(/-[a-z]/g,(_,offset)=>offset.toFixed());",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([])] });
+  // The second callback's parameter is the match offset, which the rule does not type.
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.line}:${item.expression}`),
+    ["2:offset.toFixed"],
+  );
+});
