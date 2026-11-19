@@ -193,6 +193,46 @@ test("computed slice keys evaluate through the slice factory's call arguments", 
   );
 });
 
+test("a slice shared by several stores reads each store's state through its forwarded getter", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({ name: "app", dependencies: { zustand: "5.0.0" } }),
+    "node_modules/zustand/package.json": JSON.stringify({
+      name: "zustand",
+      version: "5.0.0",
+      types: "index.d.ts",
+    }),
+    "node_modules/zustand/index.d.ts": declarations,
+    "shared.ts": [
+      "import type {StateCreator} from 'zustand';",
+      "export const form=<T,>(config:{valid:(read:()=>T)=>boolean}):StateCreator<any>=>(set,get)=>({isValid:()=>config.valid(get as ()=>T)});",
+      "export const all=(checks:Array<()=>boolean>)=>checks.every((check)=>check());",
+    ].join("\n"),
+    "stores.ts": [
+      "import {createStore} from 'zustand';",
+      "import {form,all} from './shared.ts';",
+      "type A={isValid:()=>boolean;titleOk:()=>boolean};",
+      "type B={isValid:()=>boolean;nameOk:()=>boolean};",
+      "export const a=createStore<A>((...args)=>({...form<A>({valid:(read)=>{const state=read();return all([state.titleOk])}})(...args),titleOk:()=>true}));",
+      "export const b=createStore<B>((...args)=>({...form<B>({valid:(read)=>{const state=read();return all([state.nameOk])}})(...args),nameOk:()=>false}));",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createNpmTypesAdapter(["zustand"], undefined, [zustandRules])],
+  });
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.file}:${item.line}:${item.expression}`),
+    [],
+  );
+  const check = snapshot.edges
+    .filter((edge) => edge.file === "shared.ts" && edge.line === 3 && edge.kind === "call")
+    .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)!.label);
+  assert.ok(
+    ["titleOk", "nameOk"].every((name) => check.includes(name)),
+    check.join(", "),
+  );
+});
+
 test("selectors built by factories read computed state keys with the factory's arguments", async (t) => {
   const root = await sourceWorkspace({
     "package.json": JSON.stringify({ name: "app", dependencies: { zustand: "5.0.0" } }),

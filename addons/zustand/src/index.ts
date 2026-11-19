@@ -422,10 +422,10 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
     if (
       input?.contract.module === "zustand" &&
       (input.path.join(".") === "" || input.path.join(".") === "getState")
-    ) {
-      const owner = input.parameter.parent;
-      return creators.has(owner as SourceFunction) ? [owner as SourceFunction] : [];
-    }
+    )
+      return input.parameters
+        .map((parameter) => parameter.parent as SourceFunction)
+        .filter((owner) => creators.has(owner));
     if (
       ts.isPropertyAccessExpression(value.expression) &&
       value.expression.name.text === "getState"

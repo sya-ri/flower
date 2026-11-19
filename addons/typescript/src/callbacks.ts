@@ -43,9 +43,10 @@ interface SuppliedInput {
   path: string[];
 
   /**
-   * Root parameter whose body may also be invoked directly by application code.
+   * Root parameters, one per forwarding caller, whose bodies may also be invoked directly by
+   * application code.
    */
-  parameter: ts.ParameterDeclaration;
+  parameters: ts.ParameterDeclaration[];
 
   /**
    * Compiler type at the registered parameter, which proves declaration ownership after forwarding.
@@ -125,7 +126,7 @@ export function callbackInputs(c: TypeScriptContext) {
         ? {
             contract,
             path: [],
-            parameter: declaration,
+            parameters: [declaration],
             rootType: c.memberType(expression, [String(element)]),
           }
         : undefined;
@@ -188,7 +189,10 @@ export function callbackInputs(c: TypeScriptContext) {
             found.path.join(".") !== input.path.join(".")))
       )
         return;
-      found = input;
+      // Callers forwarding the same contract from different registrations keep every source.
+      found = found
+        ? { ...found, parameters: [...new Set([...found.parameters, ...input.parameters])] }
+        : input;
     }
     return found && { ...found, path: [...found.path, ...path] };
   }
@@ -218,7 +222,7 @@ export function callbackInputs(c: TypeScriptContext) {
     const declaration = c.binding(node);
     if (declaration && ts.isParameter(declaration)) {
       const contract = inputs.get(declaration);
-      if (contract) return { contract, path, parameter: declaration, rootType: c.type(node) };
+      if (contract) return { contract, path, parameters: [declaration], rootType: c.type(node) };
       return forwarded(declaration, path, seen);
     }
     if (
@@ -233,7 +237,7 @@ export function callbackInputs(c: TypeScriptContext) {
       const contract = inputs.get(parameter);
       const key = declaration.propertyName ?? declaration.name;
       if (!contract || !(ts.isIdentifier(key) || ts.isStringLiteral(key))) return;
-      return { contract, path: [key.text, ...path], parameter };
+      return { contract, path: [key.text, ...path], parameters: [parameter] };
     }
     if (
       declaration &&
@@ -253,11 +257,11 @@ export function callbackInputs(c: TypeScriptContext) {
 
   return {
     /**
-     * The registered parameter, contract, and member path supplying an expression, if any.
+     * The registered parameters, contract, and member path supplying an expression, if any.
      */
     input(node: ts.Node) {
       const input = supplied(node);
-      return input && { contract: input.contract, path: input.path, parameter: input.parameter };
+      return input && { contract: input.contract, path: input.path, parameters: input.parameters };
     },
     /**
      * Only captured callback bodies can receive a documented runtime parameter contract.
@@ -316,7 +320,7 @@ export function callbackInputs(c: TypeScriptContext) {
       if (c.target(node.expression)) return false;
       const input = supplied(node.expression);
       if (!input || !input.contract.members.includes(input.path.join("."))) return false;
-      if (c.callSites(input.parameter.parent).length) {
+      if (input.parameters.some((parameter) => c.callSites(parameter.parent).length)) {
         c.fragment.unresolved.push({
           from: c.owner(node).id,
           ...c.location(node),
