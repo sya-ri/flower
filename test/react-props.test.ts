@@ -332,3 +332,39 @@ test("lazy imports retain named mappings and captured rejection fallback compone
     );
   assert.equal(snapshot.unresolved.length, 0);
 });
+
+test("Redux connectors stored in a const and destructured class props keep mapped implementations", async (t) => {
+  const root = await sourceWorkspace({
+    "component.tsx": `import { connect } from "react-redux";
+function reset() {}
+function clear() {}
+function map(dispatch) { return { reset: () => dispatch(reset()), clear: () => dispatch(clear()) }; }
+const connector = connect(null, map);
+class Screen {
+  componentDidMount() { const { reset } = this.props; reset(); }
+  render() { this.props.clear(); return null; }
+}
+export const Connected = connector(Screen);
+export function View() { return <Connected />; }
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules], [".tsx"])],
+  });
+  assert.ok(snapshot.nodes.some((node) => node.label === "redux::Dispatch"));
+  for (const label of ["reset", "clear"])
+    assert.ok(
+      snapshot.edges.some(
+        (edge) =>
+          edge.evidence === "react-hoc-prop" &&
+          snapshot.nodes.some((node) => node.id === edge.to && node.label === label),
+      ),
+      label,
+    );
+  assert.ok(
+    !snapshot.unresolved.some((row) =>
+      ["dispatch", "reset", "this.props.clear"].includes(row.expression),
+    ),
+  );
+});

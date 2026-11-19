@@ -100,11 +100,27 @@ export function reactHocs(c: TypeScriptContext) {
   /**
    * Describe one wrapper used directly or as an argument to Redux compose.
    */
-  function injection(node: ts.Expression, origin: ts.CallExpression): Injection | undefined {
+  function injection(
+    node: ts.Expression,
+    origin: ts.CallExpression,
+    seen = new Set<ts.Node>(),
+  ): Injection | undefined {
+    if (seen.has(node)) return;
+    seen.add(node);
     if (api(node, "react-router", "withRouter") || api(node, "react-router-dom", "withRouter"))
       return { kind: "withRouter", origin };
     if (ts.isCallExpression(node) && api(node.expression, "react-redux", "connect"))
       return { kind: "connect", origin, mapping: node.arguments[1], state: node.arguments[0] };
+    // A connector stored in a const, as ConnectedProps typing requires, wraps the same way.
+    const declaration = ts.isIdentifier(node) ? c.declaration(node) : undefined;
+    if (
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      declaration.initializer &&
+      ts.isVariableDeclarationList(declaration.parent) &&
+      declaration.parent.flags & ts.NodeFlags.Const
+    )
+      return injection(declaration.initializer, origin, seen);
   }
 
   /**
@@ -207,15 +223,26 @@ export function reactHocs(c: TypeScriptContext) {
       !binding.dotDotDotToken &&
       ts.isObjectBindingPattern(binding.parent)
     ) {
-      const parameter = binding.parent.parent;
+      const container = binding.parent.parent;
       const key = binding.propertyName ?? binding.name;
+      if (!ts.isIdentifier(key) && !ts.isStringLiteralLike(key)) return;
       if (
-        ts.isParameter(parameter) &&
-        ts.isFunctionLike(parameter.parent) &&
-        parameter.parent.parameters[0] === parameter &&
-        (ts.isIdentifier(key) || ts.isStringLiteralLike(key))
+        ts.isParameter(container) &&
+        ts.isFunctionLike(container.parent) &&
+        container.parent.parameters[0] === container
       )
-        return { component: parameter.parent, path: [key.text, ...path] };
+        return { component: container.parent, path: [key.text, ...path] };
+      // const { onSave } = this.props, or the same pattern over a function component's props.
+      if (
+        ts.isVariableDeclaration(container) &&
+        container.initializer &&
+        ts.isVariableDeclarationList(container.parent) &&
+        container.parent.flags & ts.NodeFlags.Const
+      ) {
+        const source = propAccess(container.initializer);
+        if (source)
+          return { component: source.component, path: [...source.path, key.text, ...path] };
+      }
     }
   }
 
