@@ -3,6 +3,8 @@ export type * from "./model.ts";
 export { addExecutionContext, propagateExecutionContexts } from "./execution.ts";
 export { trace, project, neighbors, inspect, unresolvedSummary } from "./graph.ts";
 export { investigate } from "./investigate.ts";
+export { contractCoverage } from "./contracts.ts";
+export type { ContractCoverage, EndpointCoverage, UndeclaredInput } from "./contracts.ts";
 export type { InvestigationOptions } from "./investigate.ts";
 export { explore } from "./explore.ts";
 export type { ExploreOptions } from "./explore.ts";

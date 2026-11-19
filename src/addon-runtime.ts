@@ -1,6 +1,6 @@
 import { extname } from "node:path";
 import type { AnalysisContext, BoundaryRequest, LanguageAdapter } from "./analysis-types.ts";
-import { parseSnapshot, type Snapshot } from "./model.ts";
+import { parseSnapshot, validSuppliedInputs, type Snapshot } from "./model.ts";
 import type { RequestResolver } from "./link.ts";
 import { parseConfig, type ResolverConfig } from "./workspace.ts";
 import { runProcess } from "./addon.ts";
@@ -113,6 +113,7 @@ function boundary(value: unknown, snapshot: Snapshot): BoundaryRequest {
     ...(typeof value.logicalOperation === "string"
       ? { logicalOperation: value.logicalOperation }
       : {}),
+    ...(validSuppliedInputs(value.supplied) ? { supplied: value.supplied } : {}),
   };
 }
 

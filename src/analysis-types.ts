@@ -87,6 +87,11 @@ export interface BoundaryRequest extends SourceLocation {
   logicalOperation?: string;
 
   /**
+   * Protocol inputs proven at the request site; linked edges retain them for contract comparison.
+   */
+  supplied?: import("./model.ts").SuppliedInputs;
+
+  /**
    * Source-proven destination scope supplied by an analyzer; an empty scope admits no targets.
    */
   candidateTargetIds?: string[];

@@ -125,6 +125,18 @@ To model a request through a client SDK, supply an array of contracts to `server
 
 For a captured client, replace `module` with a workspace-relative `file` and name the export from that file. Set `call` to the one-based invocation stage for a curried client. A `pathFrom` pattern such as `*.platforms.{service}.endpoints.{operation}` matches the syntax of the value under `pathProperty`. It replaces `serviceProperty`, identifies the configured deployment and logical operation, and leaves the runtime URL opaque.
 
+## API contracts
+
+Select `flower-openapi` with the `.json` extension to read OpenAPI 3 and Swagger 2.0 documents as data. Each declared operation becomes an `api` node with an HTTP `endpoint`, `sourceRole: "contract"`, and `implementationCaptured: false`. The node records declared inputs in `endpoint.inputs`: parameters by location, and request body members whose nested names join property names with dots. Array items are transparent in these names. Local `$ref` pointers, `allOf`, `oneOf`, and `anyOf` are followed; members of alternatives are all listed. YAML documents and external references are not read. Raise `maxFileBytes` for large documents.
+
+The contract stands in for an implementation that FLOWer cannot analyze, such as a service written in an unsupported language. The HTTP resolver links requests to these nodes like any other captured route. Combine contract nodes with captured routes only when they describe different services, because duplicate routes within a service remain ambiguous.
+
+Select `openapiFetchRules` from `flower-openapi-fetch` in a composed TypeScript adapter to record [openapi-fetch](https://openapi-ts.dev/openapi-fetch/) requests. The rule recognizes clients produced by `createClient` from `openapi-fetch`, their uppercase verb methods, and `request(method, path, init)`. A literal absolute `baseUrl` prefixes the path; otherwise the path stays relative. Paths keep their `{name}` templates.
+
+Requests carry `supplied` inputs: the members of `params.query`, `params.path`, `params.header`, `params.cookie`, and `body`. The rule reads object literals, spreads, conditional values, and source values supplied by captured callers before falling back to compiler types. A type proves its required members only. Optional members of a declared type, untyped values, and computed keys make that location `opaque` rather than claiming the member is absent.
+
+`flower inspect <snapshot.json> --contracts` compares each contract-backed endpoint with its linked requests. `unusedInputs` lists declared inputs that no request supplies while every request's location is known. `uncertainInputs` lists the remaining declared inputs that an opaque location might supply. `undeclaredInputs` lists supplied members that the contract does not declare, with their request locations. `uncalled` lists `api` nodes without linked requests. Candidate links are counted separately and do not prove usage.
+
 ## Gateway rewrites
 
 Pass `--rewrite-config rewrites.json` to `flower-http`, or pass the rewrites array as the third argument to `createHttpResolver`. A source template can capture named path segments and a terminal `{rest*}` tail. A new variable in the destination describes a segment supplied by the gateway. Set `origin` to the gateway's exact origin for absolute URLs. Rules without an origin accept relative requests or a captured path after an opaque URL base.
@@ -145,34 +157,36 @@ Enable `--suffix-match` or the fourth argument of `createHttpResolver` to inspec
 
 ## Available packages
 
-| Package        | Evidence                                                                                                                          |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `typescript`   | TypeScript / JavaScript functions, methods, import references, function callbacks, syntax metrics, and package scopes             |
-| `python`       | Python AST symbols, source scopes, and syntax metrics                                                                             |
-| `jsx`          | JSX / TSX component and callback references                                                                                       |
-| `react`        | Imported React hooks, immutable state setters, reducers, effects, returned callback references, and React Router screens          |
-| `fastapi`      | FastAPI routers, route prefixes, handlers, and injected dependencies                                                              |
-| `sqlmodel`     | SQLModel table declarations and model reads / writes                                                                              |
-| `sqlalchemy`   | SQLAlchemy table declarations and query model references                                                                          |
-| `python-http`  | httpx / requests clients and HTTP operations                                                                                      |
-| `python-sql`   | Table references in literal SQL passed to Python query functions                                                                  |
-| `hono`         | Hono routes, middleware, router factories, and typed RPC                                                                          |
-| `express`      | Express routes and middleware                                                                                                     |
-| `tanstack`     | TanStack Router screens, loaders, and server handlers                                                                             |
-| `react-query`  | TanStack Query and Mutation callback registrations and option factories                                                           |
-| `redux-saga`   | Worker sagas taken for literal action types and the dispatched actions that run them                                              |
-| `hey-api`      | Declared operations in clients generated by Hey API                                                                               |
-| `fetch`        | Platform fetch, Request / URL constructors, immutable aliases, clones, and static method overrides                                |
-| `axios`        | Axios request aliases, callable instances, static defaults, and source URL builders                                               |
-| `web-platform` | Optional compiler declarations and explicit standard API boundaries for Fetch values, streams, encoding, crypto, and cancellation |
-| `node`         | Optional Node.js and Undici declarations, standard API boundaries, and typed request / response methods                           |
-| `npm-types`    | Selected installed dependency declarations, package versions, and typed method boundaries                                         |
-| `cloudflare`   | Caller-scoped service bindings, WorkerEntrypoint methods, and Durable Object stub calls                                           |
-| `drizzle`      | Drizzle schemas and resolved or inferred table references                                                                         |
-| `sql`          | Table references in literal SQL passed to TypeScript query functions                                                              |
-| `discord`      | Registered REST transports and API defaults from selected @discordjs/rest declarations                                            |
-| `workbox`      | Same-origin navigation Request inputs registered with NavigationRoute                                                             |
-| `http`         | HTTP request matching by configured service, method, address, and route parameters                                                |
+| Package         | Evidence                                                                                                                          |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `typescript`    | TypeScript / JavaScript functions, methods, import references, function callbacks, syntax metrics, and package scopes             |
+| `python`        | Python AST symbols, source scopes, and syntax metrics                                                                             |
+| `jsx`           | JSX / TSX component and callback references                                                                                       |
+| `react`         | Imported React hooks, immutable state setters, reducers, effects, returned callback references, and React Router screens          |
+| `fastapi`       | FastAPI routers, route prefixes, handlers, and injected dependencies                                                              |
+| `sqlmodel`      | SQLModel table declarations and model reads / writes                                                                              |
+| `sqlalchemy`    | SQLAlchemy table declarations and query model references                                                                          |
+| `python-http`   | httpx / requests clients and HTTP operations                                                                                      |
+| `python-sql`    | Table references in literal SQL passed to Python query functions                                                                  |
+| `hono`          | Hono routes, middleware, router factories, and typed RPC                                                                          |
+| `express`       | Express routes and middleware                                                                                                     |
+| `tanstack`      | TanStack Router screens, loaders, and server handlers                                                                             |
+| `react-query`   | TanStack Query and Mutation callback registrations and option factories                                                           |
+| `redux-saga`    | Worker sagas taken for literal action types and the dispatched actions that run them                                              |
+| `hey-api`       | Declared operations in clients generated by Hey API                                                                               |
+| `openapi-fetch` | openapi-fetch client requests and the parameter and body members they supply                                                      |
+| `openapi`       | OpenAPI and Swagger JSON operations as contract endpoints with declared inputs                                                    |
+| `fetch`         | Platform fetch, Request / URL constructors, immutable aliases, clones, and static method overrides                                |
+| `axios`         | Axios request aliases, callable instances, static defaults, and source URL builders                                               |
+| `web-platform`  | Optional compiler declarations and explicit standard API boundaries for Fetch values, streams, encoding, crypto, and cancellation |
+| `node`          | Optional Node.js and Undici declarations, standard API boundaries, and typed request / response methods                           |
+| `npm-types`     | Selected installed dependency declarations, package versions, and typed method boundaries                                         |
+| `cloudflare`    | Caller-scoped service bindings, WorkerEntrypoint methods, and Durable Object stub calls                                           |
+| `drizzle`       | Drizzle schemas and resolved or inferred table references                                                                         |
+| `sql`           | Table references in literal SQL passed to TypeScript query functions                                                              |
+| `discord`       | Registered REST transports and API defaults from selected @discordjs/rest declarations                                            |
+| `workbox`       | Same-origin navigation Request inputs registered with NavigationRoute                                                             |
+| `http`          | HTTP request matching by configured service, method, address, and route parameters                                                |
 
 Select a Python interpreter that supports the target's syntax. The `python` add-on uses the interpreter on PATH or `FLOWER_PYTHON` and runs it with isolated `-I -S` options.
 

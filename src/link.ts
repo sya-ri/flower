@@ -176,6 +176,7 @@ export function linkRequests(
         confidence: candidates.has(target) ? ("candidate" as const) : ("inferred" as const),
         evidence: [request.evidence, resolution.evidence].filter(Boolean).join(" · "),
         invocation: request.invocation,
+        ...(request.supplied ? { supplied: request.supplied } : {}),
         file: request.file,
         line: request.line,
         column: request.column,

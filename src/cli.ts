@@ -6,6 +6,7 @@ import { analyze } from "./analyze.ts";
 import { parseConfig, loadConfig } from "./workspace.ts";
 import { parseSnapshot } from "./model.ts";
 import { inspect, trace, unresolvedSummary } from "./graph.ts";
+import { contractCoverage } from "./contracts.ts";
 import { renderReport } from "./report.ts";
 import { checkFreshness } from "./provenance.ts";
 import { investigate } from "./investigate.ts";
@@ -19,7 +20,7 @@ const help = `FLOWer
                  [--config flower.config.json] [--allow-addons] [--progress]
   flower render <snapshot.json> [--out flower.html]
   flower trace <snapshot.json> <node-id> [--direction up|down|both]
-  flower inspect <snapshot.json> [--node node-id | --unresolved]
+  flower inspect <snapshot.json> [--node node-id | --unresolved | --contracts]
   flower freshness <snapshot.json> [root] [--config flower.config.json]
   flower explore <snapshot.json> [--path prefix] [--branch label] [--completion label]
                  [--limit 20] [--offset 0]
@@ -42,6 +43,7 @@ function argumentsFor(args: string[]) {
     "allow-addons",
     "help",
     "unresolved",
+    "contracts",
     "in-loop",
     "awaited",
     "progress",
@@ -159,7 +161,7 @@ async function main(args: string[]) {
         : command === "trace"
           ? ["direction"]
           : command === "inspect"
-            ? ["node", "unresolved"]
+            ? ["node", "unresolved", "contracts"]
             : command === "investigate"
               ? ["target", "direction", "depth", "max-nodes", "max-edges", "details", "root"]
               : command === "explore"
@@ -299,6 +301,12 @@ async function main(args: string[]) {
   } else {
     if (positionals.length !== 1) throw new Error("inspect accepts one snapshot file");
     const id = flags.get("node");
+    if (flags.has("contracts")) {
+      if (id !== undefined || flags.has("unresolved"))
+        throw new Error("Use --contracts without --node or --unresolved");
+      console.log(JSON.stringify(contractCoverage(snapshot), null, 2));
+      return;
+    }
     if (flags.has("unresolved")) {
       if (id !== undefined) throw new Error("Use --node or --unresolved, not both");
       console.log(JSON.stringify(unresolvedSummary(snapshot), null, 2));

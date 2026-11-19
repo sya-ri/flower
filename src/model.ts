@@ -267,6 +267,46 @@ export interface Endpoint {
    * Protocol-specific path used for destination matching.
    */
   path: string;
+
+  /**
+   * Inputs declared by the endpoint's contract, independently of which callers supply them.
+   */
+  inputs?: ProtocolInput[];
+}
+
+/**
+ * A named value carried by a protocol message, such as a query parameter or a body member.
+ */
+export interface ProtocolInput {
+  /**
+   * Protocol-specific carrier, such as query, path, header, cookie, or body.
+   */
+  location: string;
+
+  /**
+   * Member name; nested body members join their property names with dots.
+   */
+  name: string;
+
+  /**
+   * Whether a declared contract requires the input; omitted for observed requests.
+   */
+  required?: boolean;
+}
+
+/**
+ * Inputs supplied at one request site, with explicit uncertainty for opaque values.
+ */
+export interface SuppliedInputs {
+  /**
+   * Input names proven by source values or their compiler types.
+   */
+  inputs: ProtocolInput[];
+
+  /**
+   * Carriers whose supplied member set could not be established, such as an untyped options object.
+   */
+  opaque: string[];
 }
 
 /**
@@ -355,6 +395,10 @@ export interface GraphEdge extends SourceLocation {
    * Explicit boundary protocol distinguishes remote invocation from a source reference to an endpoint.
    */
   protocol?: string;
+  /**
+   * Protocol inputs supplied by the request site, when an analyzer can establish them.
+   */
+  supplied?: SuppliedInputs;
   /**
    * Identity of this source occurrence and relationship kind.
    */
@@ -562,6 +606,40 @@ export function edgeId(edge: Omit<GraphEdge, "id">): string {
 }
 
 /**
+ * Validate named protocol inputs shared by declared endpoints and observed requests.
+ */
+export function validProtocolInputs(value: unknown): value is ProtocolInput[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (input) =>
+        typeof input === "object" &&
+        input !== null &&
+        typeof input.location === "string" &&
+        input.location.length > 0 &&
+        typeof input.name === "string" &&
+        input.name.length > 0 &&
+        (input.required === undefined || typeof input.required === "boolean"),
+    )
+  );
+}
+
+/**
+ * Validate the inputs supplied at a request site, including carriers left opaque.
+ */
+export function validSuppliedInputs(value: unknown): value is SuppliedInputs {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    validProtocolInputs((value as SuppliedInputs).inputs) &&
+    Array.isArray((value as SuppliedInputs).opaque) &&
+    (value as SuppliedInputs).opaque.every(
+      (location) => typeof location === "string" && location.length > 0,
+    )
+  );
+}
+
+/**
  * Validate saved analysis before graph traversal or HTML rendering.
  */
 export function parseSnapshot(value: unknown): Snapshot {
@@ -660,7 +738,8 @@ export function parseSnapshot(value: unknown): Snapshot {
           (record(item.endpoint) &&
             text(item.endpoint.protocol) &&
             text(item.endpoint.method) &&
-            text(item.endpoint.path))) &&
+            text(item.endpoint.path) &&
+            (item.endpoint.inputs === undefined || validProtocolInputs(item.endpoint.inputs)))) &&
         (item.metrics === undefined ||
           (record(item.metrics) &&
             [item.metrics.lines, item.metrics.branches, item.metrics.dataTransforms].every(
@@ -704,7 +783,8 @@ export function parseSnapshot(value: unknown): Snapshot {
             item.invocation.conditions.every(
               (condition) => record(condition) && span(condition) && text(condition.branch),
             ))) &&
-        (item.protocol === undefined || text(item.protocol)),
+        (item.protocol === undefined || text(item.protocol)) &&
+        (item.supplied === undefined || validSuppliedInputs(item.supplied)),
     )
   )
     throw new Error("Invalid edges");
