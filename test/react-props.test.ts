@@ -796,6 +796,37 @@ test("function children and props forwarded into hooks keep the callbacks JSX us
   assert.ok(snapshot.edges.some((edge) => edge.to === save.id && edge.file === "main.tsx"));
 });
 
+test("guarded prop spreads keep earlier props unless their object may supply the same prop", async (t) => {
+  const root = await sourceWorkspace({
+    "step.tsx":
+      "export const Step = (props: { goNext: () => void; flag?: boolean }) => { const { goNext } = props; goNext(); return null; };",
+    "page.tsx": [
+      "import { Step } from './step.tsx';",
+      "declare function enabled(): boolean;",
+      "function next() {}",
+      "function other() {}",
+      "function pick() {}",
+      "export function First() { const extra = enabled() && { flag: true }; return <Step goNext={next} {...extra} />; }",
+      "export function Second() { const more = enabled() && { goNext: pick }; return <Step goNext={other} {...more} />; }",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  assert.ok(!snapshot.unresolved.some((item) => item.expression === "goNext"));
+  /** Labels of the functions one screen's Step usage reaches. */
+  const reached = (label: string) => {
+    const screen = snapshot.nodes.find((node) => node.label === label)!;
+    const path = trace(snapshot, screen.id, "down");
+    return ["next", "other", "pick"].filter((name) =>
+      snapshot.nodes.some((node) => node.label === name && path.nodes.has(node.id)),
+    );
+  };
+  assert.deepEqual(reached("First"), ["next"]);
+  assert.deepEqual(reached("Second"), ["other", "pick"]);
+});
+
 test("calls inside components nothing renders are unreached rather than unresolved", async (t) => {
   const root = await sourceWorkspace({
     "parts.tsx": [

@@ -405,6 +405,15 @@ export function reactProps(
       if (no === null && yes) return [...yes, absent(node.whenFalse, path, true)];
       return yes && no ? [...yes, ...no] : undefined;
     }
+    // `flag && { … }` supplies no members when the flag is falsy.
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+    ) {
+      const right = object(node.right, path, visited);
+      if (right === null) return null;
+      return right && [...right, absent(node.left, path, true)];
+    }
     const classOwner = classPropsOwner(node);
     if (classOwner) {
       const target = classComponentTarget(c, classOwner);

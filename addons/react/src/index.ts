@@ -240,21 +240,26 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
     return hocs.resolve(node, (value, keys) => props.members(value, keys), path);
   }
 
+  /**
+   * The values a `useMemo` call returns are the returns of its source factory.
+   */
+  function memoized(node: ts.Node) {
+    if (!ts.isCallExpression(node) || api(node.expression) !== "useMemo" || !node.arguments[0])
+      return;
+    const factory = c.declaration(node.arguments[0]) ?? node.arguments[0];
+    if (
+      ts.isArrowFunction(factory) ||
+      ts.isFunctionExpression(factory) ||
+      ts.isFunctionDeclaration(factory)
+    )
+      return factoryReturns(factory);
+  }
+
   const props = reactProps(
     c,
     components.targets,
     callable,
-    (node) => {
-      if (!ts.isCallExpression(node) || api(node.expression) !== "useMemo" || !node.arguments[0])
-        return;
-      const factory = c.declaration(node.arguments[0]) ?? node.arguments[0];
-      if (
-        ts.isArrowFunction(factory) ||
-        ts.isFunctionExpression(factory) ||
-        ts.isFunctionDeclaration(factory)
-      )
-        return factoryReturns(factory);
-    },
+    memoized,
     components.forwardRefs,
     injectedProps,
   );
@@ -304,6 +309,13 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
       if (context !== undefined) return context;
       const current = refCurrentValues(c, node, path, api);
       if (current !== undefined) return current;
+      const returned = memoized(node);
+      if (returned?.length) {
+        const values = returned.map((value) => c.values(value, path));
+        return values.every((value) => value !== undefined)
+          ? values.flatMap((value) => value!)
+          : undefined;
+      }
       if (path.length) return;
       // A prop a wrapper or JSX caller supplies, so calls through it reach the supplied function.
       if (ts.isPropertyAccessExpression(node) || ts.isIdentifier(node)) {

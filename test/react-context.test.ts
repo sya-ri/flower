@@ -35,3 +35,21 @@ test("ambiguous context providers and opaque overrides remain unresolved", async
   for (const expression of ["save", "other"])
     assert.ok(snapshot.unresolved.some((item) => item.expression === expression));
 });
+
+test("context values memoized with useMemo keep the members their factory returns", async (t) => {
+  const root = await sourceWorkspace({
+    "context.ts": `import{createContext}from'react';export const Context=createContext({index:0,setIndex:(index:number)=>{}});`,
+    "app.tsx": `import{useCallback,useMemo,useState}from'react';import{Context}from'./context.ts';import{Page}from'./page.tsx';function persist(index:number){}export function App(){const[index,setIndexState]=useState(0);const setIndex=useCallback((next:number)=>persist(next),[]);const value=useMemo(()=>({index,setIndex}),[index,setIndex]);return <Context.Provider value={value}><Page/></Context.Provider>}`,
+    "page.tsx": `import{useContext}from'react';import{Context}from'./context.ts';export function Page(){const{setIndex}=useContext(Context);setIndex(1);return null}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  assert.ok(!snapshot.unresolved.some((item) => item.expression === "setIndex"));
+  const page = snapshot.nodes.find((node) => node.label === "Page")!;
+  const reachable = trace(snapshot, page.id, "down");
+  assert.ok(
+    snapshot.nodes.some((node) => node.label === "persist" && reachable.nodes.has(node.id)),
+  );
+});
