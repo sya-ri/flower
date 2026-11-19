@@ -594,7 +594,8 @@ class Second extends React.Component { render() { this.props.onOpen(); return nu
 export const LabelledFirst = labelled(First);
 export const LabelledSecond = labelled(Second);
 `,
-    "page.tsx": `import Parent from "./parent.tsx";
+    "page.tsx": `import React from "react";
+import Parent from "./parent.tsx";
 import { LabelledFirst, LabelledSecond } from "./cards.tsx";
 function make(flag) { return flag; }
 function direct() {}
@@ -606,6 +607,11 @@ export function Page() {
     <LabelledFirst onOpen={openFirst} />,
     <LabelledSecond onOpen={openSecond} />,
   ];
+}
+export class Screen extends React.Component {
+  build = (flag) => flag;
+  finish() {}
+  render() { return <Parent make={this.build} direct={this.finish} />; }
 }
 `,
   });
@@ -629,7 +635,7 @@ export function Page() {
       )
       .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)?.label)
       .sort();
-  assert.deepEqual(reached("child.tsx", 4), ["direct", "make"]);
+  assert.deepEqual(reached("child.tsx", 4), ["build", "direct", "finish", "make"]);
   assert.deepEqual(reached("cards.tsx", 3), ["callback", "openFirst"]);
   assert.deepEqual(reached("cards.tsx", 4), ["openSecond"]);
 });

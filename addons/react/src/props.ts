@@ -575,9 +575,10 @@ export function reactProps(
     },
     /**
      * Recover source members from a known object, including imperative handle factories.
+     * An empty path asks for the supplied value itself, such as a method passed as a prop.
      */
     members(node: ts.Node, path: readonly string[]) {
-      return object(node, path, new Set());
+      return path.length ? object(node, path, new Set()) : field(node, [], new Set());
     },
     /**
      * Contextual bindings keep shared component callbacks from joining unrelated screen callers.
