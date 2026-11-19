@@ -639,3 +639,31 @@ export class Screen extends React.Component {
   assert.deepEqual(reached("cards.tsx", 3), ["callback", "openFirst"]);
   assert.deepEqual(reached("cards.tsx", 4), ["openSecond"]);
 });
+
+test("connected memo components receive mapped props and pass dispatch to action factories", async (t) => {
+  const root = await sourceWorkspace({
+    "actions.ts": `export const actions = (dispatch) => ({ search: (query) => dispatch({ type: "search", query }) });`,
+    "panel.tsx": `import React from "react";
+import { connect } from "react-redux";
+import { withRouter } from "react-router-dom";
+import { actions } from "./actions.ts";
+const Panel = React.memo((props) => { props.search(1); return null; }, (left, right) => left === right);
+export default withRouter(connect(null, (dispatch) => ({ ...actions(dispatch) }))(Panel));
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules], [".ts", ".tsx"])],
+  });
+  assert.deepEqual(
+    snapshot.unresolved.map((row) => `${row.file}:${row.expression}`),
+    [],
+  );
+  assert.ok(
+    snapshot.edges.some(
+      (edge) =>
+        edge.file === "actions.ts" &&
+        snapshot.nodes.some((node) => node.id === edge.to && node.label === "redux::Dispatch"),
+    ),
+  );
+});

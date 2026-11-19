@@ -174,6 +174,13 @@ export function reactHocs(c: TypeScriptContext) {
       const loaded = lazyLoaded(node, seen);
       if (loaded) return loaded;
     }
+    // memo and forwardRef render their component with the props they receive.
+    if (
+      ts.isCallExpression(node) &&
+      node.arguments[0] &&
+      (api(node.expression, "react", "memo") || api(node.expression, "react", "forwardRef"))
+    )
+      return describe(node.arguments[0], seen);
     if (ts.isCallExpression(node) && node.arguments.length) {
       const forwarded = forwarding(node.expression);
       const argument = forwarded && node.arguments[forwarded.parameter];
@@ -746,7 +753,12 @@ export function reactHocs(c: TypeScriptContext) {
       for (const file of c.files)
         walk(file, (node) => {
           if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) jsx.push(node);
-          if (!ts.isCallExpression(node) || node.arguments.length !== 1) return;
+          if (!ts.isCallExpression(node)) return;
+          // react-redux passes its dispatch to every mapDispatch, whatever component it wraps.
+          const mapping = api(node.expression, "react-redux", "connect") && node.arguments[1];
+          const parameter = mapping && dispatchMapper(mapping)?.parameters[0];
+          if (parameter) dispatch.add(parameter);
+          if (node.arguments.length !== 1) return;
           const traversed = new Set<ts.Node>();
           const wrapper = describe(node, traversed);
           if (wrapper?.chain.length) registrations.push({ node, ...wrapper, traversed });
@@ -786,11 +798,8 @@ export function reactHocs(c: TypeScriptContext) {
         const candidates = inputs.get(component) ?? [];
         candidates.push(chain);
         inputs.set(component, candidates);
-        for (const wrapper of chain) {
+        for (const wrapper of chain)
           if (wrapper.kind === "withRouter") routerInputs(wrapper.origin);
-          const parameter = wrapper.mapping && dispatchMapper(wrapper.mapping)?.parameters[0];
-          if (parameter) dispatch.add(parameter);
-        }
       }
       for (const site of jsx)
         if (
