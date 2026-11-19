@@ -27,9 +27,23 @@ interface Members {
   names: Set<string>;
 
   /**
-   * Whether some contributing value could not be enumerated.
+   * Member scopes whose names could not be enumerated; an empty name covers the whole carrier.
    */
-  opaque: boolean;
+  opaque: Set<string>;
+}
+
+/**
+ * Members whose names are unknown below a prefix.
+ */
+function unknownAt(prefix: string): Members {
+  return { names: new Set(), opaque: new Set([prefix.replace(/\.$/, "")]) };
+}
+
+/**
+ * No members and no uncertainty.
+ */
+function none(): Members {
+  return { names: new Set(), opaque: new Set() };
 }
 
 /**
@@ -126,7 +140,7 @@ export function openapiFetchRules(context: TypeScriptContext): TypeScriptRule {
    */
   const typedMembers = (node: ts.Expression, depth: number, prefix: string): Members => {
     const type = context.type(node);
-    if (!type) return { names: new Set(), opaque: true };
+    if (!type) return unknownAt(prefix);
     return membersOfType(node, type, depth, prefix, new Set());
   };
 
@@ -140,11 +154,10 @@ export function openapiFetchRules(context: TypeScriptContext): TypeScriptRule {
     prefix: string,
     seen: Set<ts.Type>,
   ): Members => {
-    const result: Members = { names: new Set(), opaque: false };
-    if (seen.has(type) || depth > maxDepth) return { names: new Set(), opaque: true };
+    const result = none();
+    if (seen.has(type) || depth > maxDepth) return unknownAt(prefix);
     seen.add(type);
-    if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown))
-      return { names: new Set(), opaque: true };
+    if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return unknownAt(prefix);
     if (type.isUnion()) {
       for (const member of type.types)
         merge(result, membersOfType(node, member, depth, prefix, seen));
@@ -167,11 +180,11 @@ export function openapiFetchRules(context: TypeScriptContext): TypeScriptRule {
           ts.isSpreadAssignment(declaration),
       );
       const optional = (property.flags & ts.SymbolFlags.Optional) !== 0;
+      const name = `${prefix}${property.name}`;
       if (optional && !inferred) {
-        result.opaque = true;
+        result.opaque.add(name);
         continue;
       }
-      const name = `${prefix}${property.name}`;
       result.names.add(name);
       if (depth < maxDepth) {
         const memberType = context.memberType(node, [property.name], type);
@@ -187,7 +200,7 @@ export function openapiFetchRules(context: TypeScriptContext): TypeScriptRule {
    */
   const merge = (target: Members, source: Members) => {
     for (const name of source.names) target.names.add(name);
-    target.opaque ||= source.opaque;
+    for (const scope of source.opaque) target.opaque.add(scope);
   };
 
   /**
@@ -201,8 +214,8 @@ export function openapiFetchRules(context: TypeScriptContext): TypeScriptRule {
     nested: boolean,
   ): Members => {
     const expression = unwrap(node);
-    const result: Members = { names: new Set(), opaque: false };
-    if (seen.has(expression) || depth > maxDepth) return { names: new Set(), opaque: true };
+    const result = none();
+    if (seen.has(expression) || depth > maxDepth) return unknownAt(prefix);
     seen.add(expression);
     if (ts.isObjectLiteralExpression(expression)) {
       for (const property of expression.properties) {
@@ -218,7 +231,7 @@ export function openapiFetchRules(context: TypeScriptContext): TypeScriptRule {
           continue;
         const key = propertyName(property.name);
         if (key === undefined) {
-          result.opaque = true;
+          result.opaque.add(prefix.replace(/\.$/, ""));
           continue;
         }
         const value = ts.isPropertyAssignment(property)
@@ -266,6 +279,11 @@ export function openapiFetchRules(context: TypeScriptContext): TypeScriptRule {
       return result;
     }
     if (isAbsentValue(expression) || isScalar(expression)) return result;
+    const returned = ts.isCallExpression(expression) ? returnedValues(expression) : undefined;
+    if (returned) {
+      for (const value of returned) merge(result, members(value, depth, prefix, seen, nested));
+      return result;
+    }
     const values = (context.values(expression) ?? []).filter(
       (value) => value.node !== expression && !value.absent,
     );
@@ -279,6 +297,77 @@ export function openapiFetchRules(context: TypeScriptContext): TypeScriptRule {
         );
     else if (nested || depth === 0) merge(result, typedMembers(expression, depth, prefix));
     return result;
+  };
+
+  /**
+   * Resolve a captured source function from a callee or callback argument.
+   */
+  const sourceFunction = (node: ts.Expression): ts.SignatureDeclaration | undefined => {
+    const expression = unwrap(node);
+    if (ts.isArrowFunction(expression) || ts.isFunctionExpression(expression)) return expression;
+    const declaration = context.declaration(expression);
+    if (!declaration || declaration.getSourceFile().isDeclarationFile) return undefined;
+    if (
+      (ts.isFunctionDeclaration(declaration) || ts.isMethodDeclaration(declaration)) &&
+      declaration.body
+    )
+      return declaration;
+    if (ts.isVariableDeclaration(declaration) && declaration.initializer) {
+      const initializer = unwrap(declaration.initializer);
+      if (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))
+        return initializer;
+    }
+    return undefined;
+  };
+
+  /**
+   * Collect a source function's returned expressions, excluding nested function bodies.
+   */
+  const returnsOf = (fn: ts.SignatureDeclaration): ts.Expression[] => {
+    if (ts.isArrowFunction(fn) && !ts.isBlock(fn.body)) return [fn.body];
+    const body = (fn as ts.FunctionLikeDeclaration).body;
+    if (!body) return [];
+    const found: ts.Expression[] = [];
+    /**
+     * Visit statements of this function only.
+     */
+    const visit = (node: ts.Node) => {
+      if (ts.isFunctionLike(node)) return;
+      if (ts.isReturnStatement(node) && node.expression) found.push(node.expression);
+      ts.forEachChild(node, visit);
+    };
+    ts.forEachChild(body, visit);
+    return found;
+  };
+
+  /**
+   * Values produced by a call: source function returns and array callbacks keep their members.
+   */
+  const returnedValues = (call: ts.CallExpression): ts.Expression[] | undefined => {
+    const callee = unwrap(call.expression);
+    if (ts.isPropertyAccessExpression(callee)) {
+      const name = callee.name.text;
+      const receiverType = context.type(callee.expression);
+      // An untyped receiver is accepted: the member set still comes from the source callback.
+      const array =
+        !receiverType ||
+        (receiverType.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0 ||
+        !!receiverType.getNumberIndexType();
+      if (array && ["map", "flatMap"].includes(name) && call.arguments[0]) {
+        const callback = sourceFunction(call.arguments[0]);
+        return callback ? returnsOf(callback) : undefined;
+      }
+      // Array operations that keep or reorder their elements carry the receiver's members.
+      if (
+        array &&
+        ["filter", "slice", "toSorted", "toReversed", "sort", "reverse", "concat"].includes(name)
+      )
+        return [callee.expression, ...(name === "concat" ? call.arguments : [])];
+    }
+    const fn = sourceFunction(callee);
+    if (!fn) return undefined;
+    const returned = returnsOf(fn);
+    return returned.length ? returned : undefined;
   };
 
   /**
@@ -341,6 +430,11 @@ export function openapiFetchRules(context: TypeScriptContext): TypeScriptRule {
   };
 
   /**
+   * Identify an unknown scope within a carrier.
+   */
+  const scopeKey = (location: string, name = "") => `${location}\u0000${name}`;
+
+  /**
    * Establish the parameter and body members supplied by a request's options argument.
    */
   const supplied = (init: ts.Expression | undefined): SuppliedInputs => {
@@ -350,24 +444,30 @@ export function openapiFetchRules(context: TypeScriptContext): TypeScriptRule {
     for (const carrier of parameterCarriers) {
       const value = option(init, ["params", carrier]);
       if (value.opaque && !value.node) {
-        opaque.add(carrier);
+        opaque.add(scopeKey(carrier));
         continue;
       }
       if (!value.node) continue;
-      if (value.opaque) opaque.add(carrier);
+      if (value.opaque) opaque.add(scopeKey(carrier));
       const found = members(value.node, 0, "", new Set(), false);
-      if (found.opaque) opaque.add(carrier);
+      for (const scope of found.opaque) opaque.add(scopeKey(carrier, scope));
       for (const name of found.names) inputs.push({ location: carrier, name });
     }
     const body = option(init, ["body"]);
-    if (body.opaque && !body.node) opaque.add("body");
+    if (body.opaque && !body.node) opaque.add(scopeKey("body"));
     else if (body.node) {
-      if (body.opaque) opaque.add("body");
+      if (body.opaque) opaque.add(scopeKey("body"));
       const found = members(body.node, 0, "", new Set(), true);
-      if (found.opaque) opaque.add("body");
+      for (const scope of found.opaque) opaque.add(scopeKey("body", scope));
       for (const name of found.names) inputs.push({ location: "body", name });
     }
-    return { inputs, opaque: [...opaque] };
+    return {
+      inputs,
+      opaque: [...opaque].map((key) => {
+        const [location, name] = key.split("\u0000");
+        return name ? { location, name } : { location };
+      }),
+    };
   };
 
   return {

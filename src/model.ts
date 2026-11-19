@@ -304,9 +304,24 @@ export interface SuppliedInputs {
   inputs: ProtocolInput[];
 
   /**
-   * Carriers whose supplied member set could not be established, such as an untyped options object.
+   * Scopes whose supplied member set could not be established, such as an untyped options object.
    */
-  opaque: string[];
+  opaque: OpaqueInputs[];
+}
+
+/**
+ * A carrier, or the members below one supplied member, whose names are unknown.
+ */
+export interface OpaqueInputs {
+  /**
+   * Protocol-specific carrier, such as query or body.
+   */
+  location: string;
+
+  /**
+   * Supplied member whose nested members are unknown; omitted when the whole carrier is unknown.
+   */
+  name?: string;
 }
 
 /**
@@ -634,7 +649,12 @@ export function validSuppliedInputs(value: unknown): value is SuppliedInputs {
     validProtocolInputs((value as SuppliedInputs).inputs) &&
     Array.isArray((value as SuppliedInputs).opaque) &&
     (value as SuppliedInputs).opaque.every(
-      (location) => typeof location === "string" && location.length > 0,
+      (scope) =>
+        typeof scope === "object" &&
+        scope !== null &&
+        typeof scope.location === "string" &&
+        scope.location.length > 0 &&
+        (scope.name === undefined || (typeof scope.name === "string" && scope.name.length > 0)),
     )
   );
 }

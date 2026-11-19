@@ -1,4 +1,4 @@
-import type { GraphEdge, GraphNode, ProtocolInput, Snapshot } from "./model.ts";
+import type { GraphEdge, GraphNode, OpaqueInputs, ProtocolInput, Snapshot } from "./model.ts";
 
 /**
  * A supplied input observed at one request site that the endpoint's contract does not declare.
@@ -45,7 +45,7 @@ export interface EndpointCoverage {
   unusedInputs: ProtocolInput[];
 
   /**
-   * Declared inputs not proven supplied because at least one request left the carrier opaque.
+   * Declared inputs not proven supplied because a request left their carrier or parent member opaque.
    */
   uncertainInputs: ProtocolInput[];
 
@@ -116,7 +116,7 @@ export function contractCoverage(snapshot: Snapshot): ContractCoverage {
     const declared = node.endpoint.inputs ?? [];
     const declaredKeys = new Set(declared.map(key));
     const supplied = new Set<string>();
-    const opaque = new Set<string>();
+    const opaque: OpaqueInputs[] = [];
     const undeclaredInputs: UndeclaredInput[] = [];
     let requestsWithoutInputEvidence = 0;
     for (const edge of proven) {
@@ -124,7 +124,7 @@ export function contractCoverage(snapshot: Snapshot): ContractCoverage {
         requestsWithoutInputEvidence++;
         continue;
       }
-      for (const location of edge.supplied.opaque) opaque.add(location);
+      opaque.push(...edge.supplied.opaque);
       for (const input of edge.supplied.inputs) {
         for (const name of enclosing(input.name))
           supplied.add(key({ location: input.location, name }));
@@ -138,19 +138,25 @@ export function contractCoverage(snapshot: Snapshot): ContractCoverage {
       }
     }
     const missing = declared.filter((input) => !supplied.has(key(input)));
+    /**
+     * A declared input is uncertain when an unknown scope could contain it.
+     */
+    const covered = (input: ProtocolInput) =>
+      opaque.some(
+        (scope) =>
+          scope.location === input.location &&
+          (scope.name === undefined ||
+            input.name === scope.name ||
+            input.name.startsWith(`${scope.name}.`)),
+      );
     const unknown = requestsWithoutInputEvidence > 0;
     return {
       id: node.id,
       label: node.label,
       callers: proven.length,
       candidateCallers: edges.length - proven.length,
-      unusedInputs:
-        proven.length && !unknown ? missing.filter((input) => !opaque.has(input.location)) : [],
-      uncertainInputs: !proven.length
-        ? []
-        : unknown
-          ? missing
-          : missing.filter((input) => opaque.has(input.location)),
+      unusedInputs: proven.length && !unknown ? missing.filter((input) => !covered(input)) : [],
+      uncertainInputs: !proven.length ? [] : unknown ? missing : missing.filter(covered),
       undeclaredInputs,
       requestsWithoutInputEvidence,
     };

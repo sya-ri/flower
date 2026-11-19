@@ -66,7 +66,8 @@ test("openapi-fetch requests link to declared operations and expose unsupplied i
       "export function list(filter){return client.GET('/records',{params:{query:{page:1,...filter}}})}",
       "export function search(){return list({name:'a'})}",
       "export function load(id:string){return client.GET('/records/{id}',{params:{path:{id}}})}",
-      "export function create(title:string,tags:{label:string}[]){return client.POST('/records',{body:{title,tags}})}",
+      "function toInput(title,tags){return {title,tags:tags.map((tag)=>({label:tag.label}))}}",
+      "export function create(title:string,tags:{label:string;color?:string}[]){return client.POST('/records',{body:toInput(title,tags)})}",
       "export function unknown(query:{sort?:string}){return client.GET('/records',{params:{query}})}",
     ].join("\n"),
     "unrelated.ts": "export function other(cache){return cache.GET('/records')}",
@@ -90,10 +91,14 @@ test("openapi-fetch requests link to declared operations and expose unsupplied i
   );
   const list = byLabel.get("GET /records")!;
   assert.equal(list.callers, 2);
-  // `sort` is typed but not proven at the call site, so the query remains uncertain rather than unused.
+  // `sort` is an optional member of a declared type, so only that member remains uncertain.
+  assert.deepEqual(
+    list.unusedInputs.map((input) => input.name),
+    ["limit"],
+  );
   assert.deepEqual(
     list.uncertainInputs.map((input) => input.name),
-    ["limit", "sort"],
+    ["sort"],
   );
   const create = byLabel.get("POST /records")!;
   assert.deepEqual(
