@@ -59,3 +59,41 @@ test("state creator inputs from zustand become library boundaries", async (t) =>
     ),
   );
 });
+
+test("selected store members resolve to the actions their state creator returns", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({ name: "app", dependencies: { zustand: "5.0.0" } }),
+    "node_modules/zustand/package.json": JSON.stringify({
+      name: "zustand",
+      version: "5.0.0",
+      types: "index.d.ts",
+    }),
+    "node_modules/zustand/index.d.ts": `${declarations}export declare function useStore<S,U>(api:StoreApi<S>,selector:(state:S)=>U):U;`,
+    "node_modules/zustand/react/shallow.d.ts":
+      "export declare function useShallow<S,U>(selector:(state:S)=>U):(state:S)=>U;",
+    "hooks.ts": [
+      "import {createStore,useStore,type StateCreator} from 'zustand';",
+      "import {useShallow} from 'zustand/react/shallow';",
+      "type State={count:number;increment:()=>void;reset:()=>void;double:()=>void};",
+      "const counter:StateCreator<State>=(set,get)=>({count:0,increment:()=>set({count:get().count+1}),reset:()=>set({count:0}),double:()=>{get().increment();get().increment()}});",
+      "export const store=createStore<State>((...args)=>({...counter(...args)}));",
+      "function useCounter<T>(selector:(state:State)=>T){return useStore(store,selector)}",
+      "export function useIncrement(){const {increment}=useCounter(useShallow((s)=>({increment:s.increment})));return ()=>increment()}",
+      "export function useReset(){const reset=useCounter((s)=>s.reset);return ()=>reset()}",
+      "export function resetNow(){store.getState().reset()}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createNpmTypesAdapter(["zustand"], undefined, [zustandRules])],
+  });
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.file}:${item.line}:${item.expression}`),
+    [],
+  );
+  const increment = snapshot.nodes.find((node) => node.label === "increment")!;
+  const reset = snapshot.nodes.find((node) => node.label === "reset")!;
+  assert.ok(increment && reset);
+  assert.ok(snapshot.edges.filter((edge) => edge.to === increment.id).length >= 2);
+  assert.ok(snapshot.edges.filter((edge) => edge.to === reset.id).length >= 2);
+});

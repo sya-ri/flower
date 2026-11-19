@@ -237,6 +237,13 @@ export function callbackInputs(c: TypeScriptContext) {
 
   return {
     /**
+     * The registered parameter, contract, and member path supplying an expression, if any.
+     */
+    input(node: ts.Node) {
+      const input = supplied(node);
+      return input && { contract: input.contract, path: input.path, parameter: input.parameter };
+    },
+    /**
      * Only captured callback bodies can receive a documented runtime parameter contract.
      */
     register(node: ts.Node, index: number, contract: CallbackInputContract) {

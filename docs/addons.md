@@ -50,7 +50,7 @@ Reflective access to a verified SDK receiver can retain a method capability. A c
 
 Declaration providers may restrict ambient types to workspace project roots with `projects`. This prevents separate Workers with the same `Env` interface name from merging their bindings. The Cloudflare executable reads existing `worker-configuration.d.ts` files beside Wrangler configurations; generate these with the target project's normal `wrangler types` command before analysis. FLOWer does not run generators or capture declaration bodies in the graph.
 
-Source callback inputs follow captured call arguments, defaults, immutable object members, forwarding functions, and source factories. Bindings retain their supplying caller so shared functions do not join unrelated callers. Unknown arguments, opaque spreads, and reassigned aliases retain unresolved evidence.
+When a call's return value is resolved, the callee's formal inputs bind to that call's arguments, so a shared helper that returns or forwards its input does not mix values supplied by other callers. Source callback inputs follow captured call arguments, defaults, immutable object members, forwarding functions, and source factories. Bindings retain their supplying caller so shared functions do not join unrelated callers. Unknown arguments, opaque spreads, and reassigned aliases retain unresolved evidence.
 
 Runtime discriminant guards narrow captured object alternatives. Direct property assignments retain callback candidates, while unknown overrides remain gaps. Private native Set registrations connect possible listener callbacks to iteration; escaping collections do not establish a complete registration set.
 
@@ -210,6 +210,8 @@ Pass `--cache /path/to/flower-types.json` to reuse declaration resolution across
 ## State stores
 
 Select `zustandRules` from `flower-zustand` in a composed TypeScript adapter, or run `flower-zustand`, which also selects the installed `zustand` declarations. The rule recognizes state creators passed to `create`, `createStore`, `createWithEqualityFn`, and the `persist`, `devtools`, `subscribeWithSelector`, `combine`, and `immer` middlewares. zustand calls a state creator with `set`, `get`, and the store API, so calls to them and to the API's `setState`, `getState`, `getInitialState`, and `subscribe` become `runtime-callback-input` library boundaries. See the [`createStore` reference](https://zustand.docs.pmnd.rs/apis/create-store).
+
+Selectors passed to `useStore` (directly or through `useShallow`) and the results of `get()` and `getState()` read the object the state creator returns. Members selected from them resolve to the creator's values, including spread slice creators, so calling a selected action reaches its source implementation. A store argument that resolves to a captured factory call selects that store's creator; otherwise creators whose state type matches the selector's input type are used.
 
 Runtime callback inputs follow a rest parameter's elements, array destructuring from it, and source functions that every captured caller passes the same input, including slice creators called with `(...args)`. A forwarded input still requires the registered parameter's type to come from the selected declarations. Callers that disagree, opaque spreads, and mutated aliases retain their gaps.
 

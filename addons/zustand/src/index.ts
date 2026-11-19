@@ -32,10 +32,103 @@ const creatorArguments: Record<string, Record<string, number>> = {
 const storeApiMembers = ["setState", "getState", "getInitialState", "subscribe"];
 
 /**
+ * Hooks that apply a selector to a store's state, with the selector's argument index.
+ * See https://zustand.docs.pmnd.rs/hooks/use-store.
+ */
+const selectorHooks: Record<string, Record<string, number>> = {
+  zustand: { useStore: 1 },
+  "zustand/react": { useStore: 1 },
+  "zustand/traditional": { useStoreWithEqualityFn: 1 },
+};
+
+/**
+ * Selector wrappers that call the wrapped selector with the same state.
+ */
+const selectorWrappers: Record<string, string[]> = {
+  "zustand/shallow": ["useShallow"],
+  "zustand/react/shallow": ["useShallow"],
+};
+
+/**
+ * A documented module export.
+ */
+interface LibraryExport {
+  /**
+   * Import specifier of the module.
+   */
+  module: string;
+
+  /**
+   * Exported name.
+   */
+  exported: string;
+}
+
+/**
+ * Function-like declarations that can produce a state object.
+ */
+type SourceFunction = ts.SignatureDeclaration & {
+  /**
+   * Captured implementation body.
+   */
+  body?: ts.ConciseBody;
+};
+
+/**
+ * Remove syntax that keeps the runtime value unchanged.
+ */
+function unwrap(node: ts.Node): ts.Node {
+  while (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isSatisfiesExpression(node)
+  )
+    node = node.expression;
+  return node;
+}
+
+/**
+ * Expressions a captured function returns, excluding nested function bodies.
+ */
+function returnsOf(fn: SourceFunction): ts.Expression[] {
+  if (!fn.body) return [];
+  if (!ts.isBlock(fn.body)) return [fn.body];
+  const found: ts.Expression[] = [];
+  /**
+   * Visit statements owned by this function only.
+   */
+  const visit = (node: ts.Node) => {
+    if (ts.isFunctionLike(node)) return;
+    if (ts.isReturnStatement(node) && node.expression) found.push(node.expression);
+    ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(fn.body, visit);
+  return found;
+}
+
+/**
  * zustand calls a state creator with `set`, `get`, and the store API; none are application code.
+ * Selectors and `get()` read the object the creator returns, so their members resolve to it.
  */
 export function zustandRules(c: TypeScriptContext): TypeScriptRule {
   const inputs = callbackInputs(c);
+  const creators = new Set<SourceFunction>();
+  const stores = new Map<ts.CallExpression, Set<SourceFunction>>();
+  const stateTypes = new Map<SourceFunction, ts.Type | undefined>();
+  const selectors = new Map<ts.ParameterDeclaration, ts.Expression>();
+
+  /**
+   * The documented zustand export a callee names.
+   */
+  const exportOf = (callee: ts.Node): LibraryExport | undefined => {
+    const dependency = c.dependency(callee);
+    const module = dependency?.properties?.libraryModule;
+    const exported = dependency?.properties?.libraryExport;
+    return typeof module === "string" && typeof exported === "string"
+      ? { module, exported }
+      : undefined;
+  };
 
   /**
    * Identify a documented factory call, including the curried `create<T>()(creator)` form.
@@ -47,21 +140,41 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
         ? node.expression.expression
         : undefined,
     ]) {
-      if (!callee) continue;
-      const dependency = c.dependency(callee);
-      const module = dependency?.properties?.libraryModule;
-      const exported = dependency?.properties?.libraryExport;
-      if (typeof module !== "string" || typeof exported !== "string") continue;
-      const index = creatorArguments[module]?.[exported];
+      const found = callee && exportOf(callee);
+      const index = found && creatorArguments[found.module]?.[found.exported];
       if (index !== undefined) return index;
     }
     return undefined;
   };
 
   /**
-   * Register a state creator, following source factories that return one.
+   * Resolve a captured function from a function expression, declaration, or immutable alias.
    */
-  const registerCreator = (node: ts.Node, seen = new Set<ts.Node>()): void => {
+  const functionOf = (node: ts.Node): SourceFunction | undefined => {
+    const value = unwrap(node);
+    if (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) return value;
+    const declaration = ts.isIdentifier(value) ? c.binding(value) : undefined;
+    if (declaration && ts.isFunctionDeclaration(declaration) && declaration.body)
+      return declaration;
+    if (
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      declaration.initializer &&
+      (ts.isArrowFunction(unwrap(declaration.initializer)) ||
+        ts.isFunctionExpression(unwrap(declaration.initializer)))
+    )
+      return unwrap(declaration.initializer) as SourceFunction;
+    return undefined;
+  };
+
+  /**
+   * Register a state creator, following middlewares and source factories that return one.
+   */
+  const registerCreator = (
+    node: ts.Node,
+    factory: ts.CallExpression,
+    seen = new Set<ts.Node>(),
+  ) => {
     if (seen.has(node)) return;
     seen.add(node);
     // Every factory calls its state creator with the same documented `StateCreator` inputs.
@@ -69,17 +182,214 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
     inputs.register(node, 0, { ...contract, members: [""] });
     inputs.register(node, 1, { ...contract, members: [""] });
     inputs.register(node, 2, { ...contract, members: storeApiMembers });
-    if (ts.isCallExpression(node)) {
-      const returns = completeFactoryReturns(c.declaration(node.expression));
-      for (const value of returns ?? []) registerCreator(value, seen);
+    const fn = functionOf(node);
+    if (fn) {
+      creators.add(fn);
+      stores.get(factory)!.add(fn);
+      stateTypes.set(
+        fn,
+        c.memberType(factory, ["getState"])?.getCallSignatures()[0]?.getReturnType(),
+      );
     }
+    const value = unwrap(node);
+    if (!ts.isCallExpression(value)) return;
+    const wrapped = creatorIndex(value);
+    if (wrapped !== undefined && value.arguments[wrapped])
+      for (const item of c.values(value.arguments[wrapped]) ?? [])
+        if (!item.absent) registerCreator(item.node, factory, seen);
+    for (const returned of completeFactoryReturns(c.declaration(value.expression)) ?? [])
+      registerCreator(returned, factory, seen);
+  };
+
+  /**
+   * Register the state parameter of a selector applied to a store.
+   */
+  const registerSelector = (node: ts.Node, store: ts.Expression, seen = new Set<ts.Node>()) => {
+    if (seen.has(node)) return;
+    seen.add(node);
+    const value = unwrap(node);
+    const fn = functionOf(value);
+    if (fn?.parameters[0]) {
+      selectors.set(fn.parameters[0], store);
+      return;
+    }
+    if (!ts.isCallExpression(value)) return;
+    const wrapper = exportOf(value.expression);
+    if (wrapper && selectorWrappers[wrapper.module]?.includes(wrapper.exported)) {
+      for (const item of value.arguments[0] ? (c.values(value.arguments[0]) ?? []) : [])
+        if (!item.absent) registerSelector(item.node, store, seen);
+      return;
+    }
+    for (const returned of completeFactoryReturns(c.declaration(value.expression)) ?? [])
+      registerSelector(returned, store, seen);
+  };
+
+  /**
+   * State creators of the stores an expression may hold.
+   */
+  const storeCreators = (store: ts.Node, seen = new Set<ts.Node>()): Set<SourceFunction> => {
+    const found = new Set<SourceFunction>();
+    if (seen.has(store)) return found;
+    seen.add(store);
+    for (const item of c.values(store) ?? []) {
+      const value = unwrap(item.node);
+      if (!ts.isCallExpression(value)) continue;
+      const known = stores.get(value);
+      if (known) for (const fn of known) found.add(fn);
+      else
+        for (const returned of completeFactoryReturns(c.declaration(value.expression)) ?? [])
+          for (const fn of storeCreators(returned, seen)) found.add(fn);
+    }
+    return found;
+  };
+
+  /**
+   * Read a property name that is static in source.
+   */
+  const propertyName = (name: ts.PropertyName): string | undefined =>
+    ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name)
+      ? name.text
+      : ts.isComputedPropertyName(name)
+        ? c.value(name.expression)
+        : undefined;
+
+  /**
+   * Values a state creator assigns to one top-level state member.
+   */
+  const stateMember = (fn: SourceFunction, name: string, seen: Set<ts.Node>): ts.Node[] =>
+    returnsOf(fn).flatMap((value) => objectMember(value, name, seen));
+
+  /**
+   * Values an object expression assigns to a member; later members and spreads override earlier ones.
+   */
+  const objectMember = (node: ts.Node, name: string, seen: Set<ts.Node>): ts.Node[] => {
+    const value = unwrap(node);
+    if (seen.has(value)) return [];
+    seen.add(value);
+    if (ts.isObjectLiteralExpression(value)) {
+      let found: ts.Node[] = [];
+      for (const property of value.properties) {
+        if (ts.isSpreadAssignment(property)) {
+          const spread = objectMember(property.expression, name, seen);
+          if (spread.length) found = spread;
+        } else if (
+          (ts.isPropertyAssignment(property) ||
+            ts.isShorthandPropertyAssignment(property) ||
+            ts.isMethodDeclaration(property)) &&
+          propertyName(property.name) === name
+        )
+          found = [
+            ts.isPropertyAssignment(property)
+              ? property.initializer
+              : ts.isShorthandPropertyAssignment(property)
+                ? property.name
+                : property,
+          ];
+      }
+      return found;
+    }
+    if (ts.isConditionalExpression(value))
+      return [
+        ...objectMember(value.whenTrue, name, seen),
+        ...objectMember(value.whenFalse, name, seen),
+      ];
+    if (ts.isCallExpression(value)) {
+      const callee = unwrap(value.expression);
+      const functions = ts.isCallExpression(callee)
+        ? (completeFactoryReturns(c.declaration(callee.expression)) ?? []).map(functionOf)
+        : [functionOf(callee)];
+      return functions.flatMap((fn) => (fn ? stateMember(fn, name, seen) : []));
+    }
+    if (ts.isIdentifier(value)) {
+      const declaration = c.binding(value);
+      if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer)
+        return objectMember(declaration.initializer, name, seen);
+    }
+    return [];
+  };
+
+  /**
+   * State creators whose state an expression holds: selector states and `get()` results.
+   */
+  const stateOwners = (node: ts.Node): SourceFunction[] => {
+    const value = unwrap(node);
+    const declaration = ts.isIdentifier(value) ? c.binding(value) : undefined;
+    if (declaration && ts.isParameter(declaration) && selectors.has(declaration)) {
+      const owned = storeCreators(selectors.get(declaration)!);
+      if (owned.size) return [...owned];
+      const type = c.type(value);
+      return [...creators].filter((fn) => type && stateTypes.get(fn) === type);
+    }
+    if (!ts.isCallExpression(value) || value.arguments.length) return [];
+    const input = inputs.input(value.expression);
+    if (
+      input?.contract.module === "zustand" &&
+      (input.path.join(".") === "" || input.path.join(".") === "getState")
+    ) {
+      const owner = input.parameter.parent;
+      return creators.has(owner as SourceFunction) ? [owner as SourceFunction] : [];
+    }
+    if (
+      ts.isPropertyAccessExpression(value.expression) &&
+      value.expression.name.text === "getState"
+    )
+      return [...storeCreators(value.expression.expression)];
+    return [];
+  };
+
+  /**
+   * Selector functions applied by a selector hook call, unwrapping selector wrappers.
+   */
+  const selectorFunctions = (node: ts.Node, seen = new Set<ts.Node>()): SourceFunction[] => {
+    if (seen.has(node)) return [];
+    seen.add(node);
+    const value = unwrap(node);
+    const fn = functionOf(value);
+    if (fn) return [fn];
+    if (!ts.isCallExpression(value)) return [];
+    const wrapper = exportOf(value.expression);
+    if (wrapper && selectorWrappers[wrapper.module]?.includes(wrapper.exported))
+      return value.arguments[0]
+        ? (c.values(value.arguments[0]) ?? []).flatMap((item) =>
+            item.absent ? [] : selectorFunctions(item.node, seen),
+          )
+        : [];
+    return (completeFactoryReturns(c.declaration(value.expression)) ?? []).flatMap((returned) =>
+      selectorFunctions(returned, seen),
+    );
+  };
+
+  /**
+   * A selector hook returns what its selector returns for the store's state.
+   */
+  const selected = (node: ts.Node, path: readonly string[]) => {
+    const value = unwrap(node);
+    if (!ts.isCallExpression(value)) return;
+    const hook = exportOf(value.expression);
+    const index = hook && selectorHooks[hook.module]?.[hook.exported];
+    const selector = index === undefined ? undefined : value.arguments[index];
+    if (!selector) return;
+    // Keep each selector's supplying caller so shared hooks bind per call site.
+    const values = (c.values(selector) ?? []).flatMap((item) =>
+      item.absent
+        ? []
+        : selectorFunctions(item.node)
+            .flatMap(returnsOf)
+            .flatMap((returned) =>
+              (c.values(returned, path) ?? []).map((value) => ({
+                ...value,
+                origin: value.origin ?? item.origin,
+              })),
+            ),
+    );
+    return values.length ? values : undefined;
   };
 
   return {
     id: "zustand",
 
     /**
-     * Seed state creator parameters before ordinary call traversal begins.
+     * Seed state creator parameters and selector states before ordinary call traversal begins.
      */
     prepare() {
       for (const file of c.files)
@@ -87,10 +397,39 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
           if (!ts.isCallExpression(node)) return;
           const index = creatorIndex(node);
           const argument = index === undefined ? undefined : node.arguments[index];
-          if (!argument) return;
-          for (const value of c.values(argument) ?? [])
-            if (!value.absent) registerCreator(value.node);
+          if (argument) {
+            stores.set(node, stores.get(node) ?? new Set());
+            for (const value of c.values(argument) ?? [])
+              if (!value.absent) registerCreator(value.node, node);
+          }
         });
+      for (const file of c.files)
+        walk(file, (node) => {
+          if (!ts.isCallExpression(node)) return;
+          const hook = exportOf(node.expression);
+          const index = hook && selectorHooks[hook.module]?.[hook.exported];
+          const [store] = node.arguments;
+          const selector = index === undefined ? undefined : node.arguments[index];
+          if (!store || !selector) return;
+          for (const value of c.values(selector) ?? [])
+            if (!value.absent) registerSelector(value.node, store);
+        });
+    },
+
+    /**
+     * Members read from a store's state resolve to the values its state creator returns.
+     */
+    resolveValue(node, path) {
+      const selection = selected(node, path);
+      if (selection) return selection;
+      if (!path.length) return;
+      const owners = stateOwners(node);
+      if (!owners.length) return;
+      const values = owners.flatMap((fn) => stateMember(fn, path[0], new Set()));
+      if (!values.length) return;
+      if (path.length === 1) return values.map((value) => ({ node: value }));
+      const nested = values.flatMap((value) => c.values(value, path.slice(1)) ?? []);
+      return nested.length ? nested : undefined;
     },
 
     /**
