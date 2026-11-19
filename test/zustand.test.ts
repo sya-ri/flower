@@ -4,6 +4,8 @@ import { rm } from "node:fs/promises";
 import { analyze } from "../src/index.ts";
 import { createNpmTypesAdapter } from "../addons/npm-types/src/index.ts";
 import { zustandRules } from "../addons/zustand/src/index.ts";
+import { reactRules } from "../addons/react/src/index.ts";
+import { jsxRules } from "../addons/jsx/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
 /**
@@ -213,6 +215,51 @@ test("selectors built by factories read computed state keys with the factory's a
   t.after(() => rm(root, { recursive: true, force: true }));
   const snapshot = await analyze(root, {
     adapters: [createNpmTypesAdapter(["zustand"], undefined, [zustandRules])],
+  });
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.line}:${item.expression}`),
+    [],
+  );
+});
+
+test("generic selectors find stores that React providers supply", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "app",
+      dependencies: { zustand: "5.0.0", react: "19.0.0" },
+    }),
+    "node_modules/zustand/package.json": JSON.stringify({
+      name: "zustand",
+      version: "5.0.0",
+      types: "index.d.ts",
+    }),
+    "node_modules/zustand/index.d.ts": `${declarations}export declare function useStore<S,U>(api:StoreApi<S>,selector:(state:S)=>U):U;`,
+    "node_modules/react/package.json": JSON.stringify({
+      name: "react",
+      version: "19.0.0",
+      types: "index.d.ts",
+    }),
+    "node_modules/react/index.d.ts":
+      "export type ReactNode=any;export interface Context<T>{}export declare function createContext<T>(value:T):Context<T>;export declare function useContext<T>(context:Context<T>):T;export declare function useRef<T>(value:T):{current:T};",
+    "tsconfig.json": JSON.stringify({ compilerOptions: { jsx: "react-jsx", strict: true } }),
+    "store.tsx": [
+      "import {createStore,useStore} from 'zustand';",
+      "import {createContext,useContext,useRef,type ReactNode} from 'react';",
+      "type State={image:string;setImage:(value:string)=>void};",
+      "const createFormStore=()=>createStore<State>((set)=>({image:'',setImage:(image)=>set({image})}));",
+      "type Api=ReturnType<typeof createFormStore>;",
+      "const Context=createContext<Api|null>(null);",
+      "export const Provider=({children}:{children:ReactNode})=>{const ref=useRef<Api|null>(null);if(!ref.current)ref.current=createFormStore();return <Context value={ref.current}>{children}</Context>};",
+      "const useForm=<T,>(selector:(state:State)=>T)=>{const store=useContext(Context);if(!store)throw new Error('outside');return useStore(store,selector)};",
+      "const selectSetter=<K extends string>(key:K)=>(state:{setImage:(value:string)=>void}&Record<K,string>)=>({set:state.setImage,current:state[key]});",
+      "export function useImage(){const {set}=useForm(selectSetter('image'));return ()=>set('a')}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [
+      createNpmTypesAdapter(["zustand", "react"], undefined, [jsxRules, reactRules, zustandRules]),
+    ],
   });
   assert.deepEqual(
     snapshot.unresolved.map((item) => `${item.line}:${item.expression}`),

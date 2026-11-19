@@ -240,6 +240,37 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
   };
 
   /**
+   * Values supplied by providers of the React context a `useContext` or `use` call reads.
+   * See https://zustand.docs.pmnd.rs/guides/initialize-state-with-props.
+   */
+  const contextValues = (call: ts.CallExpression): ts.Expression[] => {
+    const reader = c.imported(call.expression);
+    if (reader?.module !== "react" || !["useContext", "use"].includes(reader.name)) return [];
+    const context = call.arguments[0] && c.binding(call.arguments[0]);
+    if (!context) return [];
+    const supplied: ts.Expression[] = [];
+    for (const file of c.files)
+      walk(file, (node) => {
+        if (!ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) return;
+        const tag =
+          ts.isPropertyAccessExpression(node.tagName) && node.tagName.name.text === "Provider"
+            ? node.tagName.expression
+            : node.tagName;
+        if (!ts.isIdentifier(tag) || c.binding(tag) !== context) return;
+        for (const attribute of node.attributes.properties)
+          if (
+            ts.isJsxAttribute(attribute) &&
+            attribute.name.getText() === "value" &&
+            attribute.initializer &&
+            ts.isJsxExpression(attribute.initializer) &&
+            attribute.initializer.expression
+          )
+            supplied.push(attribute.initializer.expression);
+      });
+    return supplied;
+  };
+
+  /**
    * State creators of the stores an expression may hold.
    */
   const storeCreators = (store: ts.Node, seen = new Set<ts.Node>()): Set<SourceFunction> => {
@@ -247,8 +278,12 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
     if (seen.has(store)) return found;
     seen.add(store);
     for (const item of c.values(store) ?? []) {
+      if (item.absent) continue;
       const value = unwrap(item.node);
       if (!ts.isCallExpression(value)) continue;
+      // A store shared through React context comes from the values its providers supply.
+      for (const supplied of contextValues(value))
+        for (const fn of storeCreators(supplied, seen)) found.add(fn);
       const known = stores.get(value);
       if (known) for (const fn of known) found.add(fn);
       else
