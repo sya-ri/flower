@@ -39,11 +39,23 @@ interface WrappedComponent {
 }
 
 /**
+ * A source higher-order component that renders one input with every prop it receives.
+ */
+interface Forwarding {
+  /** Index of the forwarded component input. */
+  parameter: number;
+  /** Wrappers the factory applies around the forwarded component, outermost first. */
+  chain: Injection[];
+}
+
+/**
  * A registration occurrence retains the concrete exported wrapper for JSX lookup.
  */
 interface Registration extends WrappedComponent {
   /** Outermost application of the wrapper. */
   node: ts.CallExpression;
+  /** Expressions followed while describing the application, including inner applications. */
+  traversed: Set<ts.Node>;
 }
 
 /**
@@ -77,6 +89,7 @@ export function reactHocs(c: TypeScriptContext) {
   const inputs = new Map<ts.Node, Injection[][]>();
   const dispatch = new Set<ts.Declaration>();
   const wrappers = new Set<ts.CallExpression>();
+  const forwardings = new Map<ts.SignatureDeclaration, Forwarding | undefined>();
   const uses = new Map<
     NonNullable<ReactTarget["origin"]>,
     (ts.JsxOpeningElement | ts.JsxSelfClosingElement)[]
@@ -148,9 +161,18 @@ export function reactHocs(c: TypeScriptContext) {
         return { component: wrapped.component, chain: [...chain, ...wrapped.chain] };
       }
     }
-    if (ts.isCallExpression(node) && node.arguments.length === 1) {
+    if (ts.isCallExpression(node) && node.arguments.length) {
       const loaded = lazyLoaded(node, seen);
       if (loaded) return loaded;
+    }
+    if (ts.isCallExpression(node) && node.arguments.length) {
+      const forwarded = forwarding(node.expression);
+      const argument = forwarded && node.arguments[forwarded.parameter];
+      const inner = argument && describe(argument, seen);
+      if (inner) {
+        if (forwarded.chain.length) wrappers.add(node);
+        return { component: inner.component, chain: [...forwarded.chain, ...inner.chain] };
+      }
     }
     const owner = c.declaration(node) ?? node;
     if (
@@ -167,21 +189,258 @@ export function reactHocs(c: TypeScriptContext) {
       owner.parent.flags & ts.NodeFlags.Const
     )
       return describe(owner.initializer, seen);
+    // `export default wrap(Page)` binds an import to the exported expression itself.
+    const exported = ts.isIdentifier(node) ? c.binding(node) : undefined;
+    if (exported && ts.isExportAssignment(exported) && !exported.isExportEquals)
+      return describe(exported.expression, seen);
+  }
+
+  /**
+   * A source higher-order component renders one of its inputs with every prop it receives,
+   * possibly inside supported wrappers such as connect; other shapes remain opaque.
+   */
+  function forwarding(node: ts.Expression, seen = new Set<ts.Node>()): Forwarding | undefined {
+    if (seen.has(node)) return;
+    seen.add(node);
+    while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) node = node.expression;
+    if (ts.isCallExpression(node)) return composition(node, seen);
+    let declaration: ts.Node | undefined = c.declaration(node) ?? node;
+    if (
+      ts.isVariableDeclaration(declaration) &&
+      declaration.initializer &&
+      ts.isVariableDeclarationList(declaration.parent) &&
+      declaration.parent.flags & ts.NodeFlags.Const
+    ) {
+      if (ts.isCallExpression(declaration.initializer))
+        return composition(declaration.initializer, seen);
+      declaration = declaration.initializer;
+    }
+    if (
+      !ts.isFunctionDeclaration(declaration) &&
+      !ts.isArrowFunction(declaration) &&
+      !ts.isFunctionExpression(declaration)
+    )
+      return;
+    const factory = declaration;
+    if (forwardings.has(factory)) return forwardings.get(factory);
+    // A factory reached again while its own returns are analyzed does not forward through itself.
+    forwardings.set(factory, undefined);
+    const returned = completeFactoryReturns(factory);
+    const results = returned?.map((value) => forwardedReturn(value, factory, seen));
+    const [first] = results ?? [];
+    const result =
+      first && results!.every((item) => item?.parameter === first.parameter) ? first : undefined;
+    forwardings.set(factory, result);
+    return result;
+  }
+
+  /**
+   * One return of a higher-order component forwards an input directly, through wrappers, or by
+   * passing it to another forwarding component factory.
+   */
+  function forwardedReturn(
+    value: ts.Expression,
+    factory: ts.SignatureDeclaration,
+    seen: Set<ts.Node>,
+  ): Forwarding | undefined {
+    /**
+     * Index of the factory parameter a node refers to, or -1.
+     */
+    const input = (node: ts.Node) => {
+      const binding = c.binding(node);
+      return binding && ts.isParameter(binding) && binding.parent === factory
+        ? factory.parameters.indexOf(binding)
+        : -1;
+    };
+    if (ts.isCallExpression(value)) {
+      const nested = forwarding(value.expression, new Set(seen));
+      const argument = nested && value.arguments[nested.parameter];
+      const parameter = argument ? input(argument) : -1;
+      if (nested && parameter >= 0) return { parameter, chain: nested.chain };
+    }
+    const wrapped = describe(value);
+    const rendered = wrapped && renderedInput(wrapped.component, input);
+    return (
+      rendered && { parameter: rendered.parameter, chain: [...wrapped.chain, ...rendered.chain] }
+    );
+  }
+
+  /**
+   * The factory input that a component renders while spreading all of its own props, with the
+   * router values its element supplies explicitly from React Router hooks.
+   */
+  function renderedInput(
+    component: ts.Node,
+    input: (node: ts.Node) => number,
+  ): Forwarding | undefined {
+    const props = componentProps(component);
+    if (!ts.isClassLike(component) && !props) return;
+    let rendered: Forwarding | undefined;
+    walk(component, (node) => {
+      if (rendered || !ts.isJsxSpreadAttribute(node) || !spreadsProps(node, component, props))
+        return;
+      const element = node.parent.parent;
+      if (!ts.isJsxSelfClosingElement(element) && !ts.isJsxOpeningElement(element)) return;
+      const parameter = input(element.tagName);
+      if (parameter < 0) return;
+      const properties = element.attributes.properties;
+      const later = properties.slice(properties.indexOf(node) + 1);
+      const history = later.find(
+        (attribute) => ts.isJsxAttribute(attribute) && attribute.name.getText() === "history",
+      );
+      const supplied =
+        history &&
+        ts.isJsxAttribute(history) &&
+        history.initializer &&
+        ts.isJsxExpression(history.initializer) &&
+        history.initializer.expression &&
+        routerHook(history.initializer.expression, "useHistory");
+      rendered = { parameter, chain: supplied ? [{ kind: "withRouter", origin: element }] : [] };
+    });
+    return rendered;
+  }
+
+  /**
+   * The props parameter of a function component; class components read `this.props`.
+   */
+  function componentProps(component: ts.Node): ts.ParameterDeclaration | undefined {
+    return ts.isArrowFunction(component) ||
+      ts.isFunctionExpression(component) ||
+      ts.isFunctionDeclaration(component)
+      ? component.parameters[0]
+      : undefined;
+  }
+
+  /**
+   * A spread of the component's whole props object, including one behind a type assertion.
+   */
+  function spreadsProps(
+    node: ts.JsxSpreadAttribute,
+    component: ts.Node,
+    props: ts.ParameterDeclaration | undefined,
+  ): boolean {
+    let expression = node.expression;
+    while (
+      ts.isParenthesizedExpression(expression) ||
+      ts.isAsExpression(expression) ||
+      ts.isSatisfiesExpression(expression) ||
+      ts.isNonNullExpression(expression)
+    )
+      expression = expression.expression;
+    return props
+      ? c.binding(expression) === props
+      : !!classPropsOwner(expression) && classPropsOwner(expression) === component;
+  }
+
+  /**
+   * A value returned by a React Router hook, called directly or stored in a const.
+   */
+  function routerHook(node: ts.Expression, name: string): boolean {
+    const declaration = ts.isIdentifier(node) ? c.declaration(node) : undefined;
+    const value =
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      ts.isVariableDeclarationList(declaration.parent) &&
+      declaration.parent.flags & ts.NodeFlags.Const
+        ? declaration.initializer
+        : node;
+    return (
+      !!value &&
+      ts.isCallExpression(value) &&
+      (api(value.expression, "react-router", name) ||
+        api(value.expression, "react-router-dom", name))
+    );
+  }
+
+  /**
+   * compose(f, g)(C) and pipe(g, f)(C) forward when every composed factory forwards its first input.
+   */
+  function composition(call: ts.CallExpression, seen: Set<ts.Node>): Forwarding | undefined {
+    const order = composer(call.expression);
+    if (!order || !call.arguments.length || call.arguments.some(ts.isSpreadElement)) return;
+    const parts = call.arguments.map((argument) => forwarding(argument, new Set(seen)));
+    if (!parts.every((part) => part?.parameter === 0)) return;
+    const outermostFirst = order === "compose" ? parts : [...parts].reverse();
+    return { parameter: 0, chain: outermostFirst.flatMap((part) => part!.chain) };
+  }
+
+  /**
+   * Recognize a source function composer by its reduction shape, not by its name.
+   */
+  function composer(node: ts.Expression): "compose" | "pipe" | undefined {
+    const outer = mapper(node);
+    const [functions] = outer?.parameters ?? [];
+    if (!outer || !functions?.dotDotDotToken || outer.parameters.length !== 1) return;
+    const [inner] = completeFactoryReturns(outer) ?? [];
+    if (!inner || (!ts.isArrowFunction(inner) && !ts.isFunctionExpression(inner))) return;
+    const [initial] = inner.parameters;
+    const [reduction] = completeFactoryReturns(inner) ?? [];
+    if (
+      !initial ||
+      !reduction ||
+      !ts.isCallExpression(reduction) ||
+      !ts.isPropertyAccessExpression(reduction.expression) ||
+      c.binding(reduction.arguments[1] ?? reduction) !== initial
+    )
+      return;
+    const method = reduction.expression.name.text;
+    const step = reduction.arguments[0];
+    if (
+      !step ||
+      (!ts.isArrowFunction(step) && !ts.isFunctionExpression(step)) ||
+      step.parameters.length !== 2
+    )
+      return;
+    const [accumulator, applied] = step.parameters;
+    const [body] = completeFactoryReturns(step) ?? [];
+    if (
+      !body ||
+      !ts.isCallExpression(body) ||
+      c.binding(body.expression) !== applied ||
+      body.arguments.length !== 1 ||
+      c.binding(body.arguments[0]) !== accumulator
+    )
+      return;
+    let receiver: ts.Expression = reduction.expression.expression;
+    let reversed = method === "reduceRight";
+    if (method !== "reduce" && method !== "reduceRight") return;
+    // [...fns].reverse() applies the functions from the right, as compose does.
+    if (
+      ts.isCallExpression(receiver) &&
+      ts.isPropertyAccessExpression(receiver.expression) &&
+      receiver.expression.name.text === "reverse"
+    ) {
+      reversed = !reversed;
+      receiver = receiver.expression.expression;
+      if (
+        ts.isArrayLiteralExpression(receiver) &&
+        receiver.elements.length === 1 &&
+        ts.isSpreadElement(receiver.elements[0])
+      )
+        receiver = receiver.elements[0].expression;
+    }
+    if (c.binding(receiver) !== functions) return;
+    return reversed ? "compose" : "pipe";
   }
 
   /**
    * A source loader wrapper renders a literal dynamic import's default export with every prop it
-   * receives, as React.lazy does; other wrapper shapes remain opaque.
+   * receives, as React.lazy and @loadable/component do; other wrapper shapes remain opaque.
    */
   function lazyLoaded(call: ts.CallExpression, seen: Set<ts.Node>): WrappedComponent | undefined {
     const loader = mapper(call.arguments[0]);
     const returned = loader && completeFactoryReturns(loader);
     if (returned?.length !== 1) return;
     const exported = importedDefault(returned[0]);
-    const factory = mapper(call.expression);
-    if (!exported || !factory) return;
-    const components = completeFactoryReturns(factory);
-    if (!components?.length || !components.every((component) => forwardsProps(component))) return;
+    if (!exported) return;
+    if (
+      !api(call.expression, "react", "lazy") &&
+      !api(call.expression, "@loadable/component", "default")
+    ) {
+      const factory = mapper(call.expression);
+      const components = factory && completeFactoryReturns(factory);
+      if (!components?.length || !components.every((component) => forwardsProps(component))) return;
+    }
     return describe(exported, seen);
   }
 
@@ -217,17 +476,11 @@ export function reactHocs(c: TypeScriptContext) {
    * A component forwards its props when it renders an element spreading all of them.
    */
   function forwardsProps(component: ts.Node): boolean {
-    const props =
-      ts.isArrowFunction(component) || ts.isFunctionExpression(component)
-        ? component.parameters[0]
-        : undefined;
+    const props = componentProps(component);
     if (!ts.isClassLike(component) && !props) return false;
     let found = false;
     walk(component, (node) => {
-      if (found || !ts.isJsxSpreadAttribute(node)) return;
-      found = props
-        ? c.binding(node.expression) === props
-        : !!classPropsOwner(node.expression) && classPropsOwner(node.expression) === component;
+      if (!found && ts.isJsxSpreadAttribute(node)) found = spreadsProps(node, component, props);
     });
     return found;
   }
@@ -245,6 +498,17 @@ export function reactHocs(c: TypeScriptContext) {
       ts.isArrowFunction(declaration)
     )
       return declaration;
+  }
+
+  /**
+   * A mapDispatch function, including one returned by a source factory call such as `map(action)`.
+   */
+  function dispatchMapper(node: ts.Expression): ts.SignatureDeclaration | undefined {
+    const direct = mapper(node);
+    if (direct || !ts.isCallExpression(node)) return direct;
+    const factory = mapper(node.expression);
+    const returned = factory && completeFactoryReturns(factory);
+    return returned?.length === 1 ? mapper(returned[0]) : undefined;
   }
 
   /**
@@ -397,20 +661,16 @@ export function reactHocs(c: TypeScriptContext) {
   }
 
   /**
-   * Components chosen from captured values, such as a route table, are accepted only when all are known.
+   * Components chosen from captured values, such as a route table; each known one receives the props.
    */
   function renderedComponents(tag: ts.Expression): WrappedComponent[] {
     const direct = describe(tag);
     if (direct) return [direct];
     const listed = tableComponents(tag);
     if (listed) return listed;
-    const values = c.values(tag);
-    const described = values?.map((value) =>
-      value.absent ? undefined : describe(value.node as ts.Expression),
-    );
-    return described?.length && described.every((value) => value)
-      ? (described as WrappedComponent[])
-      : [];
+    return (c.values(tag) ?? [])
+      .map((value) => (value.absent ? undefined : describe(value.node as ts.Expression)))
+      .filter((value) => value !== undefined);
   }
 
   /**
@@ -447,9 +707,9 @@ export function reactHocs(c: TypeScriptContext) {
       if (ts.isPropertyAssignment(member)) return describe(member.initializer);
       if (ts.isShorthandPropertyAssignment(member)) return describe(member.name);
     });
-    return members?.length && members.every((member) => member)
-      ? (members as WrappedComponent[])
-      : undefined;
+    // Each listed component receives the forwarded props, so unknown entries only stay unregistered.
+    const known = members?.filter((member) => member !== undefined);
+    return known?.length ? known : undefined;
   }
 
   /**
@@ -471,26 +731,23 @@ export function reactHocs(c: TypeScriptContext) {
         walk(file, (node) => {
           if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) jsx.push(node);
           if (!ts.isCallExpression(node) || node.arguments.length !== 1) return;
-          const wrapper = describe(node);
-          if (wrapper?.chain.length) registrations.push({ node, ...wrapper });
+          const traversed = new Set<ts.Node>();
+          const wrapper = describe(node, traversed);
+          if (wrapper?.chain.length) registrations.push({ node, ...wrapper, traversed });
         });
       const nested = new Set(
         registrations.flatMap(({ node, chain }) =>
           chain.filter((item) => item.origin !== node).map((item) => item.origin),
         ),
       );
-      for (const { node, component, chain } of registrations) {
-        if (nested.has(node) && ts.isCallExpression(node.parent) && wrappers.has(node.parent))
-          continue;
-        const candidates = inputs.get(component) ?? [];
-        candidates.push(chain);
-        inputs.set(component, candidates);
-        for (const wrapper of chain) {
-          if (wrapper.kind === "withRouter") routerInputs(wrapper.origin);
-          const parameter = wrapper.mapping && mapper(wrapper.mapping)?.parameters[0];
-          if (parameter) dispatch.add(parameter);
-        }
-      }
+      const registered = new Map(registrations.map((item) => [item.node as ts.Node, item]));
+      const inner = new Set(
+        registrations.flatMap(({ node, component, traversed }) =>
+          [...traversed].filter(
+            (item) => item !== node && registered.get(item)?.component === component,
+          ),
+        ),
+      );
       for (const site of jsx) {
         if (ts.isJsxNamespacedName(site.tagName)) continue;
         const wrapped = describe(site.tagName);
@@ -503,6 +760,21 @@ export function reactHocs(c: TypeScriptContext) {
         const target = classComponentTarget(c, component) ?? c.target(component);
         if (target)
           c.addEdge(c.owner(site), target, site, "reference", "inferred", "react-hoc-component");
+      }
+      for (const { node, component, chain } of registrations) {
+        if (nested.has(node) && ts.isCallExpression(node.parent) && wrappers.has(node.parent))
+          continue;
+        // An application wrapped again, directly or through a const, mounts through the outer
+        // registration unless JSX renders it on its own.
+        if (inner.has(node) && !uses.get(chain[0].origin)?.length) continue;
+        const candidates = inputs.get(component) ?? [];
+        candidates.push(chain);
+        inputs.set(component, candidates);
+        for (const wrapper of chain) {
+          if (wrapper.kind === "withRouter") routerInputs(wrapper.origin);
+          const parameter = wrapper.mapping && dispatchMapper(wrapper.mapping)?.parameters[0];
+          if (parameter) dispatch.add(parameter);
+        }
       }
       for (const site of jsx)
         if (
@@ -579,7 +851,7 @@ export function reactHocs(c: TypeScriptContext) {
             continue;
           }
           if (!wrapper.mapping || wrapper.mapping.kind === ts.SyntaxKind.NullKeyword) continue;
-          const factory = mapper(wrapper.mapping);
+          const factory = dispatchMapper(wrapper.mapping);
           const objects = factory ? completeFactoryReturns(factory) : [wrapper.mapping];
           if (!objects?.length) return;
           const mapped = objects.map((value) => members(value, path));

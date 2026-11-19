@@ -430,3 +430,135 @@ export function App() {
   assert.ok(snapshot.nodes.some((node) => node.label === "@types/history::History.push"));
   assert.ok(!snapshot.unresolved.some((row) => row.expression === "this.props.history.push"));
 });
+
+test("library lazy loaders forward route props to the default export they load", async (t) => {
+  const root = await sourceWorkspace({
+    "first.tsx": `export default class First { componentDidMount() { this.props.history.push("/a"); } render() { return null; } }`,
+    "second.tsx": `export default class Second { componentDidMount() { this.props.history.replace("/b"); } render() { return null; } }`,
+    "routes.tsx": `import { lazy } from "react";
+import loadable from "@loadable/component";
+import { Route } from "react-router-dom";
+const First = lazy(() => import("./first.tsx"));
+const Second = loadable(() => import("./second.tsx"), { fallback: null });
+export function App() {
+  return [<Route path="/a" component={First} />, <Route path="/b" component={Second} />];
+}
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules], [".tsx"])],
+  });
+  for (const label of ["@types/history::History.push", "@types/history::History.replace"])
+    assert.ok(
+      snapshot.nodes.some((node) => node.label === label),
+      label,
+    );
+  assert.ok(!snapshot.unresolved.some((row) => row.expression.includes("history")));
+});
+
+test("source higher-order components forward wrapped props through composition and connect", async (t) => {
+  const root = await sourceWorkspace({
+    "functions.ts": `export const compose =
+  (...fns) =>
+  (value) =>
+    [...fns].reverse().reduce((acc, fn) => fn(acc), value);
+`,
+    "prefix.tsx": `export default (Original) =>
+  function WithPrefix(props) {
+    return <Original {...props} prefix="/a" />;
+  };
+`,
+    "router.tsx": `import { useHistory } from "react-router-dom";
+export const withRouter = (Component) => {
+  const Wrapper = (props) => {
+    const history = useHistory();
+    return <Component {...(props as any)} history={history} />;
+  };
+  return Wrapper;
+};
+`,
+    "guard.tsx": `import React from "react";
+import { connect } from "react-redux";
+import prefix from "./prefix.tsx";
+function leave() { return { type: "leave" }; }
+export default function guard(Protected) {
+  class Guard extends React.Component {
+    render() { return <Protected {...this.props} />; }
+  }
+  return connect(null, (dispatch) => ({ leave: () => dispatch(leave()) }))(prefix(Guard));
+}
+`,
+    "errors.tsx": `import React from "react";
+import { connect } from "react-redux";
+const actions = (action) => (dispatch) => ({ clear: () => dispatch(action()) });
+export default function errors(Wrapped, selector, action) {
+  class Errors extends React.Component {
+    render() { return <Wrapped {...this.props} />; }
+  }
+  return connect(selector, actions(action))(Errors);
+}
+`,
+    "hoc.ts": `import { compose } from "./functions.ts";
+import guard from "./guard.tsx";
+import { withRouter } from "./router.tsx";
+export const Frame = compose(guard, withRouter);
+`,
+    "page.tsx": `import React from "react";
+import { Frame } from "./hoc.ts";
+import errors from "./errors.tsx";
+function reset() { return { type: "reset" }; }
+class Page extends React.Component {
+  componentDidMount() { this.props.history.push("/next"); this.props.leave(); }
+  render() { const { clear } = this.props; clear(); return null; }
+}
+const Handled = errors(Page, () => ({}), reset);
+export default Frame(Handled);
+`,
+    "other.tsx": `import React from "react";
+import { connect } from "react-redux";
+import { withRouter } from "./router.tsx";
+import errors from "./errors.tsx";
+function boundary(Inner) {
+  return class Boundary extends React.Component {
+    render() { return <Inner {...this.props} />; }
+  };
+}
+class Other extends React.Component {
+  componentDidMount() { this.props.history.replace("/other"); this.props.done(); }
+  render() { return null; }
+}
+const connected = connect(null, (dispatch) => ({ done: () => dispatch({ type: "done" }) }))(Other);
+const routed = withRouter(connected);
+const handled = errors(routed, () => ({}), () => ({ type: "reset" }));
+export default boundary(handled);
+`,
+    "routes.tsx": `import { Route } from "react-router-dom";
+import Page from "./page.tsx";
+import Other from "./other.tsx";
+export function App() {
+  return [<Route path="/page" component={Page} />, <Route path="/other" component={Other} />];
+}
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules], [".ts", ".tsx"])],
+  });
+  assert.ok(snapshot.nodes.some((node) => node.label === "@types/history::History.push"));
+  for (const label of ["leave", "clear", "done"])
+    assert.ok(
+      snapshot.edges.some(
+        (edge) =>
+          edge.evidence === "react-hoc-prop" &&
+          snapshot.nodes.some((node) => node.id === edge.to && node.label === label),
+      ),
+      label,
+    );
+  assert.deepEqual(
+    snapshot.unresolved
+      .filter((row) => ["page.tsx", "other.tsx"].includes(row.file))
+      .map((row) => row.expression),
+    [],
+  );
+});
