@@ -652,14 +652,24 @@ export function sourceValues(
     path: readonly string[],
     seen: Set<string>,
   ): SourceValue[] | undefined {
-    if (binding.dotDotDotToken || binding.initializer) return;
+    if (binding.initializer) return;
     const pattern = binding.parent;
-    const key = ts.isArrayBindingPattern(pattern)
-      ? String(pattern.elements.indexOf(binding))
-      : name(binding.propertyName ?? binding.name);
-    if (key === undefined) return;
+    if (binding.dotDotDotToken) {
+      // An object rest element keeps every member the pattern did not take out by name.
+      if (!ts.isObjectBindingPattern(pattern) || !path.length) return;
+      const taken = pattern.elements
+        .filter((element) => element !== binding)
+        .map((element) => name(element.propertyName ?? element.name));
+      if (taken.some((item) => item === undefined || item === path[0])) return;
+    }
+    const key = binding.dotDotDotToken
+      ? undefined
+      : ts.isArrayBindingPattern(pattern)
+        ? String(pattern.elements.indexOf(binding))
+        : name(binding.propertyName ?? binding.name);
+    if (key === undefined && !binding.dotDotDotToken) return;
     const parent = pattern.parent;
-    const nested = [key, ...path];
+    const nested = key === undefined ? [...path] : [key, ...path];
     if (ts.isBindingElement(parent)) return bindingSource(parent, nested, seen);
     if (ts.isParameter(parent)) return parameter(parent, nested, seen);
     if (ts.isVariableDeclaration(parent) && immutable(parent) && parent.initializer)
@@ -873,6 +883,25 @@ export function sourceValues(
       const key = node.argumentExpression && c.value(node.argumentExpression);
       if (key !== undefined && !key.includes("{param}"))
         return resolve(node.expression, [key, ...path], visited);
+      // A key typed as a few string literals selects each corresponding member.
+      const keyType = node.argumentExpression && c.type(node.argumentExpression);
+      const literals = keyType && (keyType.isUnion() ? keyType.types : [keyType]);
+      if (
+        literals?.length &&
+        literals.length <= 8 &&
+        literals.every((type) => type.isStringLiteral() || type.isNumberLiteral())
+      ) {
+        const selected = literals.map((type) =>
+          resolve(
+            node.expression,
+            [String((type as ts.StringLiteralType | ts.NumberLiteralType).value), ...path],
+            visited,
+            awaited,
+          ),
+        );
+        if (selected.every((value) => value !== undefined))
+          return selected.flatMap((value) => value!);
+      }
       // A computed key derived from the same inputs as a computed member selects that member.
       const values =
         node.argumentExpression && !memberWrites(node)

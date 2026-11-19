@@ -50,3 +50,33 @@ test("fallback operators, computed members, and array iteration reach source cal
       `${line}: ${calledOn(line).join(", ")}`,
     );
 });
+
+test("rest props and literal-typed keys keep forwarding source callbacks", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": [
+      "function uploadImage(){return 'image'}",
+      "function uploadVideo(){return 'video'}",
+      "const byKind={image:{upload:uploadImage},video:{upload:uploadVideo}} as const;",
+      "function pick(kind:'image'|'video'){return byKind[kind].upload()}",
+      "function inner(options:{onDone:()=>void;label:string}){options.onDone()}",
+      "function outer({label,...rest}:{label:string;onDone:()=>void}){return inner({...rest,label})}",
+      "function done(){}",
+      "export function run(){pick('image');outer({label:'a',onDone:done})}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([])] });
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.line}:${item.expression}`),
+    [],
+  );
+  /**
+   * Labels of nodes reached from one line.
+   */
+  const targets = (line: number) =>
+    snapshot.edges
+      .filter((edge) => edge.line === line)
+      .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)!.label);
+  assert.ok(["uploadImage", "uploadVideo"].every((name) => targets(4).includes(name)));
+  assert.ok(targets(5).includes("done"));
+});
