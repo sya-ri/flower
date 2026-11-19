@@ -34,6 +34,7 @@ The core has no built-in language or framework analyzers. Select optional add-on
 | Express routes and middleware                                 | `express`       |
 | TanStack Router screens and server handlers                   | `tanstack`      |
 | TanStack Query option factories and callbacks                 | `react-query`   |
+| redux-saga workers and the actions dispatched to them         | `redux-saga`    |
 | Generated Hey API HTTP operations                             | `hey-api`       |
 | Platform fetch calls                                          | `fetch`         |
 | Axios requests and instance defaults                          | `axios`         |

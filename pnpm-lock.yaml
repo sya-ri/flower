@@ -446,6 +446,18 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
+  addons/redux-saga:
+    dependencies:
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
   addons/sql:
     dependencies:
       '@flower-code-analysis/typescript':
