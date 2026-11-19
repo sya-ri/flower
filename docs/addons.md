@@ -147,6 +147,8 @@ Modules at the project root, directly under `src`, or below `app` or `pages` are
 
 The HTTP resolver matches `{name+}` against one or more remaining segments and `{name*}` against zero or more. When a specific route and a catch-all route both match, the specific route wins.
 
+Express, Hono, and Next.js answer a HEAD request with the GET route, so their GET routes carry `httpHeadServed: true`. The HTTP resolver links a HEAD request to such a route unless a HEAD route matches.
+
 ## Gateway rewrites
 
 Pass `--rewrite-config rewrites.json` to `flower-http`, or pass the rewrites array as the third argument to `createHttpResolver`. A source template can capture named path segments and a terminal `{rest*}` tail. A new variable in the destination describes a segment supplied by the gateway. Set `origin` to the gateway's exact origin for absolute URLs. Rules without an origin accept relative requests or a captured path after an opaque URL base.

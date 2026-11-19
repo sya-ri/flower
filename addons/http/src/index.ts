@@ -51,6 +51,18 @@ function catchAll(route: string): boolean {
 }
 
 /**
+ * A route serves its own method, and a GET route also serves HEAD when its server answers HEAD
+ * requests with GET routes (`httpHeadServed`).
+ */
+function servesMethod(node: GraphNode, method: string): boolean {
+  const registered = node.endpoint!.method.toUpperCase();
+  return (
+    registered === method ||
+    (method === "HEAD" && registered === "GET" && node.properties?.httpHeadServed === true)
+  );
+}
+
+/**
  * A concrete segment can fit a captured path parameter even when exact pattern matching fails.
  */
 function fitsRouteParameters(path: string, route: string): boolean {
@@ -149,7 +161,13 @@ function suffixResolution(
     )
       continue;
     const verb = endpoint.method.toUpperCase();
-    if (method && method !== "UNKNOWN" && verb !== "ANY" && verb !== "ALL" && method !== verb)
+    if (
+      method &&
+      method !== "UNKNOWN" &&
+      verb !== "ANY" &&
+      verb !== "ALL" &&
+      !servesMethod(target, method)
+    )
       continue;
     const route = knownSuffix(endpoint.path);
     for (const path of inbound) {
@@ -305,16 +323,21 @@ export function createHttpResolver(
             return (
               registeredMethod === "ALL" ||
               registeredMethod === "ANY" ||
-              (!unknownMethod && registeredMethod === method)
+              (!unknownMethod && servesMethod(node, method))
             );
           });
       const patterns = paths.map(routePattern);
-      const matched = routes.filter(
+      const found = routes.filter(
         (node) =>
           patterns.includes(routePattern(node.endpoint!.path)) ||
           patterns.some((pattern) => catchAllMatches(pattern, routePattern(node.endpoint!.path))) ||
           (!!translated && paths.some((path) => fitsRouteParameters(path, node.endpoint!.path))),
       );
+      // A route registered for HEAD itself answers before a GET route that would serve it.
+      const explicit = found.filter(
+        (node) => method !== "HEAD" || node.endpoint!.method.toUpperCase() !== "GET",
+      );
+      const matched = explicit.length ? explicit : found;
       // A specific route takes precedence over a catch-all route that also matches.
       const matches = matched.some((node) => !catchAll(node.endpoint!.path))
         ? matched.filter((node) => !catchAll(node.endpoint!.path))

@@ -771,6 +771,8 @@ export function honoRules(c: TypeScriptContext): TypeScriptRule {
             ],
             layer: "service",
             endpoint: { protocol: "http", method: route.method, path },
+            // Hono answers HEAD requests with a GET route.
+            ...(route.method === "GET" ? { properties: { httpHeadServed: true } } : {}),
           });
           connectHandlers(c, entry, route.handlers, "http-route-handler", new Set(), unwrapHandler);
           const keys = ancestors(route.router);

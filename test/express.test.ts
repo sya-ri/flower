@@ -271,3 +271,35 @@ export const other = (id: string) => fetch(\`/other/\${id}\`);
     ),
   );
 });
+
+test("HEAD requests reach the GET route unless a HEAD route is registered", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `import express from "express";
+const app = express();
+app.get("/status", function status(req, res) { res.end(); });
+app.head("/probe", function probeHead(req, res) { res.end(); });
+app.get("/probe", function probeGet(req, res) { res.end(); });
+`,
+    "client.ts": `export const status = () => fetch("/status", { method: "HEAD" });
+export const probe = () => fetch("/probe", { method: "HEAD" });
+export const create = () => fetch("/status", { method: "POST" });
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([expressRules, fetchRules])],
+    resolvers: [httpResolver],
+  });
+  /** Labels of the routes one function's requests reach. */
+  const reached = (label: string) => {
+    const owner = snapshot.nodes.find((node) => node.label === label)!;
+    return snapshot.edges
+      .filter((edge) => edge.from === owner.id && edge.kind === "http")
+      .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)!)
+      .filter((node) => node.kind === "api")
+      .map((node) => node.label);
+  };
+  assert.deepEqual(reached("status"), ["GET /status"]);
+  assert.deepEqual(reached("probe"), ["HEAD /probe"]);
+  assert.deepEqual(reached("create"), []);
+});

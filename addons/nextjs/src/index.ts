@@ -186,6 +186,8 @@ export function nextRules(c: TypeScriptContext): TypeScriptRule {
               },
             ],
             endpoint: { protocol: "http", method, path },
+            // Route handlers answer HEAD with GET when the file exports no HEAD handler.
+            ...(method === "GET" ? { properties: { httpHeadServed: true } } : {}),
           });
           connectHandlers(c, entry, [handler], "nextjs-route-handler");
         }

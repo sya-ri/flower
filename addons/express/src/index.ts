@@ -606,6 +606,12 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
             const path = joinPath(base, route);
             const label = `${method} ${path}`;
             const location = c.location(node);
+            const properties = {
+              ...(prefixKnown ? {} : { prefixKnown: false }),
+              ...(passes ? { httpRoutePassing: true } : {}),
+              // Express answers HEAD requests with a GET route.
+              ...(method === "GET" ? { httpHeadServed: true } : {}),
+            };
             const entry = c.addNode("api", label, node, {
               id: nodeId("api", location.file, location.line, label),
               runtime: "server",
@@ -619,14 +625,7 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
                 },
               ],
               endpoint: { protocol: "http", method, path },
-              ...(prefixKnown && !passes
-                ? {}
-                : {
-                    properties: {
-                      ...(prefixKnown ? {} : { prefixKnown: false }),
-                      ...(passes ? { httpRoutePassing: true } : {}),
-                    },
-                  }),
+              ...(Object.keys(properties).length ? { properties } : {}),
             });
             connectRegistration(entry, handlers, node, "http-route-handler");
             const preceding: ts.Expression[] = [];
