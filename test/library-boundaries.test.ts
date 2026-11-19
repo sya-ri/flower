@@ -203,3 +203,43 @@ test("library option callbacks retain application behavior without importing lib
   );
   assert.equal(snapshot.unresolved.length, 0);
 });
+
+test("function literals passed to a library call receive the callbacks its own types declare", async (t) => {
+  const provider = await sourceWorkspace({
+    "index.d.ts": `declare module 'tasks'{export type Reject<L>=(error:L)=>void;export type Resolve<R>=(value:R)=>void;export function Task<L,R>(computation:(reject:Reject<L>,resolve:Resolve<R>)=>void):unknown}`,
+  });
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({ name: "application", dependencies: { tasks: "1.0.0" } }),
+    "main.ts": `import{Task}from'tasks';export function load(url:string){return Task<Error,string>((reject,resolve)=>{if(url)resolve(url);else reject(new Error())})}export function typed(){return Task((reject:(error:unknown)=>void)=>reject(1))}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [],
+        undefined,
+        [],
+        [{ name: "tasks", root: provider, files: ["index.d.ts"] }],
+      ),
+    ],
+  });
+  // Application-typed parameters still need source evidence.
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.expression}`),
+    ["reject"],
+  );
+  const load = snapshot.nodes.find((node) => node.label === "load")!;
+  const callbacks = snapshot.edges
+    .filter((edge) => edge.kind === "library")
+    .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)!)
+    .filter((node) => node.properties?.runtimeProvidedInput === true && node.file === load.file)
+    .map((node) => node.label)
+    .sort();
+  assert.deepEqual(callbacks, [
+    "tasks::Task callback parameter 0",
+    "tasks::Task callback parameter 1",
+  ]);
+});

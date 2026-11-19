@@ -121,6 +121,69 @@ export function libraryValueTarget(
   if (resolver) return resolver;
 
   /**
+   * A function literal passed straight to a library call receives the library's own callbacks
+   * when the parameter's function type comes from the same package, as with
+   * `Future((reject, resolve) => …)`; parameters typed by the application stay unknown.
+   */
+  function libraryCallback(value: ts.Node, seen = new Set<ts.Node>()): GraphNode | undefined {
+    if (seen.has(value)) return;
+    seen.add(value);
+    const declaration = c.binding(value);
+    if (
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      ts.isVariableDeclarationList(declaration.parent) &&
+      declaration.parent.flags & ts.NodeFlags.Const &&
+      declaration.initializer
+    )
+      return libraryCallback(declaration.initializer, seen);
+    if (!declaration || !ts.isParameter(declaration) || declaration.dotDotDotToken) return;
+    const callback = declaration.parent;
+    if (!ts.isArrowFunction(callback) && !ts.isFunctionExpression(callback)) return;
+    let argument: ts.Node = callback;
+    while (ts.isParenthesizedExpression(argument.parent)) argument = argument.parent;
+    const call = argument.parent;
+    if (
+      (!ts.isCallExpression(call) && !ts.isNewExpression(call)) ||
+      !call.arguments?.some((item) => item === argument)
+    )
+      return;
+    const owner = c.declaration(call.expression);
+    const provider = owner && providerFor(owner);
+    const callee = c.dependency(call.expression) ?? c.libraryTarget(call.expression);
+    const module = callee?.properties?.libraryModule;
+    const name = callee?.properties?.libraryExport;
+    if (
+      callee?.runtime !== "library" ||
+      typeof module !== "string" ||
+      typeof name !== "string" ||
+      !provider ||
+      provider.standard ||
+      !signature ||
+      providerFor(signature) !== provider
+    )
+      return;
+    const exported = `${name} callback parameter ${callback.parameters.indexOf(declaration)}`;
+    return c.addNode("external", `${module}::${exported}`, value, {
+      id: `library:${c.source(value).projectId}:${module}:${exported}`,
+      runtime: "library",
+      layer: "library",
+      properties: {
+        sourceRole: "reference",
+        libraryModule: module,
+        libraryExport: exported,
+        implementationCaptured: false,
+        runtimeProvidedInput: true,
+        declarationPackage: provider.name,
+        ...(provider.version ? { declarationVersion: provider.version } : {}),
+      },
+    });
+  }
+
+  const provided = libraryCallback(node);
+  if (provided) return provided;
+
+  /**
    * A library factory call that produces a value directly, or a choice between such calls. Stored
    * bindings trace only these, since evaluating every assignment through value flow multiplies
    * across ordinary mutable locals.
