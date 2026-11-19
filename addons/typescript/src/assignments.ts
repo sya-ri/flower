@@ -101,9 +101,16 @@ export function fieldValues(field: ts.PropertyDeclaration): ts.Expression[] | un
     walk(field.getSourceFile(), (node) => {
       if (!values || !ts.isPropertyAccessExpression(node) || node.name.text !== name) return;
       if (!written(node)) return;
-      const own =
-        node.expression.kind === ts.SyntaxKind.ThisKeyword &&
-        ts.findAncestor(node, (item) => ts.isClassLike(item)) === owner;
+      const container =
+        node.expression.kind === ts.SyntaxKind.ThisKeyword
+          ? ts.findAncestor(node, (item) => ts.isClassLike(item))
+          : undefined;
+      // `this` in another class is that class's instance unless it extends the field's class.
+      const base = container?.heritageClauses
+        ?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)
+        ?.types[0]?.expression.getText();
+      if (container && container !== owner && (!base || base !== owner.name?.getText())) return;
+      const own = container === owner;
       const parent = node.parent;
       if (
         own &&

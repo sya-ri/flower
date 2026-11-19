@@ -243,3 +243,42 @@ test("function literals passed to a library call receive the callbacks its own t
     "tasks::Task callback parameter 1",
   ]);
 });
+
+test("library wrappers typed as the function they wrap return a library callable", async (t) => {
+  const provider = await sourceWorkspace({
+    "index.d.ts": `declare module 'timing'{export function delay<F extends(...args:any[])=>any>(fn:F,wait?:number):F&{clear():void};export function lookup<T>(key:string):T}`,
+  });
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({ name: "application", dependencies: { timing: "1.0.0" } }),
+    "main.ts": `import{delay,lookup}from'timing';
+export class Manager{run:(value:number)=>void;constructor(wait:number){this.run=delay((value:number)=>{},wait)}start(){this.run(0)}}
+export class Swapped{run:(value:number)=>void;constructor(wait:number){this.run=delay((value:number)=>{},wait)}start(){this.run(0)}swap(other:(value:number)=>void){this.run=other}}
+export function local(){const go=delay((value:string)=>{},10);go('a');const found=lookup<()=>void>('key');found()}
+export class Base{run:(value:number)=>void;constructor(wait:number){this.run=delay((value:number)=>{},wait)}start(){this.run(0)}}
+export class Derived extends Base{swap(other:(value:number)=>void){this.run=other}}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(provider, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [],
+        undefined,
+        [],
+        [{ name: "timing", root: provider, files: ["index.d.ts"] }],
+      ),
+    ],
+  });
+  // Fields reassigned by the class or a subclass, and a value typed by an unrelated type
+  // parameter, keep their gaps.
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.line}:${item.expression}`),
+    ["3:ThisKeyword.run", "4:found", "5:ThisKeyword.run"],
+  );
+  assert.equal(
+    snapshot.nodes.filter((node) => node.label === "timing::delay returned callable").length,
+    2,
+  );
+});

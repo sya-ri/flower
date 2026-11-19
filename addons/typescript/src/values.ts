@@ -318,8 +318,81 @@ export function libraryValueTarget(
     }
   }
 
-  // A value's origin cannot establish declaration ownership on its own.
-  if (!(declared && providerFor(declared)) && !(signature && providerFor(signature))) return;
+  /**
+   * A library function typed to return its function argument's own type, as
+   * `debounce<F>(fn: F, wait): F & { cancel(): void }`, returns a wrapper that runs the argument.
+   */
+  function wraps(call: ts.Node): boolean {
+    if (!ts.isCallExpression(call)) return false;
+    const callee = c.declaration(call.expression);
+    if (!callee || !ts.isFunctionLike(callee) || !callee.type || !callee.typeParameters)
+      return false;
+    const names = new Set(callee.typeParameters.map((parameter) => parameter.name.text));
+    const returned: readonly ts.TypeNode[] = ts.isIntersectionTypeNode(callee.type)
+      ? callee.type.types
+      : [callee.type];
+    const wrapped = returned
+      .filter((type): type is ts.TypeReferenceNode => ts.isTypeReferenceNode(type))
+      .map((type) => type.typeName.getText())
+      .filter((name) => names.has(name));
+    return callee.parameters.some(
+      (parameter, index) =>
+        !!call.arguments[index] &&
+        !!parameter.type &&
+        ts.isTypeReferenceNode(parameter.type) &&
+        wrapped.includes(parameter.type.typeName.getText()),
+    );
+  }
+
+  /** The single library call a const binding or a class field holds, found without value flow. */
+  function held(value: ts.Node): ts.CallExpression | undefined {
+    const declaration = c.binding(value);
+    const values =
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      ts.isVariableDeclarationList(declaration.parent) &&
+      declaration.parent.flags & ts.NodeFlags.Const &&
+      declaration.initializer
+        ? [declaration.initializer]
+        : ts.isPropertyAccessExpression(value) &&
+            value.expression.kind === ts.SyntaxKind.ThisKeyword
+          ? (() => {
+              const field = c.declaration(value);
+              return field && ts.isPropertyDeclaration(field) ? fieldValues(field) : undefined;
+            })()
+          : undefined;
+    const call = values?.length === 1 ? values[0] : undefined;
+    return call && ts.isCallExpression(call) ? call : undefined;
+  }
+
+  // A value's origin cannot establish declaration ownership on its own, except for a wrapper
+  // whose type is the application function it wraps.
+  if (!(declared && providerFor(declared)) && !(signature && providerFor(signature))) {
+    const call = held(node);
+    const dependency = call && c.dependency(call.expression);
+    const producerDeclaration = dependency && c.declaration(call.expression);
+    const provider = producerDeclaration && providerFor(producerDeclaration);
+    if (!call || !dependency || !provider || !wraps(call)) return;
+    const wrapper = { dependency, expression: call };
+    const location = c.location(wrapper.expression);
+    const module = String(wrapper.dependency.properties?.libraryModule);
+    const exportName = String(wrapper.dependency.properties?.libraryExport);
+    return c.addNode("external", `${module}::${exportName} returned callable`, wrapper.expression, {
+      id: `library-return:${location.file}:${location.line}:${location.column}:${wrapper.dependency.id}`,
+      runtime: "library",
+      layer: "library",
+      properties: {
+        sourceRole: "reference",
+        libraryModule: module,
+        libraryExport: exportName,
+        returnedFunction: true,
+        implementationCaptured: false,
+        standardLibrary: provider.standard === true,
+        declarationPackage: provider.name,
+        ...(provider.version ? { declarationVersion: provider.version } : {}),
+      },
+    });
+  }
   const value = origin(node);
   const declaration =
     node.kind === ts.SyntaxKind.SuperKeyword && signature && providerFor(signature)

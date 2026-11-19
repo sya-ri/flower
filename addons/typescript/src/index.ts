@@ -4,7 +4,7 @@ export { invocationEvidence } from "./invocation.ts";
 import { workspaceModules } from "./modules.ts";
 import { libraryBoundary, libraryCallbacks } from "./libraries.ts";
 import { libraryValueTarget } from "./values.ts";
-import { assignedValues } from "./assignments.ts";
+import { assignedValues, fieldValues } from "./assignments.ts";
 import { sourceValues, type ResolutionCycles, type SourceValue } from "./flow.ts";
 import { reflectionRules } from "./reflection.ts";
 import { collectionRules } from "./collections.ts";
@@ -2154,10 +2154,20 @@ export function createTypeScriptAdapter(
                 }
                 return;
               }
+              // A class field whose every assignment is visible keeps the producer they share.
+              const called = node.expression;
+              const field =
+                ts.isPropertyAccessExpression(called) &&
+                called.expression.kind === ts.SyntaxKind.ThisKeyword
+                  ? context.declaration(called)
+                  : undefined;
               const library =
                 !dynamic &&
-                !flows.runtimeMemberWrites(node.expression) &&
-                context.libraryTarget(node.expression);
+                (!flows.runtimeMemberWrites(called) ||
+                  (!!field &&
+                    ts.isPropertyDeclaration(field) &&
+                    fieldValues(field) !== undefined)) &&
+                context.libraryTarget(called);
               if (library) {
                 if (library.properties?.standardLibrary) standardCalls++;
                 else declaredCalls++;
