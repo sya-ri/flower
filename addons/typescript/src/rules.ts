@@ -144,6 +144,23 @@ function pushedElements(
 }
 
 /**
+ * Every path through the statement ends in a return with a value.
+ */
+function returnsValue(statement: ts.Statement): boolean {
+  if (ts.isReturnStatement(statement)) return !!statement.expression;
+  if (ts.isBlock(statement)) {
+    const last = statement.statements.at(-1);
+    return !!last && returnsValue(last);
+  }
+  return (
+    ts.isIfStatement(statement) &&
+    !!statement.elseStatement &&
+    returnsValue(statement.thenStatement) &&
+    returnsValue(statement.elseStatement)
+  );
+}
+
+/**
  * A callable factory must return a value on every supported path and preserve Promise semantics.
  */
 export function completeFactoryReturns(
@@ -166,10 +183,7 @@ export function completeFactoryReturns(
       candidate.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword))
   )
     return;
-  if (ts.isBlock(candidate.body)) {
-    const last = candidate.body.statements.at(-1);
-    if (!last || !ts.isReturnStatement(last) || !last.expression) return;
-  }
+  if (ts.isBlock(candidate.body) && !returnsValue(candidate.body)) return;
   let empty = false;
   /**
    * Nested implementations do not contribute return paths to their containing factory.
