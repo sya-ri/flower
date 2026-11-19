@@ -190,3 +190,32 @@ test("computed slice keys evaluate through the slice factory's call arguments", 
     true,
   );
 });
+
+test("selectors built by factories read computed state keys with the factory's arguments", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({ name: "app", dependencies: { zustand: "5.0.0" } }),
+    "node_modules/zustand/package.json": JSON.stringify({
+      name: "zustand",
+      version: "5.0.0",
+      types: "index.d.ts",
+    }),
+    "node_modules/zustand/index.d.ts": `${declarations}export declare function useStore<S,U>(api:StoreApi<S>,selector:(state:S)=>U):U;`,
+    "store.ts": [
+      "import {createStore,useStore,type StateCreator} from 'zustand';",
+      "const field=(key:string):StateCreator<any>=>(set)=>({[`set${key}`]:(value:string)=>set({[key]:value})});",
+      "const selectField=(key:string)=>(state:Record<string,(value:string)=>void>)=>({onChange:state[`set${key}`]});",
+      "const selectImage=selectField('Image');",
+      "export const store=createStore<any>((...args)=>({...field('Image')(...args)}));",
+      "function useField(){const {onChange}=useStore(store,selectImage);return onChange}",
+      "export function save(){useField()('a')}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createNpmTypesAdapter(["zustand"], undefined, [zustandRules])],
+  });
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.line}:${item.expression}`),
+    [],
+  );
+});

@@ -9,6 +9,7 @@ import { completeFactoryReturns } from "@flower-code-analysis/typescript/rules";
 import {
   evaluation,
   returnedExpressions,
+  type AppliedFunction,
   type Environment,
 } from "@flower-code-analysis/typescript/evaluation";
 import { createNpmTypesAdapter } from "@flower-code-analysis/npm-types";
@@ -75,6 +76,21 @@ interface LibraryExport {
 const maxDepth = 32;
 
 /**
+ * A selector function registered for a store, with the bindings of the factory call that built it.
+ */
+interface SelectorRegistration {
+  /**
+   * Store expression passed to the selector hook.
+   */
+  store: ts.Expression;
+
+  /**
+   * Formal inputs bound by the selector factory chain.
+   */
+  environment: Environment;
+}
+
+/**
  * Function-like declarations that can produce a state object.
  */
 type SourceFunction = ts.SignatureDeclaration & {
@@ -126,7 +142,7 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
   const creators = new Set<SourceFunction>();
   const stores = new Map<ts.CallExpression, Set<SourceFunction>>();
   const stateTypes = new Map<SourceFunction, ts.Type | undefined>();
-  const selectors = new Map<ts.ParameterDeclaration, ts.Expression>();
+  const selectors = new Map<ts.ParameterDeclaration, SelectorRegistration[]>();
 
   /**
    * The documented zustand export a callee names.
@@ -215,23 +231,12 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
    * Register the state parameter of a selector applied to a store.
    */
   const registerSelector = (node: ts.Node, store: ts.Expression, seen = new Set<ts.Node>()) => {
-    if (seen.has(node)) return;
-    seen.add(node);
-    const value = unwrap(node);
-    const fn = functionOf(value);
-    if (fn?.parameters[0]) {
-      selectors.set(fn.parameters[0], store);
-      return;
-    }
-    if (!ts.isCallExpression(value)) return;
-    const wrapper = exportOf(value.expression);
-    if (wrapper && selectorWrappers[wrapper.module]?.includes(wrapper.exported)) {
-      for (const item of value.arguments[0] ? (c.values(value.arguments[0]) ?? []) : [])
-        if (!item.absent) registerSelector(item.node, store, seen);
-      return;
-    }
-    for (const returned of completeFactoryReturns(c.declaration(value.expression)) ?? [])
-      registerSelector(returned, store, seen);
+    for (const { fn, environment } of selectorFunctions(node, seen))
+      if (fn.parameters[0])
+        selectors.set(fn.parameters[0], [
+          ...(selectors.get(fn.parameters[0]) ?? []),
+          { store, environment },
+        ]);
   };
 
   /**
@@ -345,7 +350,11 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
     const value = unwrap(node);
     const declaration = ts.isIdentifier(value) ? c.binding(value) : undefined;
     if (declaration && ts.isParameter(declaration) && selectors.has(declaration)) {
-      const owned = storeCreators(selectors.get(declaration)!);
+      const owned = new Set(
+        selectors
+          .get(declaration)!
+          .flatMap((registration) => [...storeCreators(registration.store)]),
+      );
       if (owned.size) return [...owned];
       const type = c.type(value);
       return [...creators].filter((fn) => sameType(type, stateTypes.get(fn)));
@@ -370,23 +379,46 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
   /**
    * Selector functions applied by a selector hook call, unwrapping selector wrappers.
    */
-  const selectorFunctions = (node: ts.Node, seen = new Set<ts.Node>()): SourceFunction[] => {
+  const selectorFunctions = (node: ts.Node, seen = new Set<ts.Node>()): AppliedFunction[] => {
     if (seen.has(node)) return [];
     seen.add(node);
     const value = unwrap(node);
-    const fn = functionOf(value);
-    if (fn) return [fn];
-    if (!ts.isCallExpression(value)) return [];
-    const wrapper = exportOf(value.expression);
-    if (wrapper && selectorWrappers[wrapper.module]?.includes(wrapper.exported))
-      return value.arguments[0]
-        ? (c.values(value.arguments[0]) ?? []).flatMap((item) =>
-            item.absent ? [] : selectorFunctions(item.node, seen),
-          )
-        : [];
-    return (completeFactoryReturns(c.declaration(value.expression)) ?? []).flatMap((returned) =>
-      selectorFunctions(returned, seen),
+    if (ts.isCallExpression(value)) {
+      const wrapper = exportOf(value.expression);
+      if (wrapper && selectorWrappers[wrapper.module]?.includes(wrapper.exported))
+        return value.arguments[0]
+          ? (c.values(value.arguments[0]) ?? []).flatMap((item) =>
+              item.absent ? [] : selectorFunctions(item.node, seen),
+            )
+          : [];
+    }
+    // Selector factories keep their arguments so keys computed from them can be evaluated.
+    return evaluator.functions(value);
+  };
+
+  /**
+   * A selector's `state[key]` read, with the key evaluated in each registration's bindings.
+   */
+  const selectedByKey = (node: ts.Node, path: readonly string[]) => {
+    const value = unwrap(node);
+    if (!ts.isElementAccessExpression(value)) return;
+    const receiver = unwrap(value.expression);
+    const declaration = ts.isIdentifier(receiver) ? c.binding(receiver) : undefined;
+    const registrations =
+      declaration && ts.isParameter(declaration) ? selectors.get(declaration) : undefined;
+    if (!registrations) return;
+    const keys = registrations.map((registration) =>
+      evaluator.string(value.argumentExpression, registration.environment),
     );
+    if (keys.some((key) => key === undefined)) return;
+    const owners = stateOwners(receiver);
+    const values = owners.flatMap((fn) =>
+      [...new Set(keys as string[])].flatMap((key) => stateMember(fn, key)),
+    );
+    if (!values.length) return;
+    if (!path.length) return values.map((item) => ({ node: item }));
+    const nested = values.flatMap((item) => c.values(item, path) ?? []);
+    return nested.length ? nested : undefined;
   };
 
   /**
@@ -404,6 +436,7 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
       item.absent
         ? []
         : selectorFunctions(item.node)
+            .map((applied) => applied.fn)
             .flatMap(returnedExpressions)
             .flatMap((returned) =>
               (c.values(returned, path) ?? []).map((value) => ({
@@ -450,6 +483,8 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
      * Members read from a store's state resolve to the values its state creator returns.
      */
     resolveValue(node, path) {
+      const computed = selectedByKey(node, path);
+      if (computed) return computed;
       const selection = selected(node, path);
       if (selection) return selection;
       if (!path.length) return;
