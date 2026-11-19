@@ -557,6 +557,21 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
+  addons/zustand:
+    dependencies:
+      '@flower-code-analysis/npm-types':
+        specifier: workspace:*
+        version: link:../npm-types
+      '@flower-code-analysis/typescript':
+        specifier: workspace:*
+        version: link:../typescript
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
 packages:
 
   '@cacheable/memory@2.2.0':

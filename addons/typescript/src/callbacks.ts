@@ -44,6 +44,24 @@ interface SuppliedInput {
    * Root parameter whose body may also be invoked directly by application code.
    */
   parameter: ts.ParameterDeclaration;
+
+  /**
+   * Compiler type at the registered parameter, which proves declaration ownership after forwarding.
+   */
+  rootType?: ts.Type;
+}
+
+/**
+ * Registrations made separately for the same documented contract agree with each other.
+ */
+function sameContract(left: CallbackInputContract, right: CallbackInputContract): boolean {
+  return (
+    left === right ||
+    (left.module === right.module &&
+      left.exported === right.exported &&
+      left.members.join("\u0000") === right.members.join("\u0000") &&
+      left.providers.join("\u0000") === right.providers.join("\u0000"))
+  );
 }
 
 /**
@@ -51,6 +69,127 @@ interface SuppliedInput {
  */
 export function callbackInputs(c: TypeScriptContext) {
   const inputs = new Map<ts.ParameterDeclaration, CallbackInputContract>();
+  const rests = new Map<ts.ParameterDeclaration, Map<number, CallbackInputContract>>();
+
+  /**
+   * Remove syntax that keeps the runtime value unchanged.
+   */
+  function unwrap(node: ts.Node): ts.Node {
+    while (
+      ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isNonNullExpression(node) ||
+      ts.isSatisfiesExpression(node)
+    )
+      node = node.expression;
+    return node;
+  }
+
+  /**
+   * Follow immutable aliases to the expression that initialized them.
+   */
+  function constInitializer(declaration: ts.Node | undefined): ts.Expression | undefined {
+    return declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      ts.isVariableDeclarationList(declaration.parent) &&
+      declaration.parent.flags & ts.NodeFlags.Const &&
+      declaration.initializer
+      ? declaration.initializer
+      : undefined;
+  }
+
+  /**
+   * One element of a registered rest parameter, reached directly or through a const alias.
+   */
+  function restElement(
+    node: ts.Node,
+    element: number,
+    seen: Set<ts.Node>,
+  ): SuppliedInput | undefined {
+    const expression = unwrap(node);
+    if (seen.has(expression)) return;
+    seen.add(expression);
+    const declaration = c.binding(expression);
+    if (declaration && ts.isParameter(declaration)) {
+      const contract = rests.get(declaration)?.get(element);
+      if (!contract && declaration.dotDotDotToken && ts.isFunctionLike(declaration.parent))
+        return forwardedAt(
+          declaration.parent,
+          declaration.parent.parameters.indexOf(declaration) + element,
+          [],
+          seen,
+        );
+      return contract
+        ? {
+            contract,
+            path: [],
+            parameter: declaration,
+            rootType: c.memberType(expression, [String(element)]),
+          }
+        : undefined;
+    }
+    const initializer = constInitializer(declaration);
+    return initializer ? restElement(initializer, element, seen) : undefined;
+  }
+
+  /**
+   * The input a captured call site passes at one parameter position, including rest spreads.
+   */
+  function argumentInput(
+    site: ts.CallExpression | ts.NewExpression,
+    index: number,
+    seen: Set<ts.Node>,
+  ): SuppliedInput | undefined {
+    let position = 0;
+    for (const argument of site.arguments ?? []) {
+      if (ts.isSpreadElement(argument))
+        return index >= position
+          ? restElement(argument.expression, index - position, new Set(seen))
+          : undefined;
+      if (position === index) return supplied(argument, [], new Set(seen));
+      position++;
+    }
+    return undefined;
+  }
+
+  /**
+   * A parameter receives a runtime input when every captured caller forwards the same input.
+   */
+  function forwarded(
+    parameter: ts.ParameterDeclaration,
+    path: string[],
+    seen: Set<ts.Node>,
+  ): SuppliedInput | undefined {
+    const owner = parameter.parent;
+    if (parameter.dotDotDotToken || !ts.isFunctionLike(owner)) return;
+    return forwardedAt(owner, owner.parameters.indexOf(parameter), path, seen);
+  }
+
+  /**
+   * The input every captured caller passes at one argument position of a source function.
+   */
+  function forwardedAt(
+    owner: ts.SignatureDeclaration,
+    index: number,
+    path: string[],
+    seen: Set<ts.Node>,
+  ): SuppliedInput | undefined {
+    const sites = c.callSites(owner);
+    if (!sites.length) return;
+    let found: SuppliedInput | undefined;
+    for (const site of sites) {
+      const input = argumentInput(site, index, seen);
+      if (
+        !input ||
+        (found &&
+          (!sameContract(found.contract, input.contract) ||
+            found.path.join(".") !== input.path.join(".")))
+      )
+        return;
+      found = input;
+    }
+    return found && { ...found, path: [...found.path, ...path] };
+  }
 
   /**
    * Immutable aliases preserve a runtime input while calls and opaque receivers remain unknown.
@@ -70,19 +209,30 @@ export function callbackInputs(c: TypeScriptContext) {
       return supplied(node.expression, path, seen);
     if (ts.isPropertyAccessExpression(node))
       return supplied(node.expression, [node.name.text, ...path], seen);
+    if (ts.isElementAccessExpression(node) && ts.isNumericLiteral(node.argumentExpression)) {
+      const input = restElement(node.expression, Number(node.argumentExpression.text), seen);
+      return input && { ...input, path: [...input.path, ...path] };
+    }
     const declaration = c.binding(node);
     if (declaration && ts.isParameter(declaration)) {
       const contract = inputs.get(declaration);
-      if (contract) return { contract, path, parameter: declaration };
+      if (contract) return { contract, path, parameter: declaration, rootType: c.type(node) };
+      return forwarded(declaration, path, seen);
     }
     if (
       declaration &&
-      ts.isVariableDeclaration(declaration) &&
-      ts.isVariableDeclarationList(declaration.parent) &&
-      declaration.parent.flags & ts.NodeFlags.Const &&
-      declaration.initializer
-    )
-      return supplied(declaration.initializer, path, seen);
+      ts.isBindingElement(declaration) &&
+      !declaration.dotDotDotToken &&
+      ts.isArrayBindingPattern(declaration.parent)
+    ) {
+      const pattern = declaration.parent;
+      const initializer = constInitializer(pattern.parent);
+      if (!initializer) return;
+      const input = restElement(initializer, pattern.elements.indexOf(declaration), seen);
+      return input && { ...input, path: [...input.path, ...path] };
+    }
+    const initializer = constInitializer(declaration);
+    if (initializer) return supplied(initializer, path, seen);
   }
 
   return {
@@ -120,8 +270,17 @@ export function callbackInputs(c: TypeScriptContext) {
       )
         return;
       const parameter = node.parameters[index];
-      if (parameter && ts.isIdentifier(parameter.name) && !parameter.dotDotDotToken)
+      if (parameter && ts.isIdentifier(parameter.name) && !parameter.dotDotDotToken) {
         inputs.set(parameter, contract);
+        return;
+      }
+      // A rest parameter receives the runtime inputs at and after its own position.
+      const position = node.parameters.findIndex((item) => item.dotDotDotToken);
+      const rest = node.parameters[position];
+      if (rest && position <= index && ts.isIdentifier(rest.name)) {
+        if (!rests.has(rest)) rests.set(rest, new Map());
+        rests.get(rest)!.set(index - position, contract);
+      }
     },
     /**
      * Declaration ownership and an exact contract path are both required before removing a gap.
@@ -139,9 +298,14 @@ export function callbackInputs(c: TypeScriptContext) {
         });
         return false;
       }
+      const rootMember =
+        input.rootType && input.path.length
+          ? c.memberType(node.expression, input.path, input.rootType)
+          : input.rootType;
       const candidates = [
         c.declaration(node.expression),
         c.type(node.expression)?.getCallSignatures()[0]?.declaration,
+        rootMember?.getCallSignatures()[0]?.declaration,
       ];
       const provider = candidates
         .map((value) => value && c.declarationProvider(value))

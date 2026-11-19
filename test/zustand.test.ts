@@ -1,0 +1,61 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
+import { analyze } from "../src/index.ts";
+import { createNpmTypesAdapter } from "../addons/npm-types/src/index.ts";
+import { zustandRules } from "../addons/zustand/src/index.ts";
+import { sourceWorkspace } from "./helpers.ts";
+
+/**
+ * Minimal declarations shaped like zustand's state creator contract.
+ */
+const declarations = [
+  "export type StoreApi<T>={setState(partial:Partial<T>):void;getState():T;subscribe(listener:(state:T)=>void):()=>void};",
+  "export type StateCreator<T>=(set:(partial:Partial<T>)=>void,get:()=>T,api:StoreApi<T>)=>T;",
+  "export declare function createStore<T>(creator:StateCreator<T>):StoreApi<T>;",
+  "export declare function create<T>():(creator:StateCreator<T>)=>StoreApi<T>;",
+].join("");
+
+test("state creator inputs from zustand become library boundaries", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({ name: "app", dependencies: { zustand: "5.0.0" } }),
+    "node_modules/zustand/package.json": JSON.stringify({
+      name: "zustand",
+      version: "5.0.0",
+      types: "index.d.ts",
+    }),
+    "node_modules/zustand/index.d.ts": declarations,
+    "direct.ts":
+      "import {createStore} from 'zustand';export const direct=createStore<{n:number;read:()=>number;reset:()=>void}>((set,get,api)=>({n:1,read:()=>get().n,reset:()=>api.setState({n:0})}));",
+    "rest.ts":
+      "import {create} from 'zustand';export const rest=create<{n:number;read:()=>number}>()((...args)=>{const [,get]=args;return {n:1,read:()=>get().n+args[1]().n}});",
+    "slices.ts": [
+      "import {createStore,type StateCreator} from 'zustand';",
+      "type State={n:number;bump:()=>void;check:()=>boolean};",
+      "const slice=(n:number):StateCreator<State>=>(set,get)=>({n,bump:()=>set({n:get().n+1}),check:()=>validate(get)});",
+      "function validate(read:()=>State){return read().n>0}",
+      "const restSlice=():StateCreator<State>=>(...args)=>{const [set,get]=args;return {n:0,bump:()=>set({n:get().n+1}),check:()=>true}};",
+      "export const slices=createStore<State>((...args)=>({...slice(1)(...args),...restSlice()(...args)}));",
+      "export const shared=createStore<State>((...args)=>({...slice(2)(...args)}));",
+    ].join("\n"),
+    "unrelated.ts": "export function other(get:()=>number){return get()}",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createNpmTypesAdapter(["zustand"], undefined, [zustandRules])],
+  });
+  const gaps = snapshot.unresolved.map((item) => `${item.file}:${item.expression}`);
+  for (const file of ["direct.ts", "rest.ts", "slices.ts"])
+    assert.ok(
+      !gaps.some((gap) => gap.startsWith(`${file}:`)),
+      `${file} retains ${gaps.join(", ")}`,
+    );
+  assert.ok(gaps.includes("unrelated.ts:get"));
+  const boundaries = snapshot.edges.filter((edge) => edge.evidence === "runtime-callback-input");
+  assert.ok(boundaries.some((edge) => edge.file === "slices.ts"));
+  assert.ok(
+    snapshot.nodes.some(
+      (node) => node.properties?.libraryExport === "StateCreator callback.setState",
+    ),
+  );
+});
