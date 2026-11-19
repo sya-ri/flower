@@ -969,6 +969,21 @@ export function sourceValues(
     }
     if (ts.isObjectLiteralExpression(node))
       return path.length ? member(node, path, visited) : [{ node }];
+    // A literal position selects its element when no spread or hole comes before it, as when
+    // `const [value, setValue] = useCustom()` reads the array a source hook returns.
+    if (ts.isArrayLiteralExpression(node)) {
+      if (!path.length) return [{ node }];
+      if (!/^(0|[1-9][0-9]*)$/.test(path[0])) return;
+      const index = Number(path[0]);
+      if (node.elements.slice(0, index + 1).some(ts.isSpreadElement)) return;
+      const element = node.elements[index];
+      // A hole or a position past the end reads undefined.
+      if (!element || ts.isOmittedExpression(element))
+        return [
+          { node: element ?? node, absent: true, missing: true, absentPath: path.length - 1 },
+        ];
+      return resolve(element, path.slice(1), visited, awaited);
+    }
     const binding = c.binding(node);
     if (binding && ts.isVariableDeclaration(binding) && immutable(binding) && binding.initializer) {
       const root = mutations.receiver(node);

@@ -267,3 +267,34 @@ export function start() { run(wrap({ done: finish })); optional(wrap({ done: fin
   const finish = snapshot.nodes.find((node) => node.label === "finish")!;
   assert.ok(snapshot.edges.some((edge) => edge.line === 2 && edge.to === finish.id));
 });
+
+test("array destructuring reads the positions of returned array literals", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `function save() {}
+function load() {}
+function pair() { return [save, load] as const; }
+function holes(flag: boolean) { return flag ? [save, , load] : [save]; }
+function spread(rest: (() => void)[]) { return [...rest, save]; }
+export function start(flag: boolean, rest: (() => void)[]) {
+  const [first, second] = pair(); first(); second();
+  const [, missing, last] = holes(flag); if (last) last(); missing();
+  const [unknown] = spread(rest); unknown();
+}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([])] });
+  // A hole and a position past the end read undefined; a spread hides the positions after it.
+  assert.deepEqual(
+    snapshot.unresolved.map((row) => `${row.line}:${row.expression}`),
+    ["8:missing", "9:unknown"],
+  );
+  /** Labels of the functions that calls on one line reach. */
+  const reached = (line: number) =>
+    snapshot.edges
+      .filter((edge) => edge.line === line && edge.evidence === "typescript-source-value")
+      .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)!.label)
+      .filter((label) => label === "save" || label === "load")
+      .sort();
+  assert.deepEqual(reached(7), ["load", "save"]);
+  assert.deepEqual(reached(8), ["load"]);
+});
