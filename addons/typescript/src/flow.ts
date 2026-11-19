@@ -412,56 +412,104 @@ export function sourceValues(
   }
 
   /**
-   * Whether a condition is true whenever the bound value is absent.
+   * Whether two expressions read the same immutable reference: one binding and the same member names.
    */
-  function absentTest(condition: ts.Expression, binding: ts.Declaration): boolean {
-    while (ts.isParenthesizedExpression(condition)) condition = condition.expression;
-    /**
-     * The expression names the guarded binding.
-     */
-    const names = (value: ts.Expression) => ts.isIdentifier(value) && c.binding(value) === binding;
-    /**
-     * A null or undefined literal.
-     */
-    const nullish = (value: ts.Expression) =>
+  function sameReference(left: ts.Expression, right: ts.Expression): boolean {
+    while (ts.isParenthesizedExpression(left) || ts.isNonNullExpression(left))
+      left = left.expression;
+    while (ts.isParenthesizedExpression(right) || ts.isNonNullExpression(right))
+      right = right.expression;
+    if (ts.isIdentifier(left) && ts.isIdentifier(right))
+      return !!c.binding(left) && c.binding(left) === c.binding(right);
+    return (
+      ts.isPropertyAccessExpression(left) &&
+      ts.isPropertyAccessExpression(right) &&
+      left.name.text === right.name.text &&
+      sameReference(left.expression, right.expression)
+    );
+  }
+
+  /**
+   * A null or undefined literal.
+   */
+  function nullish(value: ts.Expression): boolean {
+    return (
       value.kind === ts.SyntaxKind.NullKeyword ||
-      (ts.isIdentifier(value) && value.text === "undefined");
+      (ts.isIdentifier(value) && value.text === "undefined")
+    );
+  }
+
+  /**
+   * Whether a condition is true whenever the referenced value is absent.
+   */
+  function absentTest(condition: ts.Expression, reference: ts.Expression): boolean {
+    while (ts.isParenthesizedExpression(condition)) condition = condition.expression;
     if (
       ts.isPrefixUnaryExpression(condition) &&
       condition.operator === ts.SyntaxKind.ExclamationToken
     )
-      return names(condition.operand);
+      return sameReference(condition.operand, reference);
     if (!ts.isBinaryExpression(condition)) return false;
     const operator = condition.operatorToken.kind;
     if (operator === ts.SyntaxKind.BarBarToken)
-      return absentTest(condition.left, binding) || absentTest(condition.right, binding);
-    if (operator === ts.SyntaxKind.EqualsEqualsToken)
+      return absentTest(condition.left, reference) || absentTest(condition.right, reference);
+    if (
+      operator === ts.SyntaxKind.EqualsEqualsToken ||
+      operator === ts.SyntaxKind.EqualsEqualsEqualsToken
+    )
       return (
-        (names(condition.left) && nullish(condition.right)) ||
-        (names(condition.right) && nullish(condition.left))
-      );
-    if (operator === ts.SyntaxKind.EqualsEqualsEqualsToken)
-      return (
-        (names(condition.left) && nullish(condition.right)) ||
-        (names(condition.right) && nullish(condition.left))
+        (sameReference(condition.left, reference) && nullish(condition.right)) ||
+        (sameReference(condition.right, reference) && nullish(condition.left))
       );
     return false;
   }
 
   /**
-   * An earlier statement in an enclosing block exits whenever the reference's value is absent.
+   * Whether a condition is true only when the referenced value is present.
    */
-  function guardedPresent(node: ts.Identifier, binding: ts.Declaration): boolean {
+  function presenceTest(condition: ts.Expression, reference: ts.Expression): boolean {
+    while (ts.isParenthesizedExpression(condition)) condition = condition.expression;
+    if (sameReference(condition, reference)) return true;
+    if (!ts.isBinaryExpression(condition)) return false;
+    const operator = condition.operatorToken.kind;
+    if (operator === ts.SyntaxKind.AmpersandAmpersandToken)
+      return presenceTest(condition.left, reference) || presenceTest(condition.right, reference);
+    if (
+      operator === ts.SyntaxKind.ExclamationEqualsToken ||
+      operator === ts.SyntaxKind.ExclamationEqualsEqualsToken
+    )
+      return (
+        (sameReference(condition.left, reference) && nullish(condition.right)) ||
+        (sameReference(condition.right, reference) && nullish(condition.left))
+      );
+    return false;
+  }
+
+  /**
+   * Whether the reference is known present where it is read: an enclosing truthiness guard, or an
+   * earlier statement in an enclosing block that exits whenever the value is absent.
+   */
+  function guardedPresent(node: ts.Expression): boolean {
     let current: ts.Node = node;
     while (current.parent && !ts.isFunctionLike(current) && !ts.isSourceFile(current)) {
       const parent: ts.Node = current.parent;
-      if (ts.isBlock(parent) || ts.isSourceFile(parent)) {
+      if (ts.isIfStatement(parent) && parent.thenStatement === current) {
+        if (presenceTest(parent.expression, node)) return true;
+      } else if (ts.isConditionalExpression(parent) && parent.whenTrue === current) {
+        if (presenceTest(parent.condition, node)) return true;
+      } else if (
+        ts.isBinaryExpression(parent) &&
+        parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+        parent.right === current
+      ) {
+        if (presenceTest(parent.left, node)) return true;
+      } else if (ts.isBlock(parent) || ts.isSourceFile(parent)) {
         const index = parent.statements.indexOf(current as ts.Statement);
         for (const statement of parent.statements.slice(0, Math.max(index, 0)))
           if (
             ts.isIfStatement(statement) &&
             !statement.elseStatement &&
-            absentTest(statement.expression, binding) &&
+            absentTest(statement.expression, node) &&
             exits(statement.thenStatement)
           )
             return true;
@@ -580,7 +628,14 @@ export function sourceValues(
         supplied && !(type && type.flags & ts.TypeFlags.Undefined) ? supplied : node.initializer;
       if (!value)
         return [{ node: supplied ?? node, absent: true, absentPath: path.length, origin: call }];
-      const suppliedValues = resolve(value, path, seen);
+      const resolvedValues = resolve(value, path, seen);
+      // An argument read under a guard that proves it present cannot supply its absence.
+      const suppliedValues =
+        resolvedValues && supplied && guardedPresent(supplied)
+          ? resolvedValues.filter(
+              (item) => !(item.absent && (item.absentPath ?? 0) === path.length),
+            )
+          : resolvedValues;
       const defaults = suppliedValues?.map((item) => {
         const values =
           item.absent &&
@@ -922,7 +977,7 @@ export function sourceValues(
       const narrowedValues = narrowed(node, binding.initializer, path, visited, awaited);
       // An exiting `if (!value)` guard before this reference excludes the value's own absence.
       const initial =
-        narrowedValues && ts.isIdentifier(node) && guardedPresent(node, binding)
+        narrowedValues && ts.isIdentifier(node) && guardedPresent(node)
           ? narrowedValues.filter(
               (value) => !(value.absent && (value.absentPath ?? 0) === path.length),
             )

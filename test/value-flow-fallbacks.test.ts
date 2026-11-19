@@ -99,3 +99,22 @@ test("array parameters supplied as literals iterate their callers' elements", as
     ["4:check"],
   );
 });
+
+test("arguments read under a presence guard do not supply their absence", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": [
+      "function done(){}",
+      "function submit(actions:{save:()=>void}){actions.save()}",
+      "function unguarded(actions?:{save:()=>void}){actions!.save()}",
+      "export function update(config:{create?:{save:()=>void}}){if(config.create)submit(config.create);config.create&&submit(config.create);unguarded(config.create)}",
+      "export function both(){update({create:{save:done}});update({})}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([])] });
+  // The unguarded caller still forwards the omitted value.
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.line}:${item.expression}`),
+    ["3:actions.save"],
+  );
+});
