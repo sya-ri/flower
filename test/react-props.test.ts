@@ -368,3 +368,36 @@ export function View() { return <Connected />; }
     ),
   );
 });
+
+test("route tables rendered through Route children forward router props to each listed page", async (t) => {
+  const root = await sourceWorkspace({
+    "routes.tsx": `import { Route, Switch } from "react-router-dom";
+class Home { componentDidMount() { this.props.history.push("/home"); } render() { return null; } }
+class Account { componentDidMount() { this.props.history.replace("/login"); } render() { return null; } }
+const routes = [
+  { path: "/", component: Home },
+  { path: "/account", component: Account },
+];
+export function App() {
+  return (
+    <Switch>
+      {routes.map((route) => {
+        const { path, component: Page } = route;
+        return <Route key={path} path={path}>{(props) => <Page {...props} />}</Route>;
+      })}
+    </Switch>
+  );
+}
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules], [".tsx"])],
+  });
+  for (const label of ["@types/history::History.push", "@types/history::History.replace"])
+    assert.ok(
+      snapshot.nodes.some((node) => node.label === label),
+      label,
+    );
+  assert.ok(!snapshot.unresolved.some((row) => row.expression.startsWith("this.props.history")));
+});

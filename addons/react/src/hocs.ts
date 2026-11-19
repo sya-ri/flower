@@ -317,6 +317,34 @@ export function reactHocs(c: TypeScriptContext) {
   }
 
   /**
+   * A route render function that spreads its props into an element forwards the router's values.
+   */
+  function forwardedRoute(site: ts.JsxOpeningElement | ts.JsxSelfClosingElement) {
+    for (const attribute of site.attributes.properties) {
+      if (!ts.isJsxSpreadAttribute(attribute)) continue;
+      const binding = c.binding(attribute.expression);
+      if (!binding || !ts.isParameter(binding) || !ts.isFunctionLike(binding.parent)) continue;
+      const route = routeParameters.get(binding.parent);
+      if (route && binding.parent.parameters[0] === binding) return route;
+    }
+  }
+
+  /**
+   * Components chosen from captured values, such as a route table, are accepted only when all are known.
+   */
+  function renderedComponents(tag: ts.Expression): WrappedComponent[] {
+    const direct = describe(tag);
+    if (direct) return [direct];
+    const values = c.values(tag);
+    const described = values?.map((value) =>
+      value.absent ? undefined : describe(value.node as ts.Expression),
+    );
+    return described?.length && described.every((value) => value)
+      ? (described as WrappedComponent[])
+      : [];
+  }
+
+  /**
    * Only methods actually supplied by the router are callable boundaries.
    */
   function history(node: ts.Node, path: readonly string[]) {
@@ -375,6 +403,27 @@ export function reactHocs(c: TypeScriptContext) {
             api(site.tagName, "react-router-dom", "Route"))
         )
           registerRoute(site);
+      for (const site of jsx) {
+        if (ts.isJsxNamespacedName(site.tagName)) continue;
+        const route = forwardedRoute(site);
+        if (!route) continue;
+        for (const wrapped of renderedComponents(site.tagName)) {
+          inputs.set(wrapped.component, [
+            ...(inputs.get(wrapped.component) ?? []),
+            [{ kind: "withRouter", origin: route }, ...wrapped.chain],
+          ]);
+          const target = classComponentTarget(c, wrapped.component) ?? c.target(wrapped.component);
+          if (target)
+            c.addEdge(
+              c.owner(site),
+              target,
+              site,
+              "reference",
+              "inferred",
+              "react-router-component",
+            );
+        }
+      }
     },
 
     /**
