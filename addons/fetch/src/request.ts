@@ -387,7 +387,17 @@ function requestValues(
     }
   }
   const value = requestValue(c, node, bindings, seen);
-  return value === undefined ? undefined : [value];
+  if (value !== undefined) return [value];
+  // A declared string literal type bounds the value even when its source cannot be traced.
+  const type = c.type(node);
+  const choices = type && (type.isUnion() ? type.types : [type]);
+  if (
+    choices?.length &&
+    choices.length <= maximumAlternatives &&
+    choices.every((choice) => choice.isStringLiteral())
+  )
+    return choices.map((choice) => (choice as ts.StringLiteralType).value);
+  return undefined;
 }
 
 /**

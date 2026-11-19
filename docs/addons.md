@@ -256,7 +256,7 @@ Drizzle recognizes schema and SQL builder operations through imported factories 
 
 React semantics are independent of JSX syntax. Select `react` for hook and state-update provenance and `jsx` for component references. React callback edges remain inferred; opaque application callbacks stay unresolved. `REACT_FRAMEWORK_CALLS` diagnostics count recognized operations without treating React's implementation as captured application source.
 
-The fetch add-on follows static Request and URL inputs, const aliases, object spreads, and method overrides in source order. An opaque Request or unknown options object does not imply GET. Source-defined fetch functions and constructors take precedence over platform names. Runtime mutation and dynamically computed addresses still require other evidence.
+The fetch add-on follows static Request and URL inputs, const aliases, object spreads, and method overrides in source order. A path part whose source value cannot be traced but whose declared type is a string literal, or a union of at most eight string literals, contributes one request per literal. An opaque Request or unknown options object does not imply GET. Source-defined fetch functions and constructors take precedence over platform names. Runtime mutation and dynamically computed addresses still require other evidence.
 
 An origin read from `node:process` or from `process.env` with selected Node runtime declarations is classified as a runtime destination. Fetch retains the source read as evidence and never reads the installed environment value. A variable path segment under a literal origin retains that origin's existing destination classification.
 

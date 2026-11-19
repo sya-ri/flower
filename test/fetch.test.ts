@@ -241,3 +241,24 @@ export function other(kind: string, id: string) {
     [13],
   );
 });
+
+test("a path typed as a finite union of string literals emits one request per literal", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": [
+      "type Endpoint='/api/alpha'|'/api/beta';",
+      "export function load(endpoint:Endpoint,query:string){return fetch(`${endpoint}?${query}`)}",
+      "export function wide(endpoint:string){return fetch(endpoint)}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([fetchRules])] });
+  const addresses = snapshot.unresolved
+    .filter((item) => item.expression.startsWith("http:"))
+    .map((item) => item.expression)
+    .sort();
+  assert.deepEqual(addresses, [
+    "http:GET /api/alpha",
+    "http:GET /api/beta",
+    "http:UNKNOWN {dynamic}",
+  ]);
+});
