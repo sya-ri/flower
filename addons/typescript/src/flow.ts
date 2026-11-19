@@ -780,8 +780,11 @@ export function sourceValues(
         : undefined;
     }
     if (binding && ts.isParameter(binding)) return parameter(binding, path, visited);
+    // Destructuring reads every pattern level, so a value missing above the binding throws first.
     if (binding && ts.isBindingElement(binding) && !binding.initializer)
-      return bindingSource(binding, path, visited);
+      return bindingSource(binding, path, visited)?.filter(
+        (value) => !value.absent || (value.absentPath ?? 0) <= path.length,
+      );
     if (
       binding &&
       ts.isBindingElement(binding) &&

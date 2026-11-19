@@ -249,3 +249,21 @@ test("source factories and shorthand members retain captured callable bodies", a
       expression,
     );
 });
+
+test("nested destructuring keeps only values present at every pattern level above the binding", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `function wrap(payload?) { return payload === undefined ? { kind: "empty" } : { kind: "full", payload }; }
+function run({ payload: { done } }) { done(); }
+function optional({ payload }) { payload.done(); }
+function finish() {}
+export function start() { run(wrap({ done: finish })); optional(wrap({ done: finish })); }`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([])] });
+  assert.deepEqual(
+    snapshot.unresolved.map((row) => `${row.line}:${row.expression}`),
+    ["3:payload.done"],
+  );
+  const finish = snapshot.nodes.find((node) => node.label === "finish")!;
+  assert.ok(snapshot.edges.some((edge) => edge.line === 2 && edge.to === finish.id));
+});
