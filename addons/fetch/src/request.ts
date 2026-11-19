@@ -137,6 +137,11 @@ interface RequestInput {
    */
   address?: string;
   /**
+   * Finite static addresses when a path segment is chosen among literals, such as a helper that
+   * returns one of two path prefixes.
+   */
+  alternatives?: string[];
+  /**
    * Static request method, inherited through supported Request constructors.
    */
   method?: string;
@@ -286,6 +291,83 @@ function requestValue(
     }
   }
   return c.value(node);
+}
+
+/**
+ * Alternatives beyond this count stay symbolic rather than multiplying requests.
+ */
+const maximumAlternatives = 8;
+
+/**
+ * The finite static values an expression can take when a condition or helper selects among literals.
+ */
+function requestValues(
+  c: TypeScriptContext,
+  input: ts.Expression | undefined,
+  bindings: RequestBindings,
+  seen = new Set<ts.Node>(),
+): string[] | undefined {
+  if (!input || seen.has(input)) return;
+  const node = requestExpression(c, input, new Set(), bindings);
+  if (node !== input && seen.has(node)) return;
+  const visited = new Set([...seen, input, node]);
+  /**
+   * Concatenate each choice of every part, or give up when the choices grow too many.
+   */
+  const product = (parts: string[][]) => {
+    let values = [""];
+    for (const part of parts) {
+      values = [...new Set(values.flatMap((value) => part.map((item) => value + item)))];
+      if (values.length > maximumAlternatives) return;
+    }
+    return values;
+  };
+  /**
+   * Distinct choices of several expressions, each of which must be known.
+   */
+  const union = (parts: (string[] | undefined)[]) => {
+    if (!parts.every((part) => part?.length)) return;
+    const values = [...new Set(parts.flatMap((part) => part!))];
+    return values.length <= maximumAlternatives ? values : undefined;
+  };
+  if (ts.isTemplateExpression(node)) {
+    const values = product([
+      [node.head.text],
+      ...node.templateSpans.map((span) =>
+        (requestValues(c, span.expression, bindings, visited) ?? ["{param}"]).map(
+          (value) => value + span.literal.text,
+        ),
+      ),
+    ]);
+    if (values) return values;
+  } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = requestValues(c, node.left, bindings, visited);
+    const right = requestValues(c, node.right, bindings, visited);
+    return left && right ? product([left, right]) : undefined;
+  } else if (ts.isConditionalExpression(node)) {
+    const branch = condition(c, node.condition, bindings, visited);
+    if (branch !== undefined)
+      return requestValues(c, branch ? node.whenTrue : node.whenFalse, bindings, visited);
+    return union([
+      requestValues(c, node.whenTrue, bindings, visited),
+      requestValues(c, node.whenFalse, bindings, visited),
+    ]);
+  } else if (ts.isCallExpression(node) && !node.arguments.some(ts.isSpreadElement)) {
+    const signature = requestHelper(c, node.expression);
+    const returned = signature && completeFactoryReturns(signature);
+    if (signature && returned?.length) {
+      const supplied = new Map(bindings);
+      signature.parameters.forEach((parameter, index) =>
+        supplied.set(parameter, node.arguments[index] ?? parameter.initializer),
+      );
+      const values = union(
+        returned.map((expression) => requestValues(c, expression, supplied, visited)),
+      );
+      if (values) return values;
+    }
+  }
+  const value = requestValue(c, node, bindings, seen);
+  return value === undefined ? undefined : [value];
 }
 
 /**
@@ -559,6 +641,14 @@ function requestInput(
       ? environmentOrigin(c, node, bindings)
       : undefined;
   if (runtimeDestinationEvidence) return { address, method: "GET", runtimeDestinationEvidence };
+  // A segment chosen among literals yields one static request per choice instead of {param}.
+  const choices = address?.includes("{param}")
+    ? requestValues(c, node, bindings)?.map((value) =>
+        value.replace(/^\{param\}(?=\/)/, "{origin}"),
+      )
+    : undefined;
+  if (address !== undefined && choices && choices.length > 1)
+    return { address, alternatives: choices, method: "GET" };
   return address !== undefined ? { address, method: "GET" } : {};
 }
 
@@ -728,22 +818,23 @@ export function addFetchRequest(
       );
       return;
     }
-    c.fragment.requests.push({
-      from,
-      protocol: "http",
-      method:
-        (!override.present || override.method === null ? input.method : override.method) ??
-        "UNKNOWN",
-      address: input.address ?? "{dynamic}",
-      serviceId: c.source(origin ?? node).serviceId,
-      ...(targetServiceId ? { targetServiceId } : {}),
-      ...(candidateTargetIds !== undefined ? { candidateTargetIds } : {}),
-      ...(input.runtimeDestinationEvidence
-        ? { runtimeDestinationEvidence: input.runtimeDestinationEvidence }
-        : {}),
-      evidence,
-      ...c.location(node),
-    });
+    for (const address of input.alternatives ?? [input.address ?? "{dynamic}"])
+      c.fragment.requests.push({
+        from,
+        protocol: "http",
+        method:
+          (!override.present || override.method === null ? input.method : override.method) ??
+          "UNKNOWN",
+        address,
+        serviceId: c.source(origin ?? node).serviceId,
+        ...(targetServiceId ? { targetServiceId } : {}),
+        ...(candidateTargetIds !== undefined ? { candidateTargetIds } : {}),
+        ...(input.runtimeDestinationEvidence
+          ? { runtimeDestinationEvidence: input.runtimeDestinationEvidence }
+          : {}),
+        evidence,
+        ...c.location(node),
+      });
   };
   /**
    * Source calls supply finite alternatives; recursion and unknown callers retain a request gap.

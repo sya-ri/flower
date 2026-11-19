@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import { analyze } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { fetchRules } from "../addons/fetch/src/index.ts";
+import { expressRules } from "../addons/express/src/index.ts";
 import { honoRules } from "../addons/hono/src/index.ts";
 import { httpResolver, createHttpResolver } from "../addons/http/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
@@ -195,4 +196,48 @@ export function replace(){return send('PUT','x')}`,
       method,
     );
   assert.ok(!snapshot.unresolved.some((item) => item.reason === "dynamic-method"));
+});
+
+test("a path segment chosen among literals links each choice instead of an ambiguous route", async (t) => {
+  const root = await sourceWorkspace({
+    "server.ts": `import express from "express";
+const app = express();
+app.get("/web/items/:id", function web(req, res) { res.json({}); });
+app.get("/app/items/:id", function native(req, res) { res.json({}); });
+`,
+    "client.ts": `const channel = (agent: string) => {
+  if (agent.includes("App")) {
+    return "app";
+  } else {
+    return "web";
+  }
+};
+const base = (agent: string) => \`/\${channel(agent)}\`;
+export function load(agent: string, id: string) {
+  return fetch(\`\${base(agent)}/items/\${id}\`);
+}
+export function other(kind: string, id: string) {
+  return fetch(\`/\${kind}/items/\${id}\`);
+}
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([expressRules, fetchRules])],
+    resolvers: [httpResolver],
+  });
+  const load = snapshot.nodes.find((node) => node.label === "load")!;
+  /**
+   * Route paths an HTTP call from a function reaches.
+   */
+  const reached = (from: string) =>
+    snapshot.edges
+      .filter((edge) => edge.from === from && edge.kind === "http")
+      .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)?.endpoint?.path)
+      .sort();
+  assert.deepEqual(reached(load.id), ["/app/items/:id", "/web/items/:id"]);
+  assert.deepEqual(
+    snapshot.unresolved.filter((row) => row.file === "client.ts").map((row) => row.line),
+    [13],
+  );
 });
