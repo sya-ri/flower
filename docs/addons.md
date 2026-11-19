@@ -141,6 +141,8 @@ Requests carry `supplied` inputs: the members of `params.query`, `params.path`, 
 
 Select `nextRules` from `flower-nextjs` in a composed TypeScript adapter to record [App Router route handlers](https://nextjs.org/docs/app/api-reference/file-conventions/route). Each `GET`, `HEAD`, `POST`, `PUT`, `DELETE`, `PATCH`, or `OPTIONS` export of an `app/**/route.*` or `src/app/**/route.*` module becomes an `api` node connected to its handler. Route groups and parallel-route slots are omitted from the path, private `_` folders are not routes, dynamic segments become `{name}`, catch-all segments become `{name+}`, and optional catch-all segments become `{name*}`.
 
+The default export of an `error.*` or `global-error.*` module receives the runtime's `reset` and `retry` callbacks, so calls to them become `runtime-callback-input` boundaries. The file convention establishes these inputs, so application annotations on the props are accepted. A callback input contract with an empty `providers` list expresses such a convention; destructured parameters supply their named members.
+
 The HTTP resolver matches `{name+}` against one or more remaining segments and `{name*}` against zero or more. When a specific route and a catch-all route both match, the specific route wins.
 
 ## Gateway rewrites

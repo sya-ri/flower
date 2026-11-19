@@ -59,3 +59,26 @@ test("App Router route handlers become endpoints, with specific routes before ca
   assert.equal(appRoutePath(["shop", "[[...rest]]"]), "/shop/{rest*}");
   assert.equal(appRoutePath(["@modal", "(group)", "photo"]), "/photo");
 });
+
+test("error boundary modules receive the runtime's recovery callbacks", async (t) => {
+  const root = await sourceWorkspace({
+    "app/error.tsx":
+      "export default function Failure({ retry, reset }: { retry: () => void; reset: () => void }) { retry(); reset(); return null }",
+    "app/global-error.tsx":
+      "const Global = (props: { reset: () => void }) => { props.reset(); return null }; export default Global;",
+    "app/other.tsx":
+      "export default function Other({ retry }: { retry: () => void }) { retry(); return null }",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([nextRules], [".ts", ".tsx"])],
+  });
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.file}:${item.expression}`),
+    ["app/other.tsx:retry"],
+  );
+  assert.equal(
+    snapshot.edges.filter((edge) => edge.evidence === "runtime-callback-input").length,
+    3,
+  );
+});

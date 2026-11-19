@@ -21,7 +21,9 @@ export interface CallbackInputContract {
   members: readonly string[];
 
   /**
-   * Selected declaration package prefixes permitted to define these operations.
+   * Selected declaration package prefixes permitted to define these operations. An empty list
+   * means the registration is a file or naming convention that itself proves the inputs, so the
+   * application's own annotations need not come from a declaration package.
    */
   providers: readonly string[];
 }
@@ -223,6 +225,20 @@ export function callbackInputs(c: TypeScriptContext) {
       declaration &&
       ts.isBindingElement(declaration) &&
       !declaration.dotDotDotToken &&
+      ts.isObjectBindingPattern(declaration.parent) &&
+      ts.isParameter(declaration.parent.parent)
+    ) {
+      // A destructured registered parameter supplies the named member.
+      const parameter = declaration.parent.parent;
+      const contract = inputs.get(parameter);
+      const key = declaration.propertyName ?? declaration.name;
+      if (!contract || !(ts.isIdentifier(key) || ts.isStringLiteral(key))) return;
+      return { contract, path: [key.text, ...path], parameter };
+    }
+    if (
+      declaration &&
+      ts.isBindingElement(declaration) &&
+      !declaration.dotDotDotToken &&
       ts.isArrayBindingPattern(declaration.parent)
     ) {
       const pattern = declaration.parent;
@@ -277,7 +293,11 @@ export function callbackInputs(c: TypeScriptContext) {
       )
         return;
       const parameter = node.parameters[index];
-      if (parameter && ts.isIdentifier(parameter.name) && !parameter.dotDotDotToken) {
+      if (
+        parameter &&
+        (ts.isIdentifier(parameter.name) || ts.isObjectBindingPattern(parameter.name)) &&
+        !parameter.dotDotDotToken
+      ) {
         inputs.set(parameter, contract);
         return;
       }
@@ -320,7 +340,7 @@ export function callbackInputs(c: TypeScriptContext) {
           (value) =>
             value && input.contract.providers.some((prefix) => value.name.startsWith(prefix)),
         );
-      if (!provider) return false;
+      if (!provider && input.contract.providers.length) return false;
       const exported = `${input.contract.exported} callback.${input.path.join(".") || "function"}`;
       const boundary = c.addNode("external", `${input.contract.module}::${exported}`, node, {
         id: `library:${c.source(node).projectId}:${input.contract.module}:${exported}`,
@@ -330,7 +350,7 @@ export function callbackInputs(c: TypeScriptContext) {
           sourceRole: "reference",
           libraryModule: input.contract.module,
           libraryExport: exported,
-          declarationPackage: provider.name,
+          ...(provider ? { declarationPackage: provider.name } : {}),
           implementationCaptured: false,
           runtimeProvidedInput: true,
         },

@@ -2,6 +2,7 @@ import ts from "typescript";
 import { nodeId } from "flower-code-analysis";
 import type { TypeScriptContext, TypeScriptRule } from "@flower-code-analysis/typescript";
 import { connectHandlers } from "@flower-code-analysis/typescript/rules";
+import { callbackInputs } from "@flower-code-analysis/typescript/callbacks";
 
 /**
  * HTTP methods a route handler module can export.
@@ -13,6 +14,12 @@ const methods = new Set(["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIO
  * Route segment config exports and other names that are not handlers are ignored.
  */
 const routeFile = /^route\.[cm]?[jt]sx?$/;
+
+/**
+ * Error boundary modules whose default export receives the runtime's recovery callbacks.
+ * See https://nextjs.org/docs/app/api-reference/file-conventions/error.
+ */
+const errorFile = /^(?:global-)?error\.[cm]?[jt]sx?$/;
 
 /**
  * Convert an App Router directory path to an HTTP route path, or skip non-routable folders.
@@ -43,18 +50,46 @@ export function appRoutePath(segments: readonly string[]): string | undefined {
  * Next.js App Router route handlers become HTTP endpoints connected to their implementations.
  */
 export function nextRules(c: TypeScriptContext): TypeScriptRule {
+  const inputs = callbackInputs(c);
   /**
-   * The route path of a route handler module relative to its project's `app` directory.
+   * Path segments of a module below its project's `app` directory.
    */
-  const routePath = (file: ts.SourceFile): string | undefined => {
+  const appSegments = (file: ts.SourceFile): string[] | undefined => {
     const input = c.source(file);
     const project = c.workspace.projects.find((item) => item.id === input.projectId);
     const root = project && project.root !== "." ? `${project.root}/` : "";
     if (!input.path.startsWith(root)) return undefined;
     const segments = input.path.slice(root.length).split("/");
-    if (!routeFile.test(segments.at(-1) ?? "")) return undefined;
     const app = segments[0] === "app" ? 1 : segments[0] === "src" && segments[1] === "app" ? 2 : 0;
-    return app ? appRoutePath(segments.slice(app, -1)) : undefined;
+    return app ? segments.slice(app) : undefined;
+  };
+
+  /**
+   * The route path of a route handler module relative to its project's `app` directory.
+   */
+  const routePath = (file: ts.SourceFile): string | undefined => {
+    const segments = appSegments(file);
+    return segments && routeFile.test(segments.at(-1) ?? "")
+      ? appRoutePath(segments.slice(0, -1))
+      : undefined;
+  };
+
+  /**
+   * The default-exported component of a module, as a declaration or an exported expression.
+   */
+  const defaultExport = (file: ts.SourceFile): ts.Node | undefined => {
+    for (const statement of file.statements) {
+      if (ts.isExportAssignment(statement) && !statement.isExportEquals)
+        return statement.expression;
+      const modifiers = ts.canHaveModifiers(statement) ? ts.getModifiers(statement) : undefined;
+      if (
+        ts.isFunctionDeclaration(statement) &&
+        modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) &&
+        modifiers.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword)
+      )
+        return statement;
+    }
+    return undefined;
   };
 
   /**
@@ -94,6 +129,16 @@ export function nextRules(c: TypeScriptContext): TypeScriptRule {
      */
     prepare() {
       for (const file of c.files) {
+        const segments = appSegments(file);
+        const boundary = segments && errorFile.test(segments.at(-1) ?? "") && defaultExport(file);
+        if (boundary)
+          // The convention, not an annotation, establishes the runtime-supplied props.
+          inputs.register(boundary, 0, {
+            module: "next",
+            exported: "error boundary",
+            members: ["reset", "retry"],
+            providers: [],
+          });
         const path = routePath(file);
         if (!path) continue;
         for (const [method, node, handler] of handlers(file)) {
@@ -116,6 +161,13 @@ export function nextRules(c: TypeScriptContext): TypeScriptRule {
           connectHandlers(c, entry, [handler], "nextjs-route-handler");
         }
       }
+    },
+
+    /**
+     * Calls to the recovery callbacks the runtime passes to an error boundary.
+     */
+    call(node) {
+      return inputs.call(node);
     },
   };
 }
