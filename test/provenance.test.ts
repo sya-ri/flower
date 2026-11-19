@@ -65,3 +65,27 @@ test("a source edit during analysis invalidates the capture instead of publishin
     /Inputs changed during analysis/,
   );
 });
+
+test("fragments larger than the engine's argument limit merge into the snapshot", async (t) => {
+  const root = await sourceWorkspace({ "main.ts": "export const value=1" });
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const adapter = createTypeScriptAdapter();
+  const count = 300_000;
+  const snapshot = await analyze(root, {
+    adapters: [
+      {
+        ...adapter,
+        /**
+         * Report as many diagnostics as a large workspace reports edges.
+         */
+        async analyze(context) {
+          const result = await adapter.analyze(context);
+          for (let index = 0; index < count; index++)
+            result.diagnostics.push({ code: "LARGE", message: String(index) });
+          return result;
+        },
+      },
+    ],
+  });
+  assert.equal(snapshot.diagnostics.filter((item) => item.code === "LARGE").length, count);
+});

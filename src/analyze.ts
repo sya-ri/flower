@@ -45,6 +45,13 @@ export interface AnalyzeOptions {
 }
 
 /**
+ * Append without spreading, since a large fragment exceeds the engine's argument limit.
+ */
+function append<T>(target: T[], items: readonly T[]) {
+  for (const item of items) target.push(item);
+}
+
+/**
  * Coordinate discovery, language adapters and protocol resolvers without web assumptions.
  */
 export async function analyze(root: string, options: AnalyzeOptions = {}): Promise<Snapshot> {
@@ -124,18 +131,18 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
       services: workspace.services,
       previous: { nodes: [...snapshot.nodes], edges: [...snapshot.edges] },
     });
-    snapshot.nodes.push(...fragment.nodes);
+    append(snapshot.nodes, fragment.nodes);
     applyNodeContexts(snapshot.nodes, fragment.nodeContexts);
     if (fragment.inputs) {
       if (!Array.isArray(fragment.inputs) || !fragment.inputs.every(validCapturedInput))
         throw new Error("Invalid analyzer input fingerprints");
       mergeCapturedInputs(snapshot.provenance!, fragment.inputs);
     }
-    snapshot.edges.push(...fragment.edges);
-    snapshot.diagnostics.push(...fragment.diagnostics);
-    snapshot.unresolved.push(...fragment.unresolved);
-    if (fragment.callBoundaries) snapshot.callBoundaries!.push(...fragment.callBoundaries);
-    requests.push(...fragment.requests);
+    append(snapshot.edges, fragment.edges);
+    append(snapshot.diagnostics, fragment.diagnostics);
+    append(snapshot.unresolved, fragment.unresolved);
+    if (fragment.callBoundaries) append(snapshot.callBoundaries!, fragment.callBoundaries);
+    append(requests, fragment.requests);
     for (const file of fragment.analyzedFiles) analyzed.add(file);
   }
   for (const file of workspace.files) {
