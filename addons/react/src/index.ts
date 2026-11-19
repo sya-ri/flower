@@ -6,6 +6,7 @@ import { reactContexts } from "./contexts.ts";
 import { reactState } from "./state.ts";
 import { reactRef, reactRefs } from "./refs.ts";
 import { reactHocs } from "./hocs.ts";
+import { reactNavigation } from "./navigation.ts";
 import {
   createTypeScriptAdapter,
   walk,
@@ -257,6 +258,9 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
     injectedProps,
   );
   const refs = reactRefs(c, props, api, components.targets);
+  const navigation = reactNavigation(c, hocs.routes, hocs.component, (node) =>
+    hocs.resolve(node, props.members),
+  );
 
   /**
    * Preserve potential callback execution and distinguish missing application targets from known hooks.
@@ -389,6 +393,7 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
      * Suppress generic gaps only for calls whose React origin was established during preparation.
      */
     call(node) {
+      navigation.call(node);
       const injected = hocs.resolve(node.expression, props.members);
       if (injected && props.connect(node, node.expression, "react-hoc-prop", injected)) return true;
       if (

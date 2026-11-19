@@ -1,0 +1,453 @@
+import ts from "typescript";
+import type { GraphNode } from "flower-code-analysis";
+import { walk, type TypeScriptContext } from "@flower-code-analysis/typescript";
+
+/**
+ * A React Router route element, whose path names a screen.
+ */
+type RouteSite = ts.JsxOpeningElement | ts.JsxSelfClosingElement;
+
+/**
+ * A screen registered by one route path.
+ */
+interface Screen {
+  /**
+   * Screen node in the graph.
+   */
+  node: GraphNode;
+  /**
+   * Route pattern segments the screen's path is matched against.
+   */
+  segments: string[];
+  /**
+   * Project that registers the route.
+   */
+  projectId: string;
+}
+
+/**
+ * A static path with the source node it is read from.
+ */
+interface PathValue {
+  /**
+   * Path text whose unknown parts are `{param}` placeholders.
+   */
+  text: string;
+  /**
+   * Source expression supplying the path.
+   */
+  node: ts.Node;
+}
+
+/**
+ * Route table entries and the member their path is read from.
+ */
+interface RouteTable {
+  /**
+   * Entry objects of the table.
+   */
+  objects: ts.ObjectLiteralExpression[];
+  /**
+   * Member holding each entry's path.
+   */
+  key: string;
+}
+
+/**
+ * A value a wrapper or route injects into a component's props.
+ */
+interface InjectedValue {
+  /**
+   * Graph node the injected value refers to.
+   */
+  target: GraphNode;
+}
+
+/**
+ * Modules exporting React Router's components and hooks.
+ */
+const routers = ["react-router", "react-router-dom"];
+
+/**
+ * Elements that navigate to the location in their `to` prop when rendered or followed.
+ */
+const navigationElements = ["Link", "NavLink", "Redirect", "Navigate"];
+
+/**
+ * Factories of the history object a router is given.
+ */
+const historyFactories = ["createBrowserHistory", "createHashHistory", "createMemoryHistory"];
+
+/**
+ * Pathname segments; the query and fragment do not select a route.
+ */
+function segments(path: string): string[] {
+  return path
+    .replace(/[?#].*$/, "")
+    .split("/")
+    .filter(Boolean);
+}
+
+/**
+ * Whether a route pattern ends in a wildcard that accepts any remaining path.
+ */
+function catchAll(route: readonly string[]): boolean {
+  const last = route.at(-1);
+  return !!last && (last.endsWith("*") || last === "(.*)" || /^:\w+(\(.*\))?\+$/.test(last));
+}
+
+/**
+ * Escape a literal for a regular expression.
+ */
+function escaped(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * The number of literal segments a route pattern shares with a path, or undefined when it does not
+ * match. Unknown path segments match route parameters and the literals they can take.
+ */
+function score(route: readonly string[], path: readonly string[]): number | undefined {
+  const [head, ...rest] = route;
+  if (head === undefined) return path.length ? undefined : 0;
+  const parameter = /^:\w+(\(.*\))?([?*+])?$/.exec(head);
+  if (head === "*" || head === "(.*)" || parameter?.[2] === "*") return 0;
+  // A literal followed by a wildcard, such as `/app*`, matches any rest starting with the literal.
+  if (!parameter && head.endsWith("*"))
+    return path[0]?.startsWith(head.slice(0, -1)) || path[0]?.includes("{param}") ? 0 : undefined;
+  if (parameter?.[2] === "+") return path.length ? 0 : undefined;
+  const [segment, ...remaining] = path;
+  if (parameter) {
+    const pattern = parameter[1] && new RegExp(`^${parameter[1]}$`);
+    const scores = [
+      segment !== undefined && (!pattern || segment.includes("{param}") || pattern.test(segment))
+        ? score(rest, remaining)
+        : undefined,
+      parameter[2] === "?" ? score(rest, path) : undefined,
+    ].filter((value) => value !== undefined);
+    return scores.length ? Math.max(...scores) : undefined;
+  }
+  if (segment === undefined) return;
+  if (segment === head) {
+    const value = score(rest, remaining);
+    return value === undefined ? undefined : value + 1;
+  }
+  return segment.includes("{param}") &&
+    new RegExp(`^${escaped(segment).replaceAll("\\{param\\}", ".*")}$`).test(head)
+    ? score(rest, remaining)
+    : undefined;
+}
+
+/**
+ * Connect React Router route paths to screen nodes, and history pushes, replacements, navigate
+ * calls, and link elements to the screens their locations match.
+ */
+export function reactNavigation(
+  c: TypeScriptContext,
+  routes: ReadonlyMap<RouteSite, readonly GraphNode[]>,
+  component: (node: ts.Expression) => GraphNode | undefined,
+  injected: (node: ts.Expression) => readonly InjectedValue[] | undefined,
+) {
+  let screens: Screen[] | undefined;
+
+  /**
+   * Whether a reference names one of a module's exports, directly or through a namespace import.
+   */
+  function api(node: ts.Expression, modules: readonly string[], names: readonly string[]): boolean {
+    const direct = c.imported(node);
+    if (direct && modules.includes(direct.module) && names.includes(direct.name)) return true;
+    if (!ts.isPropertyAccessExpression(node) || !names.includes(node.name.text)) return false;
+    const owner = c.imported(node.expression);
+    return !!owner && modules.includes(owner.module) && ["*", "default"].includes(owner.name);
+  }
+
+  /**
+   * A JSX attribute's value unless a later spread can replace it.
+   */
+  function attribute(site: RouteSite, name: string): ts.Expression | undefined {
+    for (const attr of [...site.attributes.properties].reverse()) {
+      if (ts.isJsxSpreadAttribute(attr)) return;
+      if (attr.name.getText() !== name) continue;
+      if (attr.initializer && ts.isStringLiteral(attr.initializer)) return attr.initializer;
+      return attr.initializer && ts.isJsxExpression(attr.initializer)
+        ? attr.initializer.expression
+        : undefined;
+    }
+  }
+
+  /**
+   * An object literal's property value by static name.
+   */
+  function property(node: ts.ObjectLiteralExpression, name: string): ts.Expression | undefined {
+    for (const member of [...node.properties].reverse()) {
+      if (ts.isSpreadAssignment(member)) return;
+      if (!member.name || member.name.getText().replace(/^["']|["']$/g, "") !== name) continue;
+      if (ts.isPropertyAssignment(member)) return member.initializer;
+      if (ts.isShorthandPropertyAssignment(member)) return member.name;
+      return;
+    }
+  }
+
+  /**
+   * A static string, reading enum members and constants through their literal types; unknown
+   * template parts become placeholders.
+   */
+  function text(node: ts.Node): string | undefined {
+    const type = c.type(node);
+    if (type?.isStringLiteral()) return type.value;
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) return text(node.expression);
+    if (ts.isTemplateExpression(node))
+      return (
+        node.head.text +
+        node.templateSpans
+          .map((span) => `${text(span.expression) ?? "{param}"}${span.literal.text}`)
+          .join("")
+      );
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const left = text(node.left),
+        right = text(node.right);
+      return left === undefined && right === undefined
+        ? undefined
+        : `${left ?? "{param}"}${right ?? "{param}"}`;
+    }
+    if (ts.isCallExpression(node) && node.arguments[0]) {
+      // generatePath fills a route pattern's parameters, which stay unknown here.
+      if (api(node.expression, routers, ["generatePath"])) {
+        const pattern = text(node.arguments[0]);
+        return pattern?.replace(/:\w+(\([^)]*\))?[?*+]?/g, "{param}");
+      }
+      // Replacing a literal part of a path, such as a parameter placeholder, keeps the rest.
+      const search = node.arguments[0];
+      if (
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === "replace" &&
+        ts.isStringLiteralLike(search) &&
+        node.arguments[1]
+      ) {
+        const receiver = text(node.expression.expression);
+        return receiver?.includes(search.text)
+          ? receiver.replace(search.text, text(node.arguments[1]) ?? "{param}")
+          : undefined;
+      }
+    }
+    return c.value(node);
+  }
+
+  /**
+   * Static paths an expression can take; a location object contributes its pathname.
+   */
+  function paths(node: ts.Expression): PathValue[] | undefined {
+    const direct = text(node);
+    if (direct !== undefined) return [{ text: direct, node }];
+    const found: PathValue[] = [];
+    for (const value of c.values(node) ?? []) {
+      if (value.absent) continue;
+      const item = value.node;
+      const elements = ts.isArrayLiteralExpression(item) ? item.elements : [item];
+      for (const element of elements) {
+        const pathname = ts.isObjectLiteralExpression(element) && property(element, "pathname");
+        const value = text(pathname || element);
+        if (value === undefined) return;
+        found.push({ text: value, node: element });
+      }
+    }
+    return found.length ? found : undefined;
+  }
+
+  /**
+   * Route table entries a route path is read from, such as `route.path` or `{ path } = route`.
+   */
+  function entries(path: ts.Expression): RouteTable | undefined {
+    let container: ts.Expression | undefined;
+    let key: string | undefined;
+    if (ts.isPropertyAccessExpression(path)) {
+      container = path.expression;
+      key = path.name.text;
+    } else {
+      const binding = c.binding(path);
+      if (
+        binding &&
+        ts.isBindingElement(binding) &&
+        !binding.dotDotDotToken &&
+        ts.isObjectBindingPattern(binding.parent) &&
+        ts.isVariableDeclaration(binding.parent.parent) &&
+        binding.parent.parent.initializer
+      ) {
+        container = binding.parent.parent.initializer;
+        key = (binding.propertyName ?? binding.name).getText();
+      }
+    }
+    if (!container || !key) return;
+    const values = c.values(container);
+    if (!values?.length) return;
+    const objects = values.filter((value) => !value.absent).map((value) => value.node);
+    return objects.length && objects.every(ts.isObjectLiteralExpression)
+      ? { objects, key }
+      : undefined;
+  }
+
+  /**
+   * Register one screen per route path, connected to the component that route renders.
+   */
+  function screen(path: PathValue, site: RouteSite, components: readonly GraphNode[]) {
+    const node = c.addNode("screen", path.text, path.node, {
+      runtime: "browser",
+      layer: "client",
+      properties: { framework: "react-router", routePath: path.text },
+    });
+    for (const target of components)
+      c.addEdge(node, target, site, "reference", "inferred", "react-router-screen");
+    screens!.push({ node, segments: segments(path.text), projectId: c.source(site).projectId });
+  }
+
+  /**
+   * Screens are indexed once source flow is available, then rendered navigation elements are read.
+   */
+  function settle(): Screen[] {
+    if (screens) return screens;
+    screens = [];
+    for (const [site, components] of routes) {
+      const path = attribute(site, "path");
+      if (!path) continue;
+      // A route table entry pairs its path with the component listed beside it.
+      const table = entries(path);
+      if (table) {
+        for (const entry of table.objects) {
+          const value = property(entry, table.key);
+          const listed = property(entry, "component");
+          const target = listed && component(listed);
+          for (const found of (value && paths(value)) ?? [])
+            screen(found, site, target ? [target] : []);
+        }
+        continue;
+      }
+      for (const found of paths(path) ?? []) screen(found, site, components);
+    }
+    for (const file of c.files)
+      walk(file, (node) => {
+        if (
+          (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+          !ts.isJsxNamespacedName(node.tagName) &&
+          api(node.tagName, routers, navigationElements)
+        )
+          navigate(node, attribute(node, "to"));
+      });
+    return screens;
+  }
+
+  /**
+   * Values whose provenance is a router's history object.
+   */
+  function history(receiver: ts.Expression): boolean {
+    const type = c.type(receiver);
+    const symbol = type?.aliasSymbol ?? type?.getSymbol();
+    if (symbol?.name === "Array") return false;
+    const declared = symbol?.declarations?.[0];
+    if (
+      symbol?.name === "History" &&
+      declared &&
+      ["history", "@types/history"].includes(c.declarationProvider(declared)?.name ?? "")
+    )
+      return true;
+    return !!c
+      .values(receiver)
+      ?.some(
+        (value) =>
+          !value.absent &&
+          ((value.target?.properties?.libraryExport === "RouteComponentProps.history" &&
+            routers.includes(String(value.target.properties.libraryModule))) ||
+            (ts.isCallExpression(value.node) &&
+              (api(value.node.expression, routers, ["useHistory"]) ||
+                api(value.node.expression, ["history"], historyFactories)))),
+      );
+  }
+
+  /**
+   * A function returned by the router's navigate hook.
+   */
+  function navigator(callee: ts.Expression): boolean {
+    const binding = ts.isIdentifier(callee) ? c.binding(callee) : undefined;
+    return (
+      !!binding &&
+      ts.isVariableDeclaration(binding) &&
+      !!binding.initializer &&
+      ts.isCallExpression(binding.initializer) &&
+      api(binding.initializer.expression, routers, ["useNavigate"])
+    );
+  }
+
+  /**
+   * Link a navigation to the most specific screens its location matches, preferring the
+   * navigating project's own screens.
+   */
+  function navigate(site: ts.Node, location: ts.Expression | undefined) {
+    const all = settle();
+    if (!all.length || !location) return;
+    const found = paths(location);
+    /**
+     * Record a navigation whose destination screen is not established.
+     */
+    const unresolved = (reason: string) =>
+      c.fragment.unresolved.push({
+        from: c.owner(site).id,
+        ...c.location(location),
+        expression: location.getText().slice(0, 180),
+        reason,
+      });
+    // A location made only of unknown parts could name any screen.
+    if (!found || found.some(({ text }) => segments(text).every((part) => part === "{param}")))
+      return unresolved("dynamic-navigation");
+    for (const { text } of found) {
+      const path = segments(text);
+      const matches = all
+        .map((screen) => ({
+          screen,
+          score: /^(\/|\{param\})/.test(text) ? score(screen.segments, path) : undefined,
+        }))
+        .filter((match) => match.score !== undefined);
+      // A catch-all route only renders paths that no specific route names, which are usually
+      // screens of another application, so it is not taken as the destination.
+      const candidates = matches.filter((match) => !catchAll(match.screen.segments));
+      const best = Math.max(...candidates.map((match) => match.score!));
+      const ranked = candidates.filter((match) => match.score === best);
+      const own = ranked.filter((match) => match.screen.projectId === c.source(site).projectId);
+      const targets = own.length ? own : ranked;
+      if (!targets.length) {
+        unresolved("navigation-not-found");
+        continue;
+      }
+      for (const { screen } of targets)
+        c.addEdge(
+          c.owner(site),
+          screen.node,
+          site,
+          "navigation",
+          "inferred",
+          "react-router-navigation",
+        );
+    }
+  }
+
+  return {
+    /**
+     * History pushes and replacements, and calls of a navigate function, reach matching screens.
+     */
+    call(node: ts.CallExpression) {
+      settle();
+      const callee = node.expression;
+      if (
+        (ts.isPropertyAccessExpression(callee) &&
+          ["push", "replace"].includes(callee.name.text) &&
+          (history(callee.expression) ||
+            // A wrapper such as withRouter or a Route injects the history these methods belong to.
+            !!injected(callee)?.some(
+              ({ target }) =>
+                ["history", "@types/history"].includes(String(target.properties?.libraryModule)) &&
+                String(target.properties?.libraryExport).startsWith("History."),
+            ))) ||
+        navigator(callee)
+      )
+        navigate(node, node.arguments[0]);
+    },
+  };
+}

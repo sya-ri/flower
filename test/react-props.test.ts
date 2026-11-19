@@ -509,7 +509,7 @@ import { Frame } from "./hoc.ts";
 import errors from "./errors.tsx";
 function reset() { return { type: "reset" }; }
 class Page extends React.Component {
-  componentDidMount() { this.props.history.push("/next"); this.props.leave(); }
+  componentDidMount() { this.props.history.push("/other"); this.props.leave(); }
   render() { const { clear } = this.props; clear(); return null; }
 }
 const Handled = errors(Page, () => ({}), reset);

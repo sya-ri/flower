@@ -148,7 +148,7 @@ Enable `--suffix-match` or the fourth argument of `createHttpResolver` to inspec
 | `typescript`   | TypeScript / JavaScript functions, methods, import references, function callbacks, syntax metrics, and package scopes             |
 | `python`       | Python AST symbols, source scopes, and syntax metrics                                                                             |
 | `jsx`          | JSX / TSX component and callback references                                                                                       |
-| `react`        | Imported React hooks, immutable state setters, reducers, effects, and returned callback references                                |
+| `react`        | Imported React hooks, immutable state setters, reducers, effects, returned callback references, and React Router screens          |
 | `fastapi`      | FastAPI routers, route prefixes, handlers, and injected dependencies                                                              |
 | `sqlmodel`     | SQLModel table declarations and model reads / writes                                                                              |
 | `sqlalchemy`   | SQLAlchemy table declarations and query model references                                                                          |
@@ -201,6 +201,8 @@ Captured Better Auth provider-map plugins retain SDK methods and earlier source 
 Their standalone executables select the framework's installed declaration packages automatically. Use `--dependency-root /path/to/dependency-cache` when analyzing a separate clean checkout. Runtime dependency files and package scripts are not executed. Callback bodies also invoked by application code retain `mixed-runtime-callback-input` gaps until both input sources can be established.
 
 React follows callback props and nested action objects across captured JSX usages, immutable aliases, prop defaults, ordered spreads, `memo` / `forwardRef` wrappers, and captured literal `lazy` imports, including named mappings and rejection fallbacks. Unknown overrides and reassigned aliases remain unresolved. Bindings are attached to their supplying caller, so shared components do not connect unrelated screens to each other's APIs. Hook-returned setters and dispatch functions keep explicit React boundaries and known reducer references; custom hooks can retain captured `useCallback` return bodies.
+
+React Router `<Route>` paths become `screen` nodes connected to the components they render; a route table entry pairs its path with the `component` beside it. History `push` / `replace` calls, `useNavigate` functions, and `Link`, `NavLink`, `Redirect`, and `Navigate` elements add `navigation` edges to the most specific screens their locations match, preferring screens of the navigating project. Paths read enum members and constants through their literal types, and `generatePath` or a literal `replace` keeps the rest of a route pattern. Catch-all routes are not taken as destinations. Locations without a known path stay `dynamic-navigation`, and paths no screen matches stay `navigation-not-found`.
 
 Literal imports stored in `useState` can retain their captured component and forwarded callback props. Lazy initializers, direct updates, and previous-state identity returns contribute possible values. Unknown updater results and escaping setters preserve gaps; runtime object guards are required to exclude primitive states before reading component fields.
 

@@ -1,4 +1,5 @@
 import ts from "typescript";
+import type { GraphNode } from "flower-code-analysis";
 import { walk, type TypeScriptContext } from "@flower-code-analysis/typescript";
 import { completeFactoryReturns } from "@flower-code-analysis/typescript/rules";
 import {
@@ -541,6 +542,11 @@ export function reactHocs(c: TypeScriptContext) {
   }
 
   /**
+   * Components each React Router route renders, directly or through a render function.
+   */
+  const routes = new Map<ts.JsxOpeningElement | ts.JsxSelfClosingElement, GraphNode[]>();
+
+  /**
    * Keep library signatures as runtime boundaries with the same evidence model as other React values.
    */
   function boundary(node: ts.Node, module: string, exported: string) {
@@ -654,8 +660,10 @@ export function reactHocs(c: TypeScriptContext) {
         [{ kind: "withRouter", origin: site }, ...wrapped.chain],
       ]);
       const target = classComponentTarget(c, wrapped.component) ?? c.target(wrapped.component);
-      if (target)
+      if (target) {
         c.addEdge(c.owner(site), target, site, "reference", "inferred", "react-router-component");
+        routes.set(site, [...(routes.get(site) ?? []), target]);
+      }
       routerInputs(site);
       return;
     }
@@ -748,6 +756,14 @@ export function reactHocs(c: TypeScriptContext) {
   }
 
   return {
+    routes,
+    /**
+     * The component a route table lists, through the wrappers that describe it.
+     */
+    component(node: ts.Expression) {
+      const wrapped = describe(node);
+      return wrapped && (classComponentTarget(c, wrapped.component) ?? c.target(wrapped.component));
+    },
     /**
      * Index captured registrations and avoid treating a nested wrapper as a second independent mount.
      */
@@ -822,7 +838,7 @@ export function reactHocs(c: TypeScriptContext) {
             [{ kind: "withRouter", origin: route }, ...wrapped.chain],
           ]);
           const target = classComponentTarget(c, wrapped.component) ?? c.target(wrapped.component);
-          if (target)
+          if (target) {
             c.addEdge(
               c.owner(site),
               target,
@@ -831,6 +847,8 @@ export function reactHocs(c: TypeScriptContext) {
               "inferred",
               "react-router-component",
             );
+            routes.set(route, [...(routes.get(route) ?? []), target]);
+          }
         }
       }
     },
