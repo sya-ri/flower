@@ -246,16 +246,21 @@ test("function literals passed to a library call receive the callbacks its own t
 
 test("library wrappers typed as the function they wrap return a library callable", async (t) => {
   const provider = await sourceWorkspace({
-    "index.d.ts": `declare module 'timing'{export function delay<F extends(...args:any[])=>any>(fn:F,wait?:number):F&{clear():void};export function lookup<T>(key:string):T}`,
+    "index.d.ts": `declare module 'timing'{export function delay<F extends(...args:any[])=>any>(fn:F,wait?:number):F&{clear():void};export function lookup<T>(key:string):T}
+declare module 'pause'{namespace wrap{const pause:typeof wrap}function wrap<A extends Function>(f:A,wait?:number):A&{clear():void}&{flush():void};export=wrap}`,
   });
   const root = await sourceWorkspace({
-    "package.json": JSON.stringify({ name: "application", dependencies: { timing: "1.0.0" } }),
+    "package.json": JSON.stringify({
+      name: "application",
+      dependencies: { pause: "1.0.0", timing: "1.0.0" },
+    }),
     "main.ts": `import{delay,lookup}from'timing';
 export class Manager{run:(value:number)=>void;constructor(wait:number){this.run=delay((value:number)=>{},wait)}start(){this.run(0)}}
 export class Swapped{run:(value:number)=>void;constructor(wait:number){this.run=delay((value:number)=>{},wait)}start(){this.run(0)}swap(other:(value:number)=>void){this.run=other}}
 export function local(){const go=delay((value:string)=>{},10);go('a');const found=lookup<()=>void>('key');found()}
 export class Base{run:(value:number)=>void;constructor(wait:number){this.run=delay((value:number)=>{},wait)}start(){this.run(0)}}
-export class Derived extends Base{swap(other:(value:number)=>void){this.run=other}}`,
+export class Derived extends Base{swap(other:(value:number)=>void){this.run=other}}
+import{pause}from'pause';export class Scroll{sync:(x:number)=>void;constructor(){this.sync=pause((x:number)=>{},5)}go(){this.sync(1)}}`,
   });
   t.after(async () => {
     await rm(root, { recursive: true, force: true });
@@ -281,4 +286,5 @@ export class Derived extends Base{swap(other:(value:number)=>void){this.run=othe
     snapshot.nodes.filter((node) => node.label === "timing::delay returned callable").length,
     2,
   );
+  assert.ok(snapshot.nodes.some((node) => node.label === "pause::pause returned callable"));
 });

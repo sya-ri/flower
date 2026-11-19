@@ -324,7 +324,10 @@ export function libraryValueTarget(
    */
   function wraps(call: ts.Node): boolean {
     if (!ts.isCallExpression(call)) return false;
-    const callee = c.declaration(call.expression);
+    // A single call signature also names the function behind an alias such as `const f: typeof fn`.
+    const signatures = c.type(call.expression)?.getCallSignatures();
+    const callee =
+      signatures?.length === 1 ? signatures[0].getDeclaration() : c.declaration(call.expression);
     if (!callee || !ts.isFunctionLike(callee) || !callee.type || !callee.typeParameters)
       return false;
     const names = new Set(callee.typeParameters.map((parameter) => parameter.name.text));
