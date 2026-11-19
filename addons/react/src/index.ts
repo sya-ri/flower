@@ -302,6 +302,10 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
         const injected = hocs.resolve(node, props.members);
         if (injected?.length)
           return injected.map((value) => ({ node, target: value.target, origin: value.origin }));
+        // Direct prop calls connect through the call hook; other reads receive the supplied values.
+        const callee = ts.isCallExpression(node.parent) && node.parent.expression === node;
+        const supplied = !callee && props.supplied(node);
+        if (supplied && supplied.length) return supplied;
       }
       const declaration = c.binding(node);
       const tuple =

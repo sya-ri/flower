@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import { analyze, trace } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
+import { createNpmTypesAdapter } from "../addons/npm-types/src/index.ts";
 import { reactRules } from "../addons/react/src/index.ts";
 import { jsxRules, jsxExtensions } from "../addons/jsx/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
@@ -733,4 +734,64 @@ export default connect(null, mapDispatchToProps)(Panel);
   );
   const finish = snapshot.nodes.find((node) => node.label === "finish")!;
   assert.ok(snapshot.edges.some((edge) => edge.line === 5 && edge.to === finish.id));
+});
+
+test("omitted callback props fall back to the defaults their component supplies", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": [
+      "function core(){return 1}",
+      "function custom(){return 2}",
+      "function List({make}:{make?:()=>number}){const build=make??core;return <button onClick={()=>build()}/>}",
+      "function Row({check}:{check?:()=>boolean}){return <button onClick={()=>(check||(()=>true))()}/>}",
+      "export function Screen(){return <><List/><List make={custom}/><Row/></>}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.line}:${item.expression}`),
+    [],
+  );
+  const called = snapshot.edges
+    .filter((edge) => edge.line === 3 && edge.kind === "callback")
+    .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)!.label);
+  assert.ok(
+    ["core", "custom"].every((name) => called.includes(name)),
+    called.join(", "),
+  );
+});
+
+test("function children and props forwarded into hooks keep the callbacks JSX usages supply", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({ name: "app", dependencies: { react: "19.0.0" } }),
+    "node_modules/react/package.json": JSON.stringify({
+      name: "react",
+      version: "19.0.0",
+      types: "index.d.ts",
+    }),
+    "node_modules/react/index.d.ts":
+      "export declare function useRef<T>(value:T):{current:T};export declare function useCallback<T>(callback:T,deps:unknown[]):T;",
+    "hook.tsx":
+      "import {useRef,useCallback} from 'react';export const useLatest=({onChange}:{onChange:(value:number)=>void})=>{const latest=useRef(onChange);latest.current=onChange;return useCallback((value:number)=>latest.current(value),[])};",
+    "main.tsx": [
+      "import {useLatest} from './hook.tsx';",
+      "function save(value:number){}",
+      "function Field({onChange}:{onChange:(value:number)=>void}){const change=useLatest({onChange});return <button onClick={()=>change(1)}/>}",
+      "function List({children}:{children?:(item:{onChange:(value:number)=>void})=>unknown}){return <div>{children?.({onChange:(value)=>save(value)})}</div>}",
+      "export function Screen(){return <><List>{({onChange})=><Field onChange={onChange}/>}</List><List/></>}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createNpmTypesAdapter(["react"], undefined, [jsxRules, reactRules])],
+  });
+  // The second List omits its children, which does not hide the first usage's render function.
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.file}:${item.expression}`),
+    [],
+  );
+  const save = snapshot.nodes.find((node) => node.label === "save")!;
+  assert.ok(snapshot.edges.some((edge) => edge.to === save.id && edge.file === "main.tsx"));
 });

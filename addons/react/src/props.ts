@@ -224,6 +224,13 @@ export function reactProps(
       ts.isElementAccessExpression(node)
     )
       return inputValue(node.expression, seen);
+    // `prop ?? fallback` still calls the supplied prop whenever a caller passes one.
+    if (
+      ts.isBinaryExpression(node) &&
+      (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
+        node.operatorToken.kind === ts.SyntaxKind.BarBarToken)
+    )
+      return inputValue(node.left, seen);
     const declaration = c.binding(node);
     if (
       declaration &&
@@ -317,6 +324,17 @@ export function reactProps(
         return bind(values.map((value) => ({ ...value, missing: false })));
       }
       if (index !== 0 || !path.length) return;
+      if (key === "children" && ts.isJsxOpeningElement(caller) && ts.isJsxElement(caller.parent)) {
+        // Element children replace a `children` attribute; one expression child is the value itself.
+        const body = caller.parent.children.filter(
+          (child) => !ts.isJsxText(child) || !child.containsOnlyTriviaWhiteSpaces,
+        );
+        if (body.length) {
+          const [only] = body;
+          if (body.length > 1 || !ts.isJsxExpression(only) || !only.expression) return;
+          return bind(field(only.expression, tail, visited, fallback));
+        }
+      }
       for (const attribute of [...caller.attributes.properties].reverse()) {
         if (ts.isJsxAttribute(attribute) && attribute.name.getText() === key) {
           const value = attribute.initializer;
@@ -513,7 +531,8 @@ export function reactProps(
    * Resolve source functions, supported React callable returns, and callback forwarding chains.
    */
   function targets(node: ts.Node, seen: Set<string>): ReactTarget[] | undefined {
-    const identity = `value:${c.location(node).file}:${node.getStart()}`;
+    // An operand can start where its enclosing expression starts, so the span and kind identify it.
+    const identity = `value:${c.location(node).file}:${node.getStart()}:${node.end}:${node.kind}`;
     if (seen.has(identity)) return;
     const visited = new Set([...seen, identity]);
     const type = c.type(node);
@@ -522,6 +541,19 @@ export function reactProps(
       const yes = targets(node.whenTrue, visited),
         no = targets(node.whenFalse, visited);
       return yes && no ? [...yes, ...no] : undefined;
+    }
+    if (
+      ts.isBinaryExpression(node) &&
+      (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
+        node.operatorToken.kind === ts.SyntaxKind.BarBarToken)
+    ) {
+      // A fallback runs only when the left operand may be omitted; callables themselves are truthy.
+      const left = targets(node.left, visited);
+      if (!left) return;
+      const present = left.filter((item) => !item.target.properties?.valueAbsent);
+      if (present.length === left.length) return left;
+      const right = targets(node.right, visited);
+      return right && [...present, ...right];
     }
     const target = c.target(node);
     if (target) return [{ target }];
@@ -625,6 +657,30 @@ export function reactProps(
      */
     resolve(node: ts.Node) {
       return targets(node, new Set());
+    },
+    /**
+     * Callables a component's JSX usages supply to one of its props, as flow values so hooks and
+     * refs receiving the prop keep the supplied implementations; omissions stay absent values.
+     * Components with source call sites are left to ordinary parameter flow, which keeps the
+     * supplied expressions.
+     */
+    supplied(node: ts.Node) {
+      if (!ts.isIdentifier(node) || !inputValue(node)) return;
+      const declaration = c.binding(node);
+      const container =
+        declaration && ts.isBindingElement(declaration)
+          ? bindingSource(declaration)?.container
+          : declaration;
+      const owner = container && ts.isParameter(container) ? c.target(container.parent) : undefined;
+      const callers = owner && uses.get(owner.id);
+      if (!callers?.every((caller) => !ts.isCallExpression(caller) && !ts.isNewExpression(caller)))
+        return;
+      const values = targets(node, new Set());
+      return values?.map((value) =>
+        value.target.properties?.valueAbsent
+          ? { node, absent: true }
+          : { node, target: value.target, origin: value.origin },
+      );
     },
     /**
      * Recover source members from a known object, including imperative handle factories.
@@ -767,7 +823,12 @@ export function reactProps(
             : classTarget
               ? [classTarget]
               : component(value);
-          const candidates = resolved || targets(value, new Set())?.map((item) => item.target);
+          // An omitted optional callback invokes nothing, so it does not hide the supplied ones.
+          const candidates =
+            resolved ||
+            targets(value, new Set())
+              ?.map((item) => item.target)
+              .filter((target) => !target.properties?.valueAbsent);
           if (
             !candidates?.length ||
             candidates.some(
