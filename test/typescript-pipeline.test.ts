@@ -46,3 +46,43 @@ test("deep typed pipelines retain library targets and call references across a s
   );
   assert.deepEqual(snapshot.unresolved, []);
 });
+
+/**
+ * Synthetic task SDK whose producers and instance methods are selected declarations.
+ */
+async function taskWorkspace(files: Record<string, string>) {
+  const root = await sourceWorkspace({
+    "package.json": '{"type":"module","dependencies":{"task-sdk":"1.0.0"}}',
+    "node_modules/task-sdk/package.json":
+      '{"name":"task-sdk","type":"module","types":"index.d.ts"}',
+    "node_modules/task-sdk/index.d.ts": `
+      export interface Task { pipe(stage: (value: Task) => Task): Task; }
+      export declare function of(value: number): Task;
+      export declare function step(value: Task): Task;
+    `,
+    ...files,
+  });
+  const declarations = [
+    { name: "task-sdk", root: join(root, "node_modules/task-sdk"), files: ["index.d.ts"] },
+  ];
+  return { root, adapters: [createTypeScriptAdapter([], undefined, [], declarations)] };
+}
+
+test("library methods accept alternatives from different producers of one package", async (t) => {
+  const { root, adapters } = await taskWorkspace({
+    "app.ts": `import { of, step, type Task } from "task-sdk";
+      const pick = (flag: boolean) => (pair: { live: Task; stub: Task }): Task => (flag ? pair.stub : pair.live);
+      export function run(flag: boolean) { return pick(flag)({ live: of(1).pipe(step), stub: of(2) }).pipe(step); }`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters });
+  const run = snapshot.nodes.find((node) => node.label === "run")!;
+  assert.deepEqual(snapshot.unresolved, []);
+  assert.ok(
+    snapshot.edges.some(
+      (edge) =>
+        edge.from === run.id &&
+        snapshot.nodes.find((node) => node.id === edge.to)?.label === "task-sdk::Task.pipe",
+    ),
+  );
+});

@@ -15,6 +15,27 @@ interface LibraryValue {
    * Captured source occurrence that produced the value.
    */
   expression: ts.Node;
+
+  /**
+   * Alternatives come from different producers of one package, so no single producer is known.
+   */
+  mixed?: boolean;
+}
+
+/**
+ * Merge alternative origins: one producer stays exact, while several producers of one package
+ * still establish package ownership without naming a single producer.
+ */
+function combine(items: (LibraryValue | undefined)[]): LibraryValue | undefined {
+  const [first] = items;
+  if (!first || items.some((item) => !item)) return;
+  if (items.every((item) => item!.dependency.id === first.dependency.id && !item!.mixed))
+    return first;
+  const module = first.dependency.properties?.libraryModule;
+  return module !== undefined &&
+    items.every((item) => item!.dependency.properties?.libraryModule === module)
+    ? { ...first, mixed: true }
+    : undefined;
 }
 
 /**
@@ -114,11 +135,8 @@ export function libraryValueTarget(
         ts.isAwaitExpression(value)
       )
         return origin(value.expression, seen);
-      if (ts.isConditionalExpression(value)) {
-        const yes = origin(value.whenTrue, seen);
-        const no = origin(value.whenFalse, seen);
-        return yes && no && yes.dependency.id === no.dependency.id ? yes : undefined;
-      }
+      if (ts.isConditionalExpression(value))
+        return combine([origin(value.whenTrue, seen), origin(value.whenFalse, seen)]);
       if (ts.isCallExpression(value) || ts.isNewExpression(value)) {
         const candidate = c.libraryTarget(value.expression);
         const nativeResolvers =
@@ -138,11 +156,8 @@ export function libraryValueTarget(
               ? { dependency: item.target, expression: item.node }
               : origin(item.node, seen),
           );
-        if (
-          origins?.length &&
-          origins.every((item) => item && item.dependency.id === origins[0]?.dependency.id)
-        )
-          return origins[0];
+        const combined = origins && combine(origins);
+        if (combined) return combined;
         return origin(value.expression, seen);
       }
       const declaration = c.binding(value);
@@ -163,11 +178,8 @@ export function libraryValueTarget(
               ? { dependency: item.target, expression: item.node }
               : origin(item.node, seen),
           );
-        if (
-          origins?.length &&
-          origins.every((item) => item && item.dependency.id === origins[0]?.dependency.id)
-        )
-          return origins[0];
+        const combined = origins && combine(origins);
+        if (combined) return combined;
       }
       if (ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value))
         return origin(value.expression, seen);
@@ -224,6 +236,8 @@ export function libraryValueTarget(
       ? (declaration.name as ts.Identifier).text
       : undefined;
   if (value && !ownedMethod && !memberName) {
+    // A returned callable is named by its producer, which mixed alternatives cannot supply.
+    if (value.mixed) return;
     const location = c.location(value.expression);
     const module = String(value.dependency.properties?.libraryModule);
     const exportName = String(value.dependency.properties?.libraryExport);
