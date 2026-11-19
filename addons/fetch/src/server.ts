@@ -48,9 +48,11 @@ interface Contract {
   pathProperty: string;
 
   /**
-   * Explicit member-access pattern describing the service and operation behind a runtime address.
+   * Explicit member-access patterns describing the service and operation behind a runtime address.
+   * A pattern without `{operation}` names a service's base URL, and the path appended to it
+   * identifies the operation.
    */
-  pathFrom?: string;
+  pathFrom?: string | string[];
 
   /**
    * Known verb of this call when it is fixed by the SDK contract.
@@ -91,11 +93,14 @@ function contracts(input: unknown): Contract[] {
         text(item.export) &&
         (item.pathFrom === undefined
           ? text(item.serviceProperty)
-          : typeof item.pathFrom === "string" &&
-            /^\*\.(?:[\w$]+\.|\{(?:service|operation)\}\.)*[\w$}{]+$/.test(item.pathFrom) &&
-            item.pathFrom.split(".").filter((part: string) => part === "{service}").length === 1 &&
-            item.pathFrom.split(".").filter((part: string) => part === "{operation}").length ===
-              1) &&
+          : (Array.isArray(item.pathFrom) ? item.pathFrom : [item.pathFrom]).length > 0 &&
+            (Array.isArray(item.pathFrom) ? item.pathFrom : [item.pathFrom]).every(
+              (pattern: unknown) =>
+                typeof pattern === "string" &&
+                /^\*\.(?:[\w$]+\.|\{(?:service|operation)\}\.)*[\w$}{]+$/.test(pattern) &&
+                pattern.split(".").filter((part) => part === "{service}").length === 1 &&
+                pattern.split(".").filter((part) => part === "{operation}").length <= 1,
+            )) &&
         text(item.pathProperty) &&
         (item.member === undefined || text(item.member)) &&
         (item.argument === undefined ||
@@ -118,30 +123,151 @@ function contracts(input: unknown): Contract[] {
 }
 
 /**
+ * A configured path read from a request option, with the text appended after it.
+ */
+interface ConfiguredPath {
+  /**
+   * The member access or alias that supplies the configured value.
+   */
+  path: ts.Expression;
+  /**
+   * Static text appended to the configured value, where unknown values read `{param}`.
+   */
+  suffix: string;
+}
+
+/**
+ * Filling a placeholder or appending a sub-path keeps the configured operation, as in
+ * `paths.item.replace(":id", id)` and `` `${paths.items}/${id}` ``.
+ */
+function configuredPath(c: TypeScriptContext, node: ts.Expression): ConfiguredPath {
+  const value = requestExpression(c, node);
+  /**
+   * Static text of an appended operand.
+   */
+  const text = (operand: ts.Expression) => c.value(operand) ?? "{param}";
+  if (
+    ts.isCallExpression(value) &&
+    ts.isPropertyAccessExpression(value.expression) &&
+    ["replace", "replaceAll"].includes(value.expression.name.text) &&
+    value.arguments.length === 2 &&
+    c.value(value.arguments[0]) !== undefined
+  )
+    return configuredPath(c, value.expression.expression);
+  if (
+    ts.isTemplateExpression(value) &&
+    !value.head.text &&
+    (/^[/?#]/.test(value.templateSpans[0].literal.text) ||
+      (value.templateSpans.length === 1 && !value.templateSpans[0].literal.text))
+  ) {
+    const [first, ...rest] = value.templateSpans;
+    const inner = configuredPath(c, first.expression);
+    return {
+      path: inner.path,
+      suffix:
+        inner.suffix +
+        first.literal.text +
+        rest.map((span) => text(span.expression) + span.literal.text).join(""),
+    };
+  }
+  if (ts.isBinaryExpression(value) && value.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    // Concatenation associates left, so the configured path is the leftmost operand.
+    const operands: ts.Expression[] = [];
+    let first: ts.Expression = value;
+    while (ts.isBinaryExpression(first) && first.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      operands.unshift(first.right);
+      first = first.left;
+    }
+    const [next] = operands;
+    const head = ts.isTemplateExpression(next) ? next.head.text : c.value(next);
+    if (head && /^[/?#]/.test(head)) {
+      const inner = configuredPath(c, first);
+      return { path: inner.path, suffix: inner.suffix + operands.map(text).join("") };
+    }
+  }
+  return { path: value, suffix: "" };
+}
+
+/**
+ * The receiver a destructured name reads from, with the member keys it selects on the way.
+ * Parameters end the walk, because their caller supplies the root object.
+ */
+function destructured(
+  declaration: ts.BindingElement,
+  parts: string[],
+): ts.Expression | ts.ParameterDeclaration | undefined {
+  let element: ts.BindingElement = declaration;
+  for (;;) {
+    const key = element.propertyName ?? element.name;
+    if (element.dotDotDotToken || !ts.isObjectBindingPattern(element.parent)) return;
+    if (!ts.isIdentifier(key) && !ts.isStringLiteralLike(key)) return;
+    parts.unshift(key.text);
+    const container = element.parent.parent;
+    if (ts.isBindingElement(container)) {
+      element = container;
+      continue;
+    }
+    if (ts.isParameter(container)) return container;
+    return ts.isVariableDeclaration(container) &&
+      ts.isVariableDeclarationList(container.parent) &&
+      container.parent.flags & ts.NodeFlags.Const
+      ? container.initializer
+      : undefined;
+  }
+}
+
+/**
  * Extract logical names from syntax without reading the object storing the actual endpoint.
  */
-function logicalDestination(c: TypeScriptContext, node: ts.Expression, pattern: string) {
+function logicalDestination(
+  c: TypeScriptContext,
+  node: ts.Expression,
+  patterns: readonly string[],
+) {
   const parts: string[] = [];
-  let base = requestExpression(c, node);
-  while (ts.isPropertyAccessExpression(base) || ts.isElementAccessExpression(base)) {
-    const key = ts.isPropertyAccessExpression(base)
-      ? base.name.text
-      : c.value(base.argumentExpression);
-    if (!key || !/^[\w$-]+$/.test(key)) return;
-    parts.unshift(key);
-    base = base.expression;
+  const { path, suffix } = configuredPath(c, node);
+  let base = path;
+  const seen = new Set<ts.Node>();
+  for (;;) {
+    if (seen.has(base)) return;
+    seen.add(base);
+    while (ts.isPropertyAccessExpression(base) || ts.isElementAccessExpression(base)) {
+      const key = ts.isPropertyAccessExpression(base)
+        ? base.name.text
+        : c.value(base.argumentExpression);
+      if (!key || !/^[\w$-]+$/.test(key)) return;
+      parts.unshift(key);
+      base = base.expression;
+    }
+    if (!ts.isIdentifier(base)) break;
+    // Constant aliases and destructuring keep reading the same configured object.
+    const declaration = c.binding(base);
+    if (declaration && ts.isBindingElement(declaration)) {
+      const source = destructured(declaration, parts);
+      if (!source) return;
+      if (ts.isParameter(source)) break;
+      base = requestExpression(c, source);
+      continue;
+    }
+    const resolved = requestExpression(c, base);
+    if (resolved === base) break;
+    base = resolved;
   }
   if (!ts.isIdentifier(base) && base.kind !== ts.SyntaxKind.ThisKeyword) return;
-  const keys = pattern.split(".").slice(1);
-  if (
-    keys.length !== parts.length ||
-    keys.some((key, index) => !key.startsWith("{") && key !== parts[index])
-  )
-    return;
-  return {
-    service: parts[keys.indexOf("{service}")],
-    operation: parts[keys.indexOf("{operation}")],
-  };
+  for (const pattern of patterns) {
+    const keys = pattern.split(".").slice(1);
+    if (
+      keys.length !== parts.length ||
+      keys.some((key, index) => !key.startsWith("{") && key !== parts[index])
+    )
+      continue;
+    const operation = keys.indexOf("{operation}");
+    return {
+      service: parts[keys.indexOf("{service}")],
+      // A base URL is identified by the path appended to it, without its query or fragment.
+      operation: operation >= 0 ? parts[operation] : suffix.split(/[?#]/)[0] || "/",
+    };
+  }
 }
 
 /**
@@ -157,6 +283,21 @@ function option(
   if (!ts.isObjectLiteralExpression(node)) return null;
   for (let index = node.properties.length - 1; index >= 0; index--) {
     const property = node.properties[index];
+    if (ts.isSpreadAssignment(property)) {
+      // `flag && { … }` and literal alternatives only name the keys their objects declare.
+      const spread = requestExpression(c, property.expression);
+      const guarded =
+        ts.isBinaryExpression(spread) &&
+        spread.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken;
+      const objects = guarded
+        ? [spread.right]
+        : ts.isConditionalExpression(spread)
+          ? [spread.whenTrue, spread.whenFalse]
+          : [spread];
+      const values = objects.map((object) => option(c, object, key));
+      if (values.every((value) => value === undefined)) continue;
+      return objects.length === 1 && !guarded ? values[0] : null;
+    }
     if (!property.name || ts.isComputedPropertyName(property.name)) return null;
     if (
       (!ts.isIdentifier(property.name) && !ts.isStringLiteralLike(property.name)) ||
@@ -288,7 +429,13 @@ export function serverHttpRules(c: TypeScriptContext, input?: unknown): TypeScri
         const method = contract.method ?? read(contract.methodProperty!);
         if (contract.pathFrom) {
           const address = option(c, data, contract.pathProperty);
-          const logical = address && logicalDestination(c, address, contract.pathFrom);
+          const logical =
+            address &&
+            logicalDestination(
+              c,
+              address,
+              Array.isArray(contract.pathFrom) ? contract.pathFrom : [contract.pathFrom],
+            );
           const service =
             logical && c.workspace.services.find((item) => item.name === logical.service);
           return emit(

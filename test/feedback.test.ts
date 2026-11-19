@@ -392,6 +392,70 @@ export function run(env) { return client(env)({ url: env.platforms.search.endpoi
   );
 });
 
+test("source contracts read configured paths through aliases, filled placeholders, sub-paths, and base URLs", async (t) => {
+  const root = await sourceWorkspace({
+    "client.ts":
+      "export const createClient = (environment) => (input) => execute(environment, input);",
+    "main.ts": `import { createClient as client } from "./client";
+export function filled(env, id) { return client(env)({ url: env.platforms.search.endpoints.item.replace(":id", id), verb: "get" }); }
+export function nested(env, id) { return client(env)({ url: \`\${env.platforms.search.endpoints.items}/\${id}\`, verb: "get" }); }
+export function joined(env, id) { return client(env)({ url: env.platforms.search.endpoints.items + "/" + id, verb: "delete" }); }
+export function picked(env) { const { endpoints } = env.platforms.search; return client(env)({ url: endpoints.picked, verb: "get" }); }
+export function deep(env) { const { platforms: { search } } = env; return client(env)({ url: search.endpoints.deep, verb: "get" }); }
+export function param({ platforms }) { return client({})({ url: platforms.search.endpoints.param, verb: "get" }); }
+export function based(env, id) { return client(env)({ url: \`\${env.platforms.search.baseUri}/items/\${id}?full=1\`, verb: "get" }); }
+export function prefixed(env) { return client(env)({ url: \`v1/\${env.platforms.search.endpoints.items}\`, verb: "get" }); }
+export function wrapped(env, flag) { return client(env)({ url: \`\${env.platforms.search.endpoints.wrapped}\`, ...(flag && { query: { flag } }), verb: "get" }); }
+export function guarded(env, flag) { return client(env)({ url: env.platforms.search.endpoints.guarded, ...(flag ? { verb: "post" } : {}) }); }
+export function swapped(env, other) { let search = env.platforms.search; search = other; return client(env)({ url: search.endpoints.swapped, verb: "get" }); }`,
+    "search/index.ts": "export const service = true;",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter([
+        (c) =>
+          serverHttpRules(c, [
+            {
+              file: "client.ts",
+              export: "createClient",
+              call: 2,
+              methodProperty: "verb",
+              pathProperty: "url",
+              pathFrom: [
+                "*.platforms.{service}.endpoints.{operation}",
+                "*.platforms.{service}.baseUri",
+              ],
+            },
+          ]),
+      ]),
+    ],
+    config: { services: [{ root: "search", name: "search" }] },
+    resolvers: [createHttpResolver()],
+  });
+  const targets = new Map(
+    snapshot.edges
+      .filter((edge) => edge.kind === "http")
+      .map((edge) => [
+        snapshot.nodes.find((node) => node.id === edge.from)!.label,
+        snapshot.nodes.find((node) => node.id === edge.to)!.label,
+      ]),
+  );
+  assert.deepEqual(Object.fromEntries(targets), {
+    filled: "GET search:item",
+    nested: "GET search:items",
+    joined: "DELETE search:items",
+    picked: "GET search:picked",
+    deep: "GET search:deep",
+    param: "GET search:param",
+    based: "GET search:/items/{param}",
+    wrapped: "GET search:wrapped",
+    guarded: "UNKNOWN search:guarded",
+    prefixed: "GET {dynamic}",
+    swapped: "GET {dynamic}",
+  });
+});
+
 test("React Redux and router registrations supply callback props and a mapper's dispatch", async (t) => {
   const root = await sourceWorkspace({
     "component.tsx": `import { connect } from "react-redux";

@@ -123,7 +123,7 @@ To model a request through a client SDK, supply an array of contracts to `server
 }
 ```
 
-For a captured client, replace `module` with a workspace-relative `file` and name the export from that file. Set `call` to the one-based invocation stage for a curried client. A `pathFrom` pattern such as `*.platforms.{service}.endpoints.{operation}` matches the syntax of the value under `pathProperty`. It replaces `serviceProperty`, identifies the configured deployment and logical operation, and leaves the runtime URL opaque.
+For a captured client, replace `module` with a workspace-relative `file` and name the export from that file. Set `call` to the one-based invocation stage for a curried client. A `pathFrom` pattern such as `*.platforms.{service}.endpoints.{operation}` matches the syntax of the value under `pathProperty`. It replaces `serviceProperty`, identifies the configured deployment and logical operation, and leaves the runtime URL opaque. The pattern is matched through const aliases and destructuring of the configured object. Filling a placeholder with `replace` or `replaceAll`, or appending a sub-path with a template or `+`, keeps the operation. `pathFrom` can also list several patterns, and the first matching pattern applies. A pattern without `{operation}`, such as `*.platforms.{service}.baseUri`, names a service's base URL. The path appended to it becomes the operation, with `{param}` for unknown parts. A spread such as `...(flag && { query })` in the request data leaves the keys it does not declare readable.
 
 ## API contracts
 
