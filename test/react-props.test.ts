@@ -562,3 +562,74 @@ export function App() {
     [],
   );
 });
+
+test("JSX props pass through connected and forwarding wrappers to the callers of each component", async (t) => {
+  const root = await sourceWorkspace({
+    "child.tsx": `import React from "react";
+import { connect } from "react-redux";
+class Child extends React.Component {
+  render() { const { make } = this.props; this.props.direct(); return make(true); }
+}
+export default connect((state) => ({ value: state.value }), (dispatch) => ({ save: () => dispatch({ type: "save" }) }))(Child);
+`,
+    "parent.tsx": `import React from "react";
+import { connect } from "react-redux";
+import Child from "./child.tsx";
+class Parent extends React.Component {
+  render() { const { make } = this.props; return <Child make={make} direct={this.props.direct} />; }
+}
+export default connect(null, {})(Parent);
+`,
+    "labelled.tsx": `import React from "react";
+import { connect } from "react-redux";
+export default function labelled(Inner) {
+  function Labelled(props) { return <Inner {...props} format={(text) => text.trim()} />; }
+  return connect(null, null)(Labelled);
+}
+`,
+    "cards.tsx": `import React from "react";
+import labelled from "./labelled.tsx";
+class First extends React.Component { render() { this.props.format(" a "); this.props.onOpen(); return null; } }
+class Second extends React.Component { render() { this.props.onOpen(); return null; } }
+export const LabelledFirst = labelled(First);
+export const LabelledSecond = labelled(Second);
+`,
+    "page.tsx": `import Parent from "./parent.tsx";
+import { LabelledFirst, LabelledSecond } from "./cards.tsx";
+function make(flag) { return flag; }
+function direct() {}
+function openFirst() {}
+function openSecond() {}
+export function Page() {
+  return [
+    <Parent make={make} direct={direct} />,
+    <LabelledFirst onOpen={openFirst} />,
+    <LabelledSecond onOpen={openSecond} />,
+  ];
+}
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules], [".tsx"])],
+  });
+  assert.deepEqual(
+    snapshot.unresolved
+      .filter((row) => ["child.tsx", "cards.tsx"].includes(row.file))
+      .map((row) => row.expression),
+    [],
+  );
+  /**
+   * Labels of the implementations a call in a file reaches through injected props.
+   */
+  const reached = (file: string, line: number) =>
+    snapshot.edges
+      .filter(
+        (edge) => edge.evidence === "react-hoc-prop" && edge.file === file && edge.line === line,
+      )
+      .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)?.label)
+      .sort();
+  assert.deepEqual(reached("child.tsx", 4), ["direct", "make"]);
+  assert.deepEqual(reached("cards.tsx", 3), ["callback", "openFirst"]);
+  assert.deepEqual(reached("cards.tsx", 4), ["openSecond"]);
+});

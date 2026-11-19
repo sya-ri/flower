@@ -8,9 +8,10 @@ import { classComponentTarget, classPropsOwner, type ReactTarget } from "./props
  */
 interface Injection {
   /**
-   * Verified wrapper kind.
+   * Verified wrapper kind; attributes are explicit props a source wrapper sets on the forwarded
+   * element after spreading its own props.
    */
-  kind: "connect" | "withRouter";
+  kind: "connect" | "withRouter" | "attributes";
 
   /**
    * Registration retained as the caller that supplied the prop.
@@ -92,8 +93,16 @@ export function reactHocs(c: TypeScriptContext) {
   const forwardings = new Map<ts.SignatureDeclaration, Forwarding | undefined>();
   const uses = new Map<
     NonNullable<ReactTarget["origin"]>,
-    (ts.JsxOpeningElement | ts.JsxSelfClosingElement)[]
+    Map<ts.Node, (ts.JsxOpeningElement | ts.JsxSelfClosingElement)[]>
   >();
+
+  /**
+   * JSX sites rendering a component through a wrapper; a wrapper inside a shared higher-order
+   * component is applied to many components, so the component selects its own sites.
+   */
+  function callersOf(origin: NonNullable<ReactTarget["origin"]>, component: ts.Node) {
+    return uses.get(origin)?.get(component) ?? [];
+  }
   const routeParameters = new Map<
     ts.SignatureDeclaration,
     ts.JsxOpeningElement | ts.JsxSelfClosingElement
@@ -295,7 +304,14 @@ export function reactHocs(c: TypeScriptContext) {
         ts.isJsxExpression(history.initializer) &&
         history.initializer.expression &&
         routerHook(history.initializer.expression, "useHistory");
-      rendered = { parameter, chain: supplied ? [{ kind: "withRouter", origin: element }] : [] };
+      const explicit = later.some(ts.isJsxAttribute);
+      rendered = {
+        parameter,
+        chain: [
+          ...(explicit ? [{ kind: "attributes" as const, origin: element }] : []),
+          ...(supplied ? [{ kind: "withRouter" as const, origin: element }] : []),
+        ],
+      };
     });
     return rendered;
   }
@@ -619,7 +635,7 @@ export function reactHocs(c: TypeScriptContext) {
       const earlier = inputs.get(wrapped.component) ?? [];
       const wrapper = wrapped.chain[0]?.origin;
       const candidates =
-        wrapper && !uses.get(wrapper)?.length
+        wrapper && !callersOf(wrapper, wrapped.component).length
           ? earlier.filter((chain) => chain[0].origin !== wrapper)
           : earlier;
       inputs.set(wrapped.component, [
@@ -753,10 +769,10 @@ export function reactHocs(c: TypeScriptContext) {
         const wrapped = describe(site.tagName);
         const wrapper = wrapped?.chain[0]?.origin;
         if (!wrapper) continue;
-        const callers = uses.get(wrapper) ?? [];
-        callers.push(site);
-        uses.set(wrapper, callers);
         const component = wrapped.component;
+        const sites = uses.get(wrapper) ?? new Map();
+        sites.set(component, [...(sites.get(component) ?? []), site]);
+        uses.set(wrapper, sites);
         const target = classComponentTarget(c, component) ?? c.target(component);
         if (target)
           c.addEdge(c.owner(site), target, site, "reference", "inferred", "react-hoc-component");
@@ -766,7 +782,7 @@ export function reactHocs(c: TypeScriptContext) {
           continue;
         // An application wrapped again, directly or through a const, mounts through the outer
         // registration unless JSX renders it on its own.
-        if (inner.has(node) && !uses.get(chain[0].origin)?.length) continue;
+        if (inner.has(node) && !callersOf(chain[0].origin, component).length) continue;
         const candidates = inputs.get(component) ?? [];
         candidates.push(chain);
         inputs.set(component, candidates);
@@ -838,7 +854,8 @@ export function reactHocs(c: TypeScriptContext) {
       if (!chains?.length) return;
       const values: ReactTarget[] = [];
       for (const chain of chains) {
-        const callers = uses.get(chain[0].origin);
+        const sites = callersOf(chain[0].origin, property.component);
+        const callers = sites.length ? sites : undefined;
         let found = false;
         for (const wrapper of [...chain].reverse()) {
           if (wrapper.kind === "withRouter") {
@@ -849,6 +866,23 @@ export function reactHocs(c: TypeScriptContext) {
               break;
             }
             continue;
+          }
+          if (wrapper.kind === "attributes") {
+            if (
+              !ts.isJsxOpeningElement(wrapper.origin) &&
+              !ts.isJsxSelfClosingElement(wrapper.origin)
+            )
+              continue;
+            const [key, ...rest] = path;
+            const value = attribute(wrapper.origin, key);
+            if (!value) continue;
+            const supplied = members(value, rest);
+            if (!supplied?.length) return;
+            values.push(
+              ...supplied.map((item) => ({ ...item, origin: item.origin ?? wrapper.origin })),
+            );
+            found = true;
+            break;
           }
           if (!wrapper.mapping || wrapper.mapping.kind === ts.SyntaxKind.NullKeyword) continue;
           const factory = dispatchMapper(wrapper.mapping);
@@ -861,6 +895,21 @@ export function reactHocs(c: TypeScriptContext) {
             values.push(...(callers ?? [wrapper.origin]).map((origin) => ({ ...value, origin })));
           found = true;
           break;
+        }
+        // Props the outermost wrapper's JSX callers pass through it to the component.
+        if (!found && callers) {
+          const [key, ...rest] = path;
+          const supplied = callers.map((caller) => {
+            const value = attribute(caller, key);
+            return value && members(value, rest);
+          });
+          if (supplied.every((value) => value?.length)) {
+            for (const [index, caller] of callers.entries())
+              values.push(
+                ...supplied[index]!.map((value) => ({ ...value, origin: value.origin ?? caller })),
+              );
+            found = true;
+          }
         }
         if (!found) {
           const [member] = path;
