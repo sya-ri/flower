@@ -472,6 +472,9 @@ export function sourceValues(
         return [{ node, target: member }];
       }
     }
+    // Rules may know the values a library supplies to a callback, such as array iteration elements.
+    const framework = frameworkValues(node, path);
+    if (framework !== undefined) return framework;
     const owner = c.target(node.parent);
     const implementation = owner && functions.get(owner.id);
     const bound = implementation && boundCalls.get(implementation);

@@ -101,12 +101,131 @@ export function collectionRules(c: TypeScriptContext): TypeScriptRule {
     return known ? values : undefined;
   }
 
+  /**
+   * Standard array iteration methods whose first callback input is an element of the receiver.
+   */
+  const iterations = new Set([
+    "map",
+    "forEach",
+    "filter",
+    "find",
+    "findIndex",
+    "findLast",
+    "findLastIndex",
+    "some",
+    "every",
+    "flatMap",
+  ]);
+
+  /**
+   * Array methods and writes that can replace elements after the literal is created.
+   */
+  const mutators = new Set([
+    "push",
+    "pop",
+    "shift",
+    "unshift",
+    "splice",
+    "sort",
+    "reverse",
+    "fill",
+    "copyWithin",
+  ]);
+
+  /**
+   * Captured const array literals and whether captured source can write to them.
+   */
+  const arrays = new Map<ts.VariableDeclaration, readonly ts.Expression[] | false>();
+
+  /**
+   * Elements of a captured const array literal that no captured source writes to.
+   */
+  function elements(node: ts.Expression): readonly ts.Expression[] | undefined {
+    while (
+      ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isSatisfiesExpression(node)
+    )
+      node = node.expression;
+    if (ts.isArrayLiteralExpression(node))
+      return node.elements.some(
+        (element) => ts.isSpreadElement(element) || ts.isOmittedExpression(element),
+      )
+        ? undefined
+        : node.elements;
+    const declaration = c.declaration(node);
+    if (
+      !declaration ||
+      !ts.isVariableDeclaration(declaration) ||
+      !ts.isVariableDeclarationList(declaration.parent) ||
+      !(declaration.parent.flags & ts.NodeFlags.Const) ||
+      !declaration.initializer
+    )
+      return;
+    const cached = arrays.get(declaration);
+    if (cached !== undefined) return cached || undefined;
+    arrays.set(declaration, false);
+    const literal = elements(declaration.initializer);
+    let written = !literal;
+    for (const file of c.files)
+      walk(file, (reference) => {
+        if (written || !ts.isIdentifier(reference) || reference === declaration.name) return;
+        if (c.declaration(reference) !== declaration) return;
+        const parent = reference.parent;
+        if (
+          (ts.isPropertyAccessExpression(parent) &&
+            parent.expression === reference &&
+            mutators.has(parent.name.text)) ||
+          (ts.isElementAccessExpression(parent) &&
+            parent.expression === reference &&
+            ts.isBinaryExpression(parent.parent) &&
+            parent.parent.left === parent &&
+            parent.parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+            parent.parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment)
+        )
+          written = true;
+      });
+    arrays.set(declaration, written ? false : literal!);
+    return written ? undefined : literal;
+  }
+
+  /**
+   * A callback's first input iterates a captured array when a standard iteration method receives it.
+   */
+  function iterated(node: ts.Node): readonly ts.Expression[] | undefined {
+    const parameter = ts.isParameter(node) ? node : c.binding(node);
+    if (!parameter || !ts.isParameter(parameter) || parameter.dotDotDotToken) return;
+    const callback = parameter.parent;
+    if (
+      (!ts.isArrowFunction(callback) && !ts.isFunctionExpression(callback)) ||
+      callback.parameters[0] !== parameter
+    )
+      return;
+    const call = callback.parent;
+    if (
+      !ts.isCallExpression(call) ||
+      call.arguments[0] !== callback ||
+      !ts.isPropertyAccessExpression(call.expression) ||
+      !iterations.has(call.expression.name.text) ||
+      !standard(call.expression, call.expression.name.text)
+    )
+      return;
+    return elements(call.expression.expression);
+  }
+
   return {
     id: "typescript-collections",
     /**
      * Iteration retains possible registered callbacks; it does not assert that each subscription executes.
      */
     resolveValue(node, path) {
+      const items = iterated(node);
+      if (items) {
+        const values = items.map((item) => c.values(item, path));
+        return values.length && values.every((value) => value !== undefined)
+          ? values.flatMap((value) => value!)
+          : undefined;
+      }
       const declaration = c.binding(node);
       if (
         !declaration ||

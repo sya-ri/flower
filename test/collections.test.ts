@@ -30,3 +30,26 @@ test("private native Set iterations retain captured listeners while escaped and 
     );
   }
 });
+
+test("array iteration callbacks receive captured literal elements until the array can be written", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `function save(){}function finish(){}
+const steps=[{run:save},{run:finish}] as const;
+export function all(){steps.forEach((step)=>step.run())}
+export function picked(){return steps.map(({run})=>run())}
+const open=[save];export function grow(extra){open.push(extra)}
+export function changing(){open.forEach((item)=>item())}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  const save = snapshot.nodes.find((node) => node.label === "save")!;
+  const finish = snapshot.nodes.find((node) => node.label === "finish")!;
+  for (const name of ["all", "picked"]) {
+    const owner = snapshot.nodes.find((node) => node.label === name)!;
+    const result = trace(snapshot, owner.id, "down");
+    assert.ok(result.nodes.has(save.id) && result.nodes.has(finish.id), name);
+  }
+  const changing = snapshot.nodes.find((node) => node.label === "changing")!;
+  assert.ok(!trace(snapshot, changing.id, "down").nodes.has(save.id));
+  assert.ok(snapshot.unresolved.some((row) => row.expression === "item"));
+});
