@@ -111,7 +111,7 @@ export interface TypeScriptContext {
   moduleExport(node: ts.CallExpression, name: string): GraphNode | undefined;
 
   /**
-   * Find a captured constant or default expression exported by a literal dynamic import.
+   * Find a captured constant, default expression, or named declaration exported by a literal dynamic import.
    */
   moduleExportValue(node: ts.CallExpression, name: string): ts.Expression | undefined;
 
@@ -1550,8 +1550,16 @@ export function createTypeScriptAdapter(
         const type = checker?.getAwaitedType(checker.getTypeAtLocation(node));
         const exported = type?.getProperty(name);
         if (!exported) return;
-        const symbol =
+        let symbol =
           exported.flags & ts.SymbolFlags.Alias ? checker!.getAliasedSymbol(exported) : exported;
+        // A CommonJS interop default names the whole module; prefer the module's own default export.
+        const module = symbol.valueDeclaration;
+        if (name === "default" && module && ts.isSourceFile(module)) {
+          const own = checker!
+            .getSymbolAtLocation(module)
+            ?.exports?.get(ts.InternalSymbolName.Default);
+          if (own) symbol = own.flags & ts.SymbolFlags.Alias ? checker!.getAliasedSymbol(own) : own;
+        }
         const declaration = symbol.declarations?.find(implemented) ?? symbol.valueDeclaration;
         return { exported, declaration: declaration && canonical(declaration) };
       };
@@ -1695,6 +1703,12 @@ export function createTypeScriptAdapter(
             declaration.initializer &&
             ts.isVariableDeclarationList(declaration.parent) &&
             declaration.parent.flags & ts.NodeFlags.Const
+          )
+            return declaration.name;
+          // `export default class Page` and named function exports are referenced by their own name.
+          if (
+            (ts.isClassDeclaration(declaration) || ts.isFunctionDeclaration(declaration)) &&
+            declaration.name
           )
             return declaration.name;
         },

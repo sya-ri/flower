@@ -148,6 +148,10 @@ export function reactHocs(c: TypeScriptContext) {
         return { component: wrapped.component, chain: [...chain, ...wrapped.chain] };
       }
     }
+    if (ts.isCallExpression(node) && node.arguments.length === 1) {
+      const loaded = lazyLoaded(node, seen);
+      if (loaded) return loaded;
+    }
     const owner = c.declaration(node) ?? node;
     if (
       ts.isClassLike(owner) ||
@@ -163,6 +167,69 @@ export function reactHocs(c: TypeScriptContext) {
       owner.parent.flags & ts.NodeFlags.Const
     )
       return describe(owner.initializer, seen);
+  }
+
+  /**
+   * A source loader wrapper renders a literal dynamic import's default export with every prop it
+   * receives, as React.lazy does; other wrapper shapes remain opaque.
+   */
+  function lazyLoaded(call: ts.CallExpression, seen: Set<ts.Node>): WrappedComponent | undefined {
+    const loader = mapper(call.arguments[0]);
+    const returned = loader && completeFactoryReturns(loader);
+    if (returned?.length !== 1) return;
+    const exported = importedDefault(returned[0]);
+    const factory = mapper(call.expression);
+    if (!exported || !factory) return;
+    const components = completeFactoryReturns(factory);
+    if (!components?.length || !components.every((component) => forwardsProps(component))) return;
+    return describe(exported, seen);
+  }
+
+  /**
+   * Default export selected by `import("./x")` or `import("./x").then((module) => module.default)`.
+   */
+  function importedDefault(node: ts.Expression): ts.Expression | undefined {
+    while (ts.isParenthesizedExpression(node) || ts.isAwaitExpression(node)) node = node.expression;
+    if (!ts.isCallExpression(node)) return;
+    if (node.expression.kind === ts.SyntaxKind.ImportKeyword)
+      return c.moduleExportValue(node, "default");
+    if (
+      !ts.isPropertyAccessExpression(node.expression) ||
+      node.expression.name.text !== "then" ||
+      !ts.isCallExpression(node.expression.expression) ||
+      node.expression.expression.expression.kind !== ts.SyntaxKind.ImportKeyword
+    )
+      return;
+    const mapped = mapper(node.arguments[0]);
+    const [module] = mapped?.parameters ?? [];
+    const [value] = (mapped && completeFactoryReturns(mapped)) ?? [];
+    return module &&
+      value &&
+      ts.isPropertyAccessExpression(value) &&
+      value.name.text === "default" &&
+      ts.isIdentifier(value.expression) &&
+      c.binding(value.expression) === module
+      ? c.moduleExportValue(node.expression.expression, "default")
+      : undefined;
+  }
+
+  /**
+   * A component forwards its props when it renders an element spreading all of them.
+   */
+  function forwardsProps(component: ts.Node): boolean {
+    const props =
+      ts.isArrowFunction(component) || ts.isFunctionExpression(component)
+        ? component.parameters[0]
+        : undefined;
+    if (!ts.isClassLike(component) && !props) return false;
+    let found = false;
+    walk(component, (node) => {
+      if (found || !ts.isJsxSpreadAttribute(node)) return;
+      found = props
+        ? c.binding(node.expression) === props
+        : !!classPropsOwner(node.expression) && classPropsOwner(node.expression) === component;
+    });
+    return found;
   }
 
   /**
@@ -335,6 +402,8 @@ export function reactHocs(c: TypeScriptContext) {
   function renderedComponents(tag: ts.Expression): WrappedComponent[] {
     const direct = describe(tag);
     if (direct) return [direct];
+    const listed = tableComponents(tag);
+    if (listed) return listed;
     const values = c.values(tag);
     const described = values?.map((value) =>
       value.absent ? undefined : describe(value.node as ts.Expression),
@@ -342,6 +411,45 @@ export function reactHocs(c: TypeScriptContext) {
     return described?.length && described.every((value) => value)
       ? (described as WrappedComponent[])
       : [];
+  }
+
+  /**
+   * `const { component: Page } = entry` reads one member of each captured table entry. Describing the
+   * member expression keeps a wrapper call, such as a lazy loader, instead of its shared return value.
+   */
+  function tableComponents(tag: ts.Expression): WrappedComponent[] | undefined {
+    const binding = c.binding(tag);
+    if (
+      !binding ||
+      !ts.isBindingElement(binding) ||
+      binding.dotDotDotToken ||
+      !ts.isObjectBindingPattern(binding.parent)
+    )
+      return;
+    const container = binding.parent.parent;
+    const key = binding.propertyName ?? binding.name;
+    if (
+      !ts.isVariableDeclaration(container) ||
+      !container.initializer ||
+      (!ts.isIdentifier(key) && !ts.isStringLiteralLike(key))
+    )
+      return;
+    const entries = c.values(container.initializer);
+    const members = entries?.map((entry) => {
+      if (entry.absent || !ts.isObjectLiteralExpression(entry.node)) return;
+      const member = entry.node.properties.find(
+        (property) =>
+          (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) &&
+          (ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name)) &&
+          property.name.text === key.text,
+      );
+      if (!member || entry.node.properties.some(ts.isSpreadAssignment)) return;
+      if (ts.isPropertyAssignment(member)) return describe(member.initializer);
+      if (ts.isShorthandPropertyAssignment(member)) return describe(member.name);
+    });
+    return members?.length && members.every((member) => member)
+      ? (members as WrappedComponent[])
+      : undefined;
   }
 
   /**

@@ -401,3 +401,32 @@ export function App() {
     );
   assert.ok(!snapshot.unresolved.some((row) => row.expression.startsWith("this.props.history")));
 });
+
+test("source lazy wrappers forward route props to the default export they load", async (t) => {
+  const root = await sourceWorkspace({
+    "page.tsx": `export default class Page { componentDidMount() { this.props.history.push("/next"); } render() { return null; } }`,
+    "routes.tsx": `import React from "react";
+import { Route } from "react-router-dom";
+function lazyPage(load) {
+  return class Loaded extends React.Component {
+    componentDidMount() { load().then((Component) => this.setState({ Component })); }
+    render() { const { Component } = this.state; return Component ? <Component {...this.props} /> : null; }
+  };
+}
+const Page = lazyPage(() => import("./page.tsx").then((module) => module.default));
+const routes = [{ path: "/page", component: Page }];
+export function App() {
+  return routes.map((route) => {
+    const { path, component: Screen } = route;
+    return <Route key={path} path={path}>{(props) => <Screen {...props} />}</Route>;
+  });
+}
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules], [".tsx"])],
+  });
+  assert.ok(snapshot.nodes.some((node) => node.label === "@types/history::History.push"));
+  assert.ok(!snapshot.unresolved.some((row) => row.expression === "this.props.history.push"));
+});
