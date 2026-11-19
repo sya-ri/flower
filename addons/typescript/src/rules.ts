@@ -189,11 +189,12 @@ export function completeFactoryReturns(
    * Nested implementations do not contribute return paths to their containing factory.
    */
   const inspect = (node: ts.Node) => {
-    if (node !== candidate.body && (ts.isFunctionLike(node) || ts.isClassLike(node))) return;
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return;
     if (ts.isReturnStatement(node) && !node.expression) empty = true;
     ts.forEachChild(node, inspect);
   };
-  inspect(candidate.body);
+  // An expression body, such as a returned handler, holds no return statement of the factory.
+  if (ts.isBlock(candidate.body)) inspect(candidate.body);
   const returned = factoryReturns(candidate);
   return !empty && returned.length ? returned : undefined;
 }
