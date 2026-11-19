@@ -198,6 +198,47 @@ export function create(value: number): Task;`,
   );
 });
 
+test("class fields keep the library values their initializers and assignments supply", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": '{"type":"module"}',
+    "main.ts": `import { fork, create, type Task } from "example-task";
+export class Panel {
+  later = fork(1)(2);
+  task = create(1);
+  replaced = create(2);
+  assigned: Task;
+  constructor() { this.assigned = create(3); }
+  go() { this.later(3); this.task.pipe(1); this.assigned.pipe(3); }
+  change() { this.replaced.pipe(2); }
+  swap() { this.replaced = other(); }
+}
+function other(): any { return undefined; }
+`,
+    "node_modules/example-task/package.json":
+      '{"name":"example-task","version":"1","types":"types.d.ts"}',
+    "node_modules/example-task/types.d.ts": `export function fork(value: number): (value: number) => (value: number) => void;
+export interface Task { pipe(value: number): Task; }
+export function create(value: number): Task;`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const selected = npmDeclarations(root, ["example-task"]);
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([], undefined, [], selected.declarations)],
+  });
+  assert.deepEqual(
+    snapshot.unresolved.map((row) => row.expression),
+    ["ThisKeyword.replaced.pipe"],
+  );
+  const go = snapshot.nodes.find((node) => node.label === "go")!;
+  assert.deepEqual(
+    snapshot.edges
+      .filter((edge) => edge.from === go.id && edge.kind === "library")
+      .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)?.label)
+      .sort(),
+    ["example-task::Task.pipe", "example-task::fork returned callable"],
+  );
+});
+
 test("a warm dependency cache is reused and a changed package declaration invalidates it", async (t) => {
   const root = await sourceWorkspace({
     "package.json": '{"type":"module"}',

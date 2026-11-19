@@ -1,7 +1,7 @@
 import ts from "typescript";
 import type { GraphNode } from "flower-code-analysis";
 import type { TypeScriptContext, TypeScriptDeclarations } from "./index.ts";
-import { assignedValues } from "./assignments.ts";
+import { assignedValues, fieldValues } from "./assignments.ts";
 
 /**
  * An external value keeps the source occurrence of its supplying import or factory.
@@ -191,6 +191,16 @@ export function libraryValueTarget(
               : origin(item.node, seen),
           );
         const combined = origins && combine(origins);
+        if (combined) return combined;
+      }
+      // A class field keeps a producer that its initializer and every assignment share.
+      if (
+        ts.isPropertyAccessExpression(value) &&
+        value.expression.kind === ts.SyntaxKind.ThisKeyword
+      ) {
+        const field = c.declaration(value);
+        const assigned = field && ts.isPropertyDeclaration(field) ? fieldValues(field) : undefined;
+        const combined = assigned?.length && combine(assigned.map((item) => origin(item, seen)));
         if (combined) return combined;
       }
       if (ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value))

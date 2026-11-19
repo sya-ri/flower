@@ -75,3 +75,45 @@ function written(node: ts.Node): boolean {
   }
   return false;
 }
+
+/**
+ * Class fields are scanned once per compiler node.
+ */
+const fields = new WeakMap<ts.PropertyDeclaration, ts.Expression[] | undefined>();
+
+/**
+ * Values a class field can hold: its initializer and plain `this.field = value` assignments in the
+ * class. Other writes in the file, or compound updates, leave the field unknown.
+ */
+export function fieldValues(field: ts.PropertyDeclaration): ts.Expression[] | undefined {
+  if (fields.has(field)) return fields.get(field);
+  const owner = field.parent;
+  let values: ts.Expression[] | undefined =
+    ts.isClassLike(owner) &&
+    ts.isIdentifier(field.name) &&
+    !field.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.StaticKeyword)
+      ? field.initializer
+        ? [field.initializer]
+        : []
+      : undefined;
+  const name = ts.isIdentifier(field.name) ? field.name.text : undefined;
+  if (values)
+    walk(field.getSourceFile(), (node) => {
+      if (!values || !ts.isPropertyAccessExpression(node) || node.name.text !== name) return;
+      if (!written(node)) return;
+      const own =
+        node.expression.kind === ts.SyntaxKind.ThisKeyword &&
+        ts.findAncestor(node, (item) => ts.isClassLike(item)) === owner;
+      const parent = node.parent;
+      if (
+        own &&
+        ts.isBinaryExpression(parent) &&
+        parent.left === node &&
+        parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      )
+        values.push(parent.right);
+      else values = undefined;
+    });
+  fields.set(field, values);
+  return values;
+}
