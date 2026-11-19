@@ -121,8 +121,24 @@ async function output(path: string, text: string, extension: string) {
   await mkdir(dirname(absolute), { recursive: true });
   const temporary = `${absolute}.${randomUUID()}.tmp`;
   await writeFile(temporary, text, { encoding: "utf8", mode: 0o600 });
-  await rename(temporary, absolute);
+  await replace(temporary, absolute);
   return absolute;
+}
+
+/**
+ * File scanners can briefly lock a freshly written report, so transient rename failures are retried.
+ */
+async function replace(temporary: string, destination: string) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await rename(temporary, destination);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!["EPERM", "EBUSY", "EACCES"].includes(code ?? "") || attempt >= 8) throw error;
+      await new Promise((done) => setTimeout(done, attempt * 250));
+    }
+  }
 }
 
 /**
