@@ -266,3 +266,31 @@ test("generic selectors find stores that React providers supply", async (t) => {
     [],
   );
 });
+
+test("selectors register per caller even when another caller of a shared hook is untraceable", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({ name: "app", dependencies: { zustand: "5.0.0" } }),
+    "node_modules/zustand/package.json": JSON.stringify({
+      name: "zustand",
+      version: "5.0.0",
+      types: "index.d.ts",
+    }),
+    "node_modules/zustand/index.d.ts": `${declarations}export declare function useStore<S,U>(api:StoreApi<S>,selector:(state:S)=>U):U;`,
+    "hooks.ts": [
+      "import {createStore,useStore} from 'zustand';",
+      "type State={n:number;reset:()=>void};",
+      "export const store=createStore<State>((set)=>({n:0,reset:()=>set({n:0})}));",
+      "function useCounter<T>(selector:(state:{reset:()=>void})=>T){return useStore(store,selector)}",
+      "export function useReset(){const reset=useCounter((state)=>state.reset);return ()=>reset()}",
+      "export function useOpaque(selector:(state:State)=>number){return useCounter(selector)}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createNpmTypesAdapter(["zustand"], undefined, [zustandRules])],
+  });
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.line}:${item.expression}`),
+    [],
+  );
+});

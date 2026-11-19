@@ -228,6 +228,29 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
   };
 
   /**
+   * Values an expression may hold, enumerating a forwarded parameter's callers one by one so a
+   * single untraceable caller does not hide the others.
+   */
+  const suppliedNodes = (node: ts.Node, seen = new Set<ts.Node>()): ts.Node[] => {
+    if (seen.has(node)) return [];
+    seen.add(node);
+    const values = c.values(node);
+    if (values) return values.filter((value) => !value.absent).map((value) => value.node);
+    const value = unwrap(node);
+    const declaration = ts.isIdentifier(value) ? c.binding(value) : undefined;
+    if (!declaration || !ts.isParameter(declaration) || declaration.dotDotDotToken) return [];
+    const owner = declaration.parent;
+    if (!ts.isFunctionLike(owner)) return [];
+    const index = owner.parameters.indexOf(declaration);
+    return c.callSites(owner).flatMap((site) => {
+      const argument = site.arguments?.[index];
+      return argument && !site.arguments!.slice(0, index + 1).some(ts.isSpreadElement)
+        ? suppliedNodes(argument, seen)
+        : [];
+    });
+  };
+
+  /**
    * Register the state parameter of a selector applied to a store.
    */
   const registerSelector = (node: ts.Node, store: ts.Expression, seen = new Set<ts.Node>()) => {
@@ -509,8 +532,7 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
           const [store] = node.arguments;
           const selector = index === undefined ? undefined : node.arguments[index];
           if (!store || !selector) return;
-          for (const value of c.values(selector) ?? [])
-            if (!value.absent) registerSelector(value.node, store);
+          for (const value of suppliedNodes(selector)) registerSelector(value, store);
         });
     },
 
