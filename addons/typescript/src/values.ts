@@ -121,8 +121,9 @@ export function libraryValueTarget(
   if (resolver) return resolver;
 
   /**
-   * A library factory call that produces a value directly. Stored bindings trace only these, since
-   * evaluating every assignment through value flow multiplies across ordinary mutable locals.
+   * A library factory call that produces a value directly, or a choice between such calls. Stored
+   * bindings trace only these, since evaluating every assignment through value flow multiplies
+   * across ordinary mutable locals.
    */
   function producer(value: ts.Node): LibraryValue | undefined {
     while (
@@ -132,6 +133,8 @@ export function libraryValueTarget(
       ts.isAwaitExpression(value)
     )
       value = value.expression;
+    if (ts.isConditionalExpression(value))
+      return combine([producer(value.whenTrue), producer(value.whenFalse)]);
     if (!ts.isCallExpression(value) && !ts.isNewExpression(value)) return;
     const candidate = c.libraryTarget(value.expression);
     const factory =

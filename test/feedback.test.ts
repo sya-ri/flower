@@ -141,6 +141,12 @@ const current = () => {
   return task;
 };
 export function reused() { current().pipe(2); }
+let chosen: ReturnType<typeof create>;
+const choose = (flag: number) => {
+  if (flag) chosen = flag > 1 ? create(1) : create(2);
+  return chosen!;
+};
+export function picked() { choose(1).pipe(3); }
 export function dynamic(value) { return value.run(); }`,
     "node_modules/example-task/package.json":
       '{"name":"example-task","version":"1","types":"types.d.ts"}',
@@ -181,16 +187,19 @@ export function create(value: number): Task;`,
         row.expression === "client().run" && row.reason === "missing-dependency-types:missing-task",
     ),
   );
-  const reused = snapshot.nodes.find((node) => node.label === "reused")!;
-  assert.ok(
-    snapshot.edges.some(
-      (edge) =>
-        edge.from === reused.id &&
-        snapshot.nodes.some(
-          (node) => node.id === edge.to && node.label === "example-task::Task.pipe",
-        ),
-    ),
-  );
+  for (const label of ["reused", "picked"]) {
+    const caller = snapshot.nodes.find((node) => node.label === label)!;
+    assert.ok(
+      snapshot.edges.some(
+        (edge) =>
+          edge.from === caller.id &&
+          snapshot.nodes.some(
+            (node) => node.id === edge.to && node.label === "example-task::Task.pipe",
+          ),
+      ),
+      label,
+    );
+  }
   assert.ok(
     snapshot.unresolved.some(
       (row) => row.expression === "value.run" && row.reason === "dynamic-call",
