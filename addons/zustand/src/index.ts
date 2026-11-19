@@ -6,6 +6,11 @@ import {
 } from "@flower-code-analysis/typescript";
 import { callbackInputs } from "@flower-code-analysis/typescript/callbacks";
 import { completeFactoryReturns } from "@flower-code-analysis/typescript/rules";
+import {
+  evaluation,
+  returnedExpressions,
+  type Environment,
+} from "@flower-code-analysis/typescript/evaluation";
 import { createNpmTypesAdapter } from "@flower-code-analysis/npm-types";
 
 /**
@@ -65,6 +70,11 @@ interface LibraryExport {
 }
 
 /**
+ * Bound recursion through nested slice creators.
+ */
+const maxDepth = 32;
+
+/**
  * Function-like declarations that can produce a state object.
  */
 type SourceFunction = ts.SignatureDeclaration & {
@@ -86,25 +96,6 @@ function unwrap(node: ts.Node): ts.Node {
   )
     node = node.expression;
   return node;
-}
-
-/**
- * Expressions a captured function returns, excluding nested function bodies.
- */
-function returnsOf(fn: SourceFunction): ts.Expression[] {
-  if (!fn.body) return [];
-  if (!ts.isBlock(fn.body)) return [fn.body];
-  const found: ts.Expression[] = [];
-  /**
-   * Visit statements owned by this function only.
-   */
-  const visit = (node: ts.Node) => {
-    if (ts.isFunctionLike(node)) return;
-    if (ts.isReturnStatement(node) && node.expression) found.push(node.expression);
-    ts.forEachChild(node, visit);
-  };
-  ts.forEachChild(fn.body, visit);
-  return found;
 }
 
 /**
@@ -131,6 +122,7 @@ function sameType(left: ts.Type | undefined, right: ts.Type | undefined): boolea
  */
 export function zustandRules(c: TypeScriptContext): TypeScriptRule {
   const inputs = callbackInputs(c);
+  const evaluator = evaluation(c);
   const creators = new Set<SourceFunction>();
   const stores = new Map<ts.CallExpression, Set<SourceFunction>>();
   const stateTypes = new Map<SourceFunction, ts.Type | undefined>();
@@ -262,39 +254,49 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
   };
 
   /**
-   * Read a property name that is static in source.
+   * Read a property name, evaluating computed keys with the bindings of the call chain.
    */
-  const propertyName = (name: ts.PropertyName): string | undefined =>
+  const propertyName = (name: ts.PropertyName, environment: Environment): string | undefined =>
     ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name)
       ? name.text
       : ts.isComputedPropertyName(name)
-        ? c.value(name.expression)
+        ? evaluator.string(name.expression, environment)
         : undefined;
 
   /**
    * Values a state creator assigns to one top-level state member.
    */
-  const stateMember = (fn: SourceFunction, name: string, seen: Set<ts.Node>): ts.Node[] =>
-    returnsOf(fn).flatMap((value) => objectMember(value, name, seen));
+  const stateMember = (
+    fn: ts.SignatureDeclaration,
+    name: string,
+    environment: Environment = new Map(),
+    depth = 0,
+  ): ts.Node[] =>
+    returnedExpressions(fn).flatMap((value) => objectMember(value, name, environment, depth + 1));
 
   /**
    * Values an object expression assigns to a member; later members and spreads override earlier ones.
+   * Slice creators are followed with their call arguments so computed keys can be evaluated.
    */
-  const objectMember = (node: ts.Node, name: string, seen: Set<ts.Node>): ts.Node[] => {
+  const objectMember = (
+    node: ts.Node,
+    name: string,
+    environment: Environment,
+    depth: number,
+  ): ts.Node[] => {
+    if (depth > maxDepth) return [];
     const value = unwrap(node);
-    if (seen.has(value)) return [];
-    seen.add(value);
     if (ts.isObjectLiteralExpression(value)) {
       let found: ts.Node[] = [];
       for (const property of value.properties) {
         if (ts.isSpreadAssignment(property)) {
-          const spread = objectMember(property.expression, name, seen);
+          const spread = objectMember(property.expression, name, environment, depth + 1);
           if (spread.length) found = spread;
         } else if (
           (ts.isPropertyAssignment(property) ||
             ts.isShorthandPropertyAssignment(property) ||
             ts.isMethodDeclaration(property)) &&
-          propertyName(property.name) === name
+          propertyName(property.name, environment) === name
         )
           found = [
             ts.isPropertyAssignment(property)
@@ -308,20 +310,30 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
     }
     if (ts.isConditionalExpression(value))
       return [
-        ...objectMember(value.whenTrue, name, seen),
-        ...objectMember(value.whenFalse, name, seen),
+        ...objectMember(value.whenTrue, name, environment, depth + 1),
+        ...objectMember(value.whenFalse, name, environment, depth + 1),
       ];
-    if (ts.isCallExpression(value)) {
-      const callee = unwrap(value.expression);
-      const functions = ts.isCallExpression(callee)
-        ? (completeFactoryReturns(c.declaration(callee.expression)) ?? []).map(functionOf)
-        : [functionOf(callee)];
-      return functions.flatMap((fn) => (fn ? stateMember(fn, name, seen) : []));
-    }
+    if (ts.isCallExpression(value))
+      return evaluator
+        .functions(value.expression, environment)
+        .flatMap((applied) =>
+          stateMember(
+            applied.fn,
+            name,
+            evaluator.bind(applied.fn, value, environment, applied.environment),
+            depth + 1,
+          ),
+        );
     if (ts.isIdentifier(value)) {
       const declaration = c.binding(value);
+      if (declaration && ts.isParameter(declaration)) {
+        const binding = environment.get(declaration);
+        return binding && "expression" in binding
+          ? objectMember(binding.expression, name, binding.environment, depth + 1)
+          : [];
+      }
       if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer)
-        return objectMember(declaration.initializer, name, seen);
+        return objectMember(declaration.initializer, name, environment, depth + 1);
     }
     return [];
   };
@@ -392,7 +404,7 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
       item.absent
         ? []
         : selectorFunctions(item.node)
-            .flatMap(returnsOf)
+            .flatMap(returnedExpressions)
             .flatMap((returned) =>
               (c.values(returned, path) ?? []).map((value) => ({
                 ...value,
@@ -443,7 +455,7 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
       if (!path.length) return;
       const owners = stateOwners(node);
       if (!owners.length) return;
-      const values = owners.flatMap((fn) => stateMember(fn, path[0], new Set()));
+      const values = owners.flatMap((fn) => stateMember(fn, path[0]));
       if (!values.length) return;
       if (path.length === 1) return values.map((value) => ({ node: value }));
       const nested = values.flatMap((value) => c.values(value, path.slice(1)) ?? []);

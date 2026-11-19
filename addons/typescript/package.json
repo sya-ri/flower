@@ -20,6 +20,10 @@
       "types": "./dist/types/rules.d.ts",
       "import": "./dist/rules.js"
     },
+    "./evaluation": {
+      "types": "./dist/types/evaluation.d.ts",
+      "import": "./dist/evaluation.js"
+    },
     "./selections": {
       "types": "./dist/types/selections.d.ts",
       "import": "./dist/selections.js"

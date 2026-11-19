@@ -147,3 +147,46 @@ test("stores supplied through mutable providers resolve selected members by stat
   const sync = snapshot.nodes.find((node) => node.label === "sync")!;
   assert.ok(snapshot.edges.some((edge) => edge.to === sync.id && edge.file === "hook.ts"));
 });
+
+test("computed slice keys evaluate through the slice factory's call arguments", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({ name: "app", dependencies: { zustand: "5.0.0" } }),
+    "node_modules/zustand/package.json": JSON.stringify({
+      name: "zustand",
+      version: "5.0.0",
+      types: "index.d.ts",
+    }),
+    "node_modules/zustand/index.d.ts": `${declarations}export declare function useStore<S,U>(api:StoreApi<S>,selector:(state:S)=>U):U;`,
+    "names.ts": [
+      "export const camel=(text:string)=>text.replace(/-([a-z])/g,(_:string,letter:string)=>letter.toUpperCase());",
+      "export const upper=(text:string)=>text.charAt(0).toUpperCase()+text.slice(1);",
+    ].join("\n"),
+    "slice.ts": [
+      "import type {StateCreator} from 'zustand';",
+      "import {camel,upper} from './names.ts';",
+      "export const createField=(key:string)=>{const name=camel(key);const setter=`set${upper(name)}`;",
+      "return (initial:string):StateCreator<any>=>(set)=>({[name]:initial,[setter]:(value:string)=>set({[name]:value})})};",
+    ].join("\n"),
+    "store.ts": [
+      "import {createStore,useStore} from 'zustand';",
+      "import {createField} from './slice.ts';",
+      "type State={pageTitle:string;setPageTitle:(value:string)=>void;menuName:string;setMenuName:(value:string)=>void};",
+      "const createTitle=createField('page-title');",
+      "export const store=createStore<State>((...args)=>({...createTitle('a')(...args),...createField('menu-name')('b')(...args)}));",
+      "export function rename(){const setTitle=useStore(store,(state)=>state.setPageTitle);const setMenu=useStore(store,(state)=>state.setMenuName);setTitle('c');setMenu('d')}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createNpmTypesAdapter(["zustand"], undefined, [zustandRules])],
+  });
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.file}:${item.line}:${item.expression}`),
+    [],
+  );
+  assert.equal(
+    snapshot.edges.filter((edge) => edge.file === "store.ts" && edge.to.includes("slice.ts"))
+      .length >= 2,
+    true,
+  );
+});

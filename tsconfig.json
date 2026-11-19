@@ -16,6 +16,7 @@
       "@flower-code-analysis/typescript/rules": ["./addons/typescript/src/rules.ts"],
       "@flower-code-analysis/typescript/callbacks": ["./addons/typescript/src/callbacks.ts"],
       "@flower-code-analysis/typescript/selections": ["./addons/typescript/src/selections.ts"],
+      "@flower-code-analysis/typescript/evaluation": ["./addons/typescript/src/evaluation.ts"],
       "@flower-code-analysis/fetch/request": ["./addons/fetch/src/request.ts"],
       "@flower-code-analysis/*": ["./addons/*/src/index.ts"]
     }
