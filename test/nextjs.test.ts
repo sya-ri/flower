@@ -1,0 +1,61 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
+import { analyze } from "../src/index.ts";
+import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
+import { fetchRules } from "../addons/fetch/src/index.ts";
+import { nextRules, appRoutePath } from "../addons/nextjs/src/index.ts";
+import { httpResolver } from "../addons/http/src/index.ts";
+import { sourceWorkspace } from "./helpers.ts";
+
+test("App Router route handlers become endpoints, with specific routes before catch-alls", async (t) => {
+  const root = await sourceWorkspace({
+    "src/app/api/files/route.ts": "export async function GET(){return new Response(null)}",
+    "src/app/(admin)/api/items/[id]/route.ts":
+      "const save=async()=>new Response(null);export const POST=save;export const dynamic='force-dynamic';",
+    "src/app/api/[...slug]/route.ts":
+      "async function proxy(){return new Response(null)}export {proxy as GET};",
+    "src/app/api/_lib/route.ts": "export function GET(){return new Response(null)}",
+    "src/client.ts": [
+      "export function files(){return fetch('/api/files?page=1')}",
+      "export function save(id:string){return fetch(`/api/items/${id}`,{method:'POST'})}",
+      "export function other(){return fetch('/api/reports/2026')}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([fetchRules, nextRules])],
+    resolvers: [httpResolver],
+  });
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.file}:${item.expression}:${item.reason}`),
+    [],
+  );
+  const endpoints = snapshot.nodes
+    .filter((node) => node.kind === "api")
+    .map((node) => node.label)
+    .sort();
+  assert.deepEqual(endpoints, ["GET /api/files", "GET /api/{slug+}", "POST /api/items/{id}"]);
+  /**
+   * The endpoint label a client request links to.
+   */
+  const linked = (name: string) => {
+    const from = snapshot.nodes.find(
+      (node) => node.label === name && node.file === "src/client.ts",
+    )!;
+    return snapshot.edges
+      .filter((edge) => edge.from === from.id && edge.protocol === "http")
+      .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)!.label);
+  };
+  assert.deepEqual(linked("files"), ["GET /api/files"]);
+  assert.deepEqual(linked("save"), ["POST /api/items/{id}"]);
+  assert.deepEqual(linked("other"), ["GET /api/{slug+}"]);
+  const handler = snapshot.nodes.find((node) => node.label === "proxy")!;
+  assert.ok(
+    snapshot.edges.some(
+      (edge) => edge.to === handler.id && edge.evidence === "nextjs-route-handler",
+    ),
+  );
+  assert.equal(appRoutePath(["shop", "[[...rest]]"]), "/shop/{rest*}");
+  assert.equal(appRoutePath(["@modal", "(group)", "photo"]), "/photo");
+});

@@ -18,10 +18,36 @@ function routePattern(path: string): string {
         } catch {
           /* Invalid escapes remain literal. */
         }
+        // Catch-all segments match the remaining path: `+` requires a segment, `*` allows none.
+        if (/^\{[^}]+\+\}$|^:[^/]+\+$/.test(decoded)) return ":rest+";
+        if (/^\{[^}]+\*\}$|^:[^/]+\*$/.test(decoded)) return ":rest*";
         return /^:|^\{[^}]+\}$|^\$/.test(decoded) ? ":param" : decoded;
       })
       .join("/") || "/"
   );
+}
+
+/**
+ * A catch-all route matches every request that extends its literal prefix.
+ */
+function catchAllMatches(requested: string, declared: string): boolean {
+  const segments = declared.split("/");
+  const last = segments.at(-1);
+  if (last !== ":rest+" && last !== ":rest*") return false;
+  const prefix = segments.slice(0, -1);
+  const path = requested.split("/");
+  return (
+    path.length >= prefix.length + (last === ":rest+" ? 1 : 0) &&
+    !path.slice(prefix.length).includes(":rest+") &&
+    prefix.every((segment, index) => segment === path[index])
+  );
+}
+
+/**
+ * Whether a route pattern ends with a catch-all segment.
+ */
+function catchAll(route: string): boolean {
+  return /\/:rest[+*]$/.test(routePattern(route));
 }
 
 /**
@@ -283,11 +309,16 @@ export function createHttpResolver(
             );
           });
       const patterns = paths.map(routePattern);
-      const matches = routes.filter(
+      const matched = routes.filter(
         (node) =>
           patterns.includes(routePattern(node.endpoint!.path)) ||
+          patterns.some((pattern) => catchAllMatches(pattern, routePattern(node.endpoint!.path))) ||
           (!!translated && paths.some((path) => fitsRouteParameters(path, node.endpoint!.path))),
       );
+      // A specific route takes precedence over a catch-all route that also matches.
+      const matches = matched.some((node) => !catchAll(node.endpoint!.path))
+        ? matched.filter((node) => !catchAll(node.endpoint!.path))
+        : matched;
       const relative =
         request.address.startsWith("/") &&
         !request.address.startsWith("//") &&
