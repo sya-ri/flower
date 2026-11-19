@@ -1,3 +1,4 @@
+import { evaluation } from "./evaluation.ts";
 import ts from "typescript";
 import type { GraphNode } from "flower-code-analysis";
 import { walk, expressionLabel, type TypeScriptContext } from "./index.ts";
@@ -102,6 +103,7 @@ export function sourceValues(
   frameworkValues: (node: ts.Node, path: readonly string[]) => SourceValue[] | undefined,
   cycles: ResolutionCycles,
 ) {
+  const evaluator = evaluation(c);
   const callers = new Map<string, (ts.CallExpression | ts.NewExpression)[]>();
   const functions = new Map<string, ts.FunctionLikeDeclaration>();
   const indirect: (ts.CallExpression | ts.NewExpression)[] = [];
@@ -760,8 +762,18 @@ export function sourceValues(
       return values ?? (target ? [{ node, target }] : undefined);
     }
     if (ts.isElementAccessExpression(node)) {
+      // Static evaluation marks unknown template parts as `{param}`; such a key is not exact.
       const key = node.argumentExpression && c.value(node.argumentExpression);
-      return key === undefined ? undefined : resolve(node.expression, [key, ...path], visited);
+      if (key !== undefined && !key.includes("{param}"))
+        return resolve(node.expression, [key, ...path], visited);
+      // A computed key derived from the same inputs as a computed member selects that member.
+      const values = node.argumentExpression
+        ? evaluator.members(node.expression, node.argumentExpression)
+        : [];
+      const resolved = values.map((value) => resolve(value, path, visited, awaited));
+      return values.length && resolved.every((value) => value !== undefined)
+        ? resolved.flatMap((value) => value!)
+        : undefined;
     }
     if (ts.isObjectLiteralExpression(node))
       return path.length ? member(node, path, visited) : [{ node }];

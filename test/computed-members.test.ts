@@ -1,0 +1,46 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
+import { analyze } from "../src/index.ts";
+import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
+import { sourceWorkspace } from "./helpers.ts";
+
+test("computed keys derived from the same inputs select the matching computed member", async (t) => {
+  const root = await sourceWorkspace({
+    "names.ts": [
+      "export const camel=(text:string)=>text.replace(/-([a-z])/g,(_:string,letter:string)=>letter.toUpperCase());",
+      "export const upper=(text:string)=>text.charAt(0).toUpperCase()+text.slice(1);",
+    ].join("\n"),
+    "input.ts": [
+      "import {camel,upper} from './names.ts';",
+      "function record(value:string){return value}",
+      "function reset(){return ''}",
+      "export const inputSlice=(key:string)=>{const name=camel(key);const setter=`set${upper(name)}`;const clear=`clear${upper(name)}`;",
+      "return ()=>({[name]:'',[setter]:(value:string)=>record(value),[clear]:()=>reset()})};",
+    ].join("\n"),
+    "list.ts": [
+      "import {camel,upper} from './names.ts';",
+      "import {inputSlice} from './input.ts';",
+      "export const listSlice=(key:string)=>{const setter=`set${upper(camel(key))}`;const create=inputSlice(key);",
+      "return ()=>{const base=create() as Record<string,(value?:string)=>string>;const update=base[setter];return {...base,add:()=>update('x')}}};",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([])] });
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.file}:${item.expression}`),
+    [],
+  );
+  const setter = snapshot.nodes.find(
+    (node) => node.file === "input.ts" && node.line === 5 && node.label.includes("setter"),
+  );
+  const add = snapshot.nodes.find((node) => node.label === "add")!;
+  const calls = snapshot.edges
+    .filter((edge) => edge.from === add.id)
+    .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)!);
+  assert.ok(
+    calls.some((node) => node.file === "input.ts" && node.line === 5),
+    `add calls ${calls.map((node) => node.label).join(", ")} (${setter?.label})`,
+  );
+  assert.ok(!calls.some((node) => node.label.includes("clear")));
+});

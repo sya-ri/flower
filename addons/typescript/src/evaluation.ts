@@ -84,6 +84,96 @@ export function returnedExpressions(fn: ts.SignatureDeclaration): ts.Expression[
 }
 
 /**
+ * A known literal part of a symbolic string.
+ */
+interface TextTerm {
+  /**
+   * Discriminant.
+   */
+  kind: "text";
+
+  /**
+   * Literal text.
+   */
+  value: string;
+}
+
+/**
+ * A formal input that no call in the chain bound.
+ */
+interface InputTerm {
+  /**
+   * Discriminant.
+   */
+  kind: "input";
+
+  /**
+   * Unbound parameter, compared by identity.
+   */
+  parameter: ts.ParameterDeclaration;
+}
+
+/**
+ * A function argument, such as a replacement callback, compared by identity.
+ */
+interface FunctionTerm {
+  /**
+   * Discriminant.
+   */
+  kind: "function";
+
+  /**
+   * Function expression.
+   */
+  node: ts.Node;
+}
+
+/**
+ * A string builtin applied to a symbolic receiver.
+ */
+interface ApplyTerm {
+  /**
+   * Discriminant.
+   */
+  kind: "apply";
+
+  /**
+   * Builtin method name.
+   */
+  name: string;
+
+  /**
+   * Symbolic receiver.
+   */
+  receiver: Term;
+
+  /**
+   * Symbolic arguments.
+   */
+  arguments: Term[];
+}
+
+/**
+ * Concatenated parts with adjacent literals joined.
+ */
+interface ConcatTerm {
+  /**
+   * Discriminant.
+   */
+  kind: "concat";
+
+  /**
+   * Ordered parts.
+   */
+  parts: Term[];
+}
+
+/**
+ * A symbolic string: unbound formal inputs stay symbols, and builtins on them stay applications.
+ */
+type Term = TextTerm | InputTerm | FunctionTerm | ApplyTerm | ConcatTerm;
+
+/**
  * Evaluate source call chains with their argument bindings, without executing analyzed code.
  */
 export function evaluation(c: TypeScriptContext) {
@@ -328,5 +418,199 @@ export function evaluation(c: TypeScriptContext) {
     return c.value(value);
   }
 
-  return { bind, functions, string };
+  /**
+   * Join adjacent literal parts so equal values compare structurally.
+   */
+  const concat = (parts: Term[]): Term => {
+    const flat: Term[] = [];
+    for (const part of parts.flatMap((item) => (item.kind === "concat" ? item.parts : [item]))) {
+      const last = flat.at(-1);
+      if (part.kind === "text" && last?.kind === "text")
+        flat[flat.length - 1] = { kind: "text", value: last.value + part.value };
+      else if (!(part.kind === "text" && part.value === "")) flat.push(part);
+    }
+    return flat.length === 1 ? flat[0] : flat.length ? { kind: "concat", parts: flat } : text("");
+  };
+
+  /**
+   * A literal term.
+   */
+  const text = (value: string): Term => ({ kind: "text", value });
+
+  /**
+   * Structural equality, with formal inputs and functions compared by declaration identity.
+   */
+  const same = (left: Term, right: Term): boolean => {
+    if (left.kind !== right.kind) return false;
+    switch (left.kind) {
+      case "text":
+        return left.value === (right as typeof left).value;
+      case "input":
+        return left.parameter === (right as typeof left).parameter;
+      case "function":
+        return left.node === (right as typeof left).node;
+      case "apply": {
+        const other = right as typeof left;
+        return (
+          left.name === other.name &&
+          same(left.receiver, other.receiver) &&
+          left.arguments.length === other.arguments.length &&
+          left.arguments.every((argument, index) => same(argument, other.arguments[index]))
+        );
+      }
+      case "concat": {
+        const other = right as typeof left;
+        return (
+          left.parts.length === other.parts.length &&
+          left.parts.every((part, index) => same(part, other.parts[index]))
+        );
+      }
+    }
+  };
+
+  /**
+   * Evaluate a symbolic string; unknown values other than unbound formal inputs leave it unknown.
+   */
+  function term(node: ts.Node | undefined, environment: Environment, depth = 0): Term | undefined {
+    if (!node || depth > maxDepth) return undefined;
+    const exact = string(node, environment, depth);
+    if (exact !== undefined) return text(exact);
+    const value = unwrap(node);
+    if (ts.isRegularExpressionLiteral(value)) return text(value.text);
+    if (ts.isArrowFunction(value) || ts.isFunctionExpression(value))
+      return { kind: "function", node: value };
+    if (ts.isTemplateExpression(value)) {
+      const parts: Term[] = [text(value.head.text)];
+      for (const span of value.templateSpans) {
+        const part = term(span.expression, environment, depth + 1);
+        if (!part) return undefined;
+        parts.push(part, text(span.literal.text));
+      }
+      return concat(parts);
+    }
+    if (ts.isBinaryExpression(value) && value.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const left = term(value.left, environment, depth + 1);
+      const right = left && term(value.right, environment, depth + 1);
+      return left && right ? concat([left, right]) : undefined;
+    }
+    if (ts.isCallExpression(value)) {
+      const callee = unwrap(value.expression);
+      if (ts.isPropertyAccessExpression(callee)) {
+        const receiver = term(callee.expression, environment, depth + 1);
+        if (receiver && receiver.kind !== "text" && receiver.kind !== "function") {
+          const args = value.arguments.map((argument) => term(argument, environment, depth + 1));
+          return args.every((argument) => argument !== undefined)
+            ? { kind: "apply", name: callee.name.text, receiver, arguments: args as Term[] }
+            : undefined;
+        }
+      }
+      const results = functions(callee, environment, depth + 1).flatMap((applied) => {
+        const inner = bind(applied.fn, value, environment, applied.environment);
+        return returnedExpressions(applied.fn).map((returned) => term(returned, inner, depth + 1));
+      });
+      return results.length && results.every((item) => item && same(item, results[0]!))
+        ? results[0]
+        : undefined;
+    }
+    if (!ts.isIdentifier(value)) return undefined;
+    const declaration = c.binding(value);
+    if (declaration && ts.isParameter(declaration)) {
+      const binding = environment.get(declaration);
+      if (!binding) return { kind: "input", parameter: declaration };
+      return "value" in binding
+        ? text(binding.value)
+        : term(binding.expression, binding.environment, depth + 1);
+    }
+    if (
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      ts.isVariableDeclarationList(declaration.parent) &&
+      declaration.parent.flags & ts.NodeFlags.Const &&
+      declaration.initializer
+    )
+      return term(declaration.initializer, environment, depth + 1);
+    return undefined;
+  }
+
+  /**
+   * Values an object expression assigns to a computed member, following the call chain that built
+   * it so keys derived from the same inputs match even when their strings are unknown.
+   */
+  function members(
+    receiver: ts.Node,
+    key: ts.Expression,
+    environment: Environment = new Map(),
+  ): ts.Node[] {
+    const wanted = term(key, environment);
+    if (!wanted) return [];
+    /**
+     * Values assigned to the wanted key within one object-producing expression.
+     */
+    const visit = (node: ts.Node, scope: Environment, depth: number): ts.Node[] => {
+      if (depth > maxDepth) return [];
+      const value = unwrap(node);
+      if (ts.isObjectLiteralExpression(value)) {
+        let found: ts.Node[] = [];
+        for (const property of value.properties) {
+          if (ts.isSpreadAssignment(property)) {
+            const spread = visit(property.expression, scope, depth + 1);
+            if (spread.length) found = spread;
+            continue;
+          }
+          if (
+            !ts.isPropertyAssignment(property) &&
+            !ts.isShorthandPropertyAssignment(property) &&
+            !ts.isMethodDeclaration(property)
+          )
+            continue;
+          const name = ts.isComputedPropertyName(property.name)
+            ? term(property.name.expression, scope)
+            : ts.isIdentifier(property.name) ||
+                ts.isStringLiteralLike(property.name) ||
+                ts.isNumericLiteral(property.name)
+              ? text(property.name.text)
+              : undefined;
+          if (name && same(name, wanted))
+            found = [
+              ts.isPropertyAssignment(property)
+                ? property.initializer
+                : ts.isShorthandPropertyAssignment(property)
+                  ? property.name
+                  : property,
+            ];
+        }
+        return found;
+      }
+      if (ts.isConditionalExpression(value))
+        return [
+          ...visit(value.whenTrue, scope, depth + 1),
+          ...visit(value.whenFalse, scope, depth + 1),
+        ];
+      if (ts.isCallExpression(value))
+        return functions(value.expression, scope).flatMap((applied) => {
+          const inner = bind(applied.fn, value, scope, applied.environment);
+          return returnedExpressions(applied.fn).flatMap((returned) =>
+            visit(returned, inner, depth + 1),
+          );
+        });
+      if (!ts.isIdentifier(value)) return [];
+      const declaration = c.binding(value);
+      if (declaration && ts.isParameter(declaration)) {
+        const binding = scope.get(declaration);
+        return binding && "expression" in binding
+          ? visit(binding.expression, binding.environment, depth + 1)
+          : [];
+      }
+      return declaration &&
+        ts.isVariableDeclaration(declaration) &&
+        ts.isVariableDeclarationList(declaration.parent) &&
+        declaration.parent.flags & ts.NodeFlags.Const &&
+        declaration.initializer
+        ? visit(declaration.initializer, scope, depth + 1)
+        : [];
+    };
+    return visit(receiver, environment, 0);
+  }
+
+  return { bind, functions, string, members };
 }
