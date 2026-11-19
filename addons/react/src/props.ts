@@ -32,6 +32,50 @@ export function classPropsOwner(node: ts.Node): ts.ClassLikeDeclaration | undefi
     node.expression.kind !== ts.SyntaxKind.ThisKeyword
   )
     return;
+  return instanceOwner(node);
+}
+
+/**
+ * The declaration a destructured binding reads, with the member path through nested patterns
+ * such as `const { props: { onSave } } = this`.
+ */
+export function bindingSource(binding: ts.BindingElement):
+  | {
+      /**
+       * Variable or parameter whose value the outermost pattern destructures.
+       */
+      container: ts.VariableDeclaration | ts.ParameterDeclaration;
+
+      /**
+       * Static member names from the container's value to the binding.
+       */
+      path: string[];
+    }
+  | undefined {
+  const path: string[] = [];
+  let element: ts.Node = binding;
+  while (ts.isBindingElement(element)) {
+    if (element.dotDotDotToken || !ts.isObjectBindingPattern(element.parent)) return;
+    const key = element.propertyName ?? element.name;
+    const text =
+      ts.isIdentifier(key) || ts.isStringLiteralLike(key) || ts.isNumericLiteral(key)
+        ? key.text
+        : ts.isComputedPropertyName(key) && ts.isStringLiteralLike(key.expression)
+          ? key.expression.text
+          : undefined;
+    if (text === undefined) return;
+    path.unshift(text);
+    element = element.parent.parent;
+  }
+  return ts.isVariableDeclaration(element) || ts.isParameter(element)
+    ? { container: element, path }
+    : undefined;
+}
+
+/**
+ * The class whose instance `this` denotes at a node, without crossing a nested function's own this.
+ */
+export function instanceOwner(node: ts.Node): ts.ClassLikeDeclaration | undefined {
   for (let owner: ts.Node | undefined = node.parent; owner; owner = owner.parent) {
     if (ts.isClassLike(owner)) return owner;
     if (
@@ -188,15 +232,26 @@ export function reactProps(
       declaration.initializer
     )
       return inputValue(declaration.initializer, seen);
-    const container =
-      declaration && ts.isBindingElement(declaration) ? declaration.parent.parent : declaration;
+    const source = declaration && ts.isBindingElement(declaration) && bindingSource(declaration);
+    const container = source ? source.container : declaration;
     if (
       container &&
       ts.isVariableDeclaration(container) &&
       immutable(container) &&
       container.initializer
-    )
+    ) {
+      // const { props: { onSave } } = this
+      const owner =
+        container.initializer.kind === ts.SyntaxKind.ThisKeyword &&
+        source &&
+        source.path[0] === "props" &&
+        instanceOwner(container.initializer);
+      if (owner) {
+        const target = classComponentTarget(c, owner);
+        return !!target && uses.has(target.id);
+      }
       return inputValue(container.initializer, seen);
+    }
     if (container && ts.isParameter(container)) {
       const owner = c.target(container.parent);
       return (
@@ -337,6 +392,12 @@ export function reactProps(
       const target = classComponentTarget(c, classOwner);
       return target ? prop(target.id, path, visited) : undefined;
     }
+    const instance =
+      node.kind === ts.SyntaxKind.ThisKeyword && key === "props" && instanceOwner(node);
+    if (instance) {
+      const target = classComponentTarget(c, instance);
+      return target ? prop(target.id, tail, visited) : undefined;
+    }
     if (ts.isPropertyAccessExpression(node))
       return object(node.expression, [node.name.text, ...path], visited);
     if (ts.isObjectLiteralExpression(node)) {
@@ -384,22 +445,18 @@ export function reactProps(
       !declaration.dotDotDotToken &&
       ts.isObjectBindingPattern(declaration.parent)
     ) {
-      const member = name(declaration.propertyName ?? declaration.name);
-      if (member === undefined) return;
-      const container = declaration.parent.parent;
+      const source = bindingSource(declaration);
+      if (!source) return;
+      const { container, path: members } = source;
       if (ts.isParameter(container)) {
         const owner = c.target(container.parent);
         const index = owner
           ? implementations.get(owner.id)?.parameters.indexOf(container)
           : undefined;
         if (owner && index !== undefined && index >= 0)
-          return prop(owner.id, [member, ...path], visited, index);
-      } else if (
-        ts.isVariableDeclaration(container) &&
-        immutable(container) &&
-        container.initializer
-      )
-        return object(container.initializer, [member, ...path], visited);
+          return prop(owner.id, [...members, ...path], visited, index);
+      } else if (immutable(container) && container.initializer)
+        return object(container.initializer, [...members, ...path], visited);
     }
     if (
       declaration &&
@@ -507,21 +564,17 @@ export function reactProps(
       !declaration.dotDotDotToken &&
       ts.isObjectBindingPattern(declaration.parent)
     ) {
-      const key = name(declaration.propertyName ?? declaration.name);
-      if (key === undefined) return;
-      if (ts.isParameter(declaration.parent.parent)) {
-        const owner = c.target(declaration.parent.parent.parent);
+      const source = bindingSource(declaration);
+      if (!source) return;
+      const { container, path } = source;
+      if (ts.isParameter(container)) {
+        const owner = c.target(container.parent);
         const index = owner
-          ? implementations.get(owner.id)?.parameters.indexOf(declaration.parent.parent)
+          ? implementations.get(owner.id)?.parameters.indexOf(container)
           : undefined;
-        if (owner && index !== undefined && index >= 0)
-          return prop(owner.id, [key], visited, index);
-      } else if (
-        ts.isVariableDeclaration(declaration.parent.parent) &&
-        immutable(declaration.parent.parent) &&
-        declaration.parent.parent.initializer
-      )
-        return object(declaration.parent.parent.initializer, [key], visited) ?? undefined;
+        if (owner && index !== undefined && index >= 0) return prop(owner.id, path, visited, index);
+      } else if (immutable(container) && container.initializer)
+        return object(container.initializer, path, visited) ?? undefined;
     }
   }
 

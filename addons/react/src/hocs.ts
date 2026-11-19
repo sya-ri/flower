@@ -1,7 +1,13 @@
 import ts from "typescript";
 import { walk, type TypeScriptContext } from "@flower-code-analysis/typescript";
 import { completeFactoryReturns } from "@flower-code-analysis/typescript/rules";
-import { classComponentTarget, classPropsOwner, type ReactTarget } from "./props.ts";
+import {
+  bindingSource,
+  classComponentTarget,
+  classPropsOwner,
+  instanceOwner,
+  type ReactTarget,
+} from "./props.ts";
 
 /**
  * A captured higher-order component registration supplies only the props it owns.
@@ -571,21 +577,15 @@ export function reactHocs(c: TypeScriptContext) {
       binding.parent.parameters[0] === binding
     )
       return { component: binding.parent, path };
-    if (
-      binding &&
-      ts.isBindingElement(binding) &&
-      !binding.dotDotDotToken &&
-      ts.isObjectBindingPattern(binding.parent)
-    ) {
-      const container = binding.parent.parent;
-      const key = binding.propertyName ?? binding.name;
-      if (!ts.isIdentifier(key) && !ts.isStringLiteralLike(key)) return;
+    const source = binding && ts.isBindingElement(binding) && bindingSource(binding);
+    if (source) {
+      const { container, path: keys } = source;
       if (
         ts.isParameter(container) &&
         ts.isFunctionLike(container.parent) &&
         container.parent.parameters[0] === container
       )
-        return { component: container.parent, path: [key.text, ...path] };
+        return { component: container.parent, path: [...keys, ...path] };
       // const { onSave } = this.props, or the same pattern over a function component's props.
       if (
         ts.isVariableDeclaration(container) &&
@@ -593,9 +593,13 @@ export function reactHocs(c: TypeScriptContext) {
         ts.isVariableDeclarationList(container.parent) &&
         container.parent.flags & ts.NodeFlags.Const
       ) {
-        const source = propAccess(container.initializer);
-        if (source)
-          return { component: source.component, path: [...source.path, key.text, ...path] };
+        const owner =
+          container.initializer.kind === ts.SyntaxKind.ThisKeyword &&
+          keys[0] === "props" &&
+          instanceOwner(container.initializer);
+        if (owner) return { component: owner, path: [...keys.slice(1), ...path] };
+        const inner = propAccess(container.initializer);
+        if (inner) return { component: inner.component, path: [...inner.path, ...keys, ...path] };
       }
     }
   }

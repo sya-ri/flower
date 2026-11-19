@@ -667,3 +667,46 @@ export default withRouter(connect(null, (dispatch) => ({ ...actions(dispatch) })
     ),
   );
 });
+
+test("props destructured through nested patterns of this reach the values callers and routers supply", async (t) => {
+  const root = await sourceWorkspace({
+    "child.tsx": `import React from "react";
+import { connect } from "react-redux";
+class Child extends React.Component {
+  go() { const { history, done } = this.props; history.push("/next"); done(); }
+  render() { return null; }
+}
+export default connect(null, null)(Child);
+`,
+    "page.tsx": `import React from "react";
+import { withRouter } from "react-router-dom";
+import Child from "./child.tsx";
+class Page extends React.Component {
+  finish = () => {};
+  tiles = () => {
+    const { props: { history }, finish } = this;
+    return <Child history={history} done={finish} />;
+  };
+  render() { const { props: { history } } = this; history.replace("/"); return this.tiles(); }
+}
+export default withRouter(Page);
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules], [".tsx"])],
+  });
+  assert.deepEqual(
+    snapshot.unresolved.map((row) => `${row.file}:${row.expression}`),
+    [],
+  );
+  const labels = snapshot.edges
+    .filter((edge) => edge.evidence === "react-hoc-prop")
+    .map((edge) => `${edge.file}:${snapshot.nodes.find((node) => node.id === edge.to)?.label}`)
+    .sort();
+  assert.deepEqual(labels, [
+    "child.tsx:@types/history::History.push",
+    "child.tsx:finish",
+    "page.tsx:@types/history::History.replace",
+  ]);
+});
