@@ -97,3 +97,53 @@ test("selected store members resolve to the actions their state creator returns"
   assert.ok(snapshot.edges.filter((edge) => edge.to === increment.id).length >= 2);
   assert.ok(snapshot.edges.filter((edge) => edge.to === reset.id).length >= 2);
 });
+
+test("stores supplied through mutable providers resolve selected members by state type", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "app",
+      dependencies: { zustand: "5.0.0", react: "19.0.0" },
+    }),
+    "node_modules/zustand/package.json": JSON.stringify({
+      name: "zustand",
+      version: "5.0.0",
+      types: "index.d.ts",
+    }),
+    "node_modules/zustand/index.d.ts": `${declarations}export declare function useStore<S,U>(api:StoreApi<S>,selector:(state:S)=>U):U;`,
+    "node_modules/zustand/react/shallow.d.ts":
+      "export declare function useShallow<S,U>(selector:(state:S)=>U):(state:S)=>U;",
+    "node_modules/react/package.json": JSON.stringify({
+      name: "react",
+      version: "19.0.0",
+      types: "index.d.ts",
+    }),
+    "node_modules/react/index.d.ts":
+      "export interface Context<T>{}export declare function createContext<T>(value:T):Context<T>;export declare function useContext<T>(context:Context<T>):T;export declare function useRef<T>(value:T):{current:T};",
+    "store.ts": [
+      "import {createStore} from 'zustand';",
+      "export type State={n:number}&{sync:()=>void};",
+      "export const createFormStore=(n:number)=>createStore<State>((set)=>({n,sync:()=>set({n:0})}));",
+      "export type Api=ReturnType<typeof createFormStore>;",
+    ].join("\n"),
+    "hook.ts": [
+      "import {useContext,createContext,useRef} from 'react';",
+      "import {useStore} from 'zustand';",
+      "import {useShallow} from 'zustand/react/shallow';",
+      "import {createFormStore,type State,type Api} from './store.ts';",
+      "export const Ctx=createContext<Api|null>(null);",
+      "export function useProvided(){const ref=useRef<Api|null>(null);if(!ref.current)ref.current=createFormStore(1);return ref.current}",
+      "export const useForm=<T,>(selector:(state:State)=>T):T=>{const store=useContext(Ctx);if(!store)throw new Error('missing');return useStore(store,selector)};",
+      "export function useFooter(){const {sync}=useForm(useShallow((s)=>({sync:s.sync})));return ()=>sync()}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createNpmTypesAdapter(["zustand", "react"], undefined, [zustandRules])],
+  });
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.file}:${item.line}:${item.expression}`),
+    [],
+  );
+  const sync = snapshot.nodes.find((node) => node.label === "sync")!;
+  assert.ok(snapshot.edges.some((edge) => edge.to === sync.id && edge.file === "hook.ts"));
+});

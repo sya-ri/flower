@@ -108,6 +108,24 @@ function returnsOf(fn: SourceFunction): ts.Expression[] {
 }
 
 /**
+ * Compare state types; inference can drop an alias while keeping the same intersection members.
+ */
+function sameType(left: ts.Type | undefined, right: ts.Type | undefined): boolean {
+  if (!left || !right) return false;
+  if (left === right) return true;
+  if (left.aliasSymbol && left.aliasSymbol === right.aliasSymbol)
+    return (left.aliasTypeArguments ?? []).every(
+      (argument, index) => argument === right.aliasTypeArguments?.[index],
+    );
+  if ((left.isIntersection() && right.isIntersection()) || (left.isUnion() && right.isUnion())) {
+    const members = new Set((left as ts.UnionOrIntersectionType).types);
+    const others = (right as ts.UnionOrIntersectionType).types;
+    return members.size === others.length && others.every((type) => members.has(type));
+  }
+  return false;
+}
+
+/**
  * zustand calls a state creator with `set`, `get`, and the store API; none are application code.
  * Selectors and `get()` read the object the creator returns, so their members resolve to it.
  */
@@ -318,7 +336,7 @@ export function zustandRules(c: TypeScriptContext): TypeScriptRule {
       const owned = storeCreators(selectors.get(declaration)!);
       if (owned.size) return [...owned];
       const type = c.type(value);
-      return [...creators].filter((fn) => type && stateTypes.get(fn) === type);
+      return [...creators].filter((fn) => sameType(type, stateTypes.get(fn)));
     }
     if (!ts.isCallExpression(value) || value.arguments.length) return [];
     const input = inputs.input(value.expression);
