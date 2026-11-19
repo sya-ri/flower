@@ -139,7 +139,7 @@ Pass `--rewrite-config rewrites.json` to `flower-http`, or pass the rewrites arr
 }
 ```
 
-Enable `--suffix-match` or the fourth argument of `createHttpResolver` to inspect candidate links when a prefix is unknown. The resolver requires compatible verbs and at least two matching literal path segments. It retains every compatible route as a `candidate` edge and keeps the original request gap, with a separate reason when more than one route matches.
+Enable `--suffix-match` or the fourth argument of `createHttpResolver` to inspect candidate links when a prefix or a requested segment is unknown, including segments left unresolved after a gateway rewrite. The resolver requires compatible verbs and at least two matching literal path segments. It retains every compatible route as a `candidate` edge and keeps the original request gap, with a separate reason when more than one route matches.
 
 ## Available packages
 

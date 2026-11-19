@@ -394,3 +394,50 @@ test("client contracts accept captured paths with spaces and parentheses and rej
       /Invalid server HTTP contract/,
     );
 });
+
+test("suffix matching reads unknown request segments left by a gateway rewrite", async (t) => {
+  const root = await sourceWorkspace({
+    "web/load.ts": `export function load(origin: string, region: string, channel: string) {
+      return fetch(\`\${origin}/\${region}/api/\${channel}/v1/items/list\`);
+    }`,
+    "api/routes.ts": `import express from "express"; const app = express();
+      app.get("/live/:version/:tenant/:region/items/list", () => {});
+      app.get("/app/:version/:tenant/:region/items/list", () => {});
+    `,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const rewrites = [
+    {
+      from: "/{region}/api/{channel}/{version}/{rest*}",
+      to: "/{channel}/{version}/{tenant}/{region}/{rest*}",
+      service: "api",
+    },
+  ];
+  const options = {
+    adapters: [createTypeScriptAdapter([expressRules, fetchRules])],
+    config: {
+      services: [
+        { root: "web", name: "web" },
+        { root: "api", name: "api" },
+      ],
+    },
+  };
+  const exact = await analyze(root, {
+    ...options,
+    resolvers: [createHttpResolver([], [], rewrites)],
+  });
+  assert.ok(!exact.edges.some((edge) => edge.confidence === "candidate"));
+  const snapshot = await analyze(root, {
+    ...options,
+    resolvers: [createHttpResolver([], [], rewrites, true)],
+  });
+  const paths = new Map(snapshot.nodes.map((node) => [node.id, node.endpoint?.path]));
+  assert.deepEqual(
+    snapshot.edges
+      .filter((edge) => edge.confidence === "candidate")
+      .map((edge) => paths.get(edge.to))
+      .sort(),
+    ["/app/:version/:tenant/:region/items/list", "/live/:version/:tenant/:region/items/list"],
+  );
+  assert.ok(snapshot.unresolved.some((row) => row.reason === "ambiguous-http-suffix"));
+});

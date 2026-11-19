@@ -38,15 +38,21 @@ function fitsRouteParameters(path: string, route: string): boolean {
 
 /**
  * Unbounded prefixes leave a suffix that cannot by itself establish a deployment or route.
+ * A requested path is also partial when one of its segments has an unknown value; route
+ * templates may spell parameters the same way, so only requests are read like this.
  */
-function knownSuffix(path: string) {
+function knownSuffix(path: string, requested = false) {
   const prefix = /^(?:\{(?:param|origin|runtime-origin|dynamic)\})+(?=\/)/.exec(path);
   const segments = routePattern(prefix ? path.slice(prefix[0].length) : path)
     .split("/")
     .filter(Boolean);
   const raw = (prefix ? path.slice(prefix[0].length) : path).split("/").filter(Boolean);
   const unknown = raw.lastIndexOf("{dynamic}");
-  return { segments: segments.slice(unknown + 1), partial: !!prefix || unknown >= 0 };
+  const unknownSegment = requested && raw.some((segment) => /^\{[^}]+\}$/.test(segment));
+  return {
+    segments: segments.slice(unknown + 1),
+    partial: !!prefix || unknown >= 0 || unknownSegment,
+  };
 }
 
 /**
@@ -59,7 +65,7 @@ function suffixResolution(
   services: string[],
 ): ReturnType<RequestResolver["resolve"]> | undefined {
   const method = request.method.toUpperCase();
-  const inbound = paths.map(knownSuffix);
+  const inbound = paths.map((path) => knownSuffix(path, true));
   const candidates = new Map<string, number>();
   for (const target of snapshot.nodes) {
     const endpoint = target.endpoint;
@@ -99,7 +105,7 @@ function suffixResolution(
     targets: [...candidates.keys()],
     confidence: "candidate",
     reason: candidates.size > 1 ? "ambiguous-http-suffix" : "http-suffix-candidate",
-    evidence: `HTTP suffix match (${spans.join(", ")} matching segments; ${candidates.size} candidate route(s)); prefix remains unknown.`,
+    evidence: `HTTP suffix match (${spans.join(", ")} matching segments; ${candidates.size} candidate route(s)); unknown request segments remain.`,
   };
 }
 
