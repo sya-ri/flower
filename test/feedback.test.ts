@@ -129,6 +129,12 @@ export function use() {
   custom("stage")(2).pipe(3);
 }
 export function missing() { return make().run(); }
+let shared;
+const client = () => {
+  if (shared === undefined) shared = make();
+  return shared;
+};
+export function cached() { return client().run(); }
 export function dynamic(value) { return value.run(); }`,
     "node_modules/example-task/package.json":
       '{"name":"example-task","version":"1","types":"types.d.ts"}',
@@ -161,6 +167,12 @@ export function create(value: number): Task;`,
     snapshot.unresolved.some(
       (row) =>
         row.expression === "make().run" && row.reason === "missing-dependency-types:missing-task",
+    ),
+  );
+  assert.ok(
+    snapshot.unresolved.some(
+      (row) =>
+        row.expression === "client().run" && row.reason === "missing-dependency-types:missing-task",
     ),
   );
   assert.ok(

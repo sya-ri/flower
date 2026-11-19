@@ -1827,6 +1827,75 @@ export function createTypeScriptAdapter(
         addEdge,
       };
 
+      const assignments = new Map<ts.VariableDeclaration, ts.Expression[] | undefined>();
+
+      /**
+       * Values a mutable binding can hold, or undefined when an update is not a plain assignment.
+       */
+      function assignedValues(binding: ts.VariableDeclaration): ts.Expression[] | undefined {
+        if (assignments.has(binding)) return assignments.get(binding);
+        const scope = ts.findAncestor(binding, (node) => ts.isBlock(node) || ts.isSourceFile(node));
+        let values: ts.Expression[] | undefined =
+          scope && ts.isIdentifier(binding.name)
+            ? binding.initializer
+              ? [binding.initializer]
+              : []
+            : undefined;
+        if (values)
+          walk(scope!, (node) => {
+            if (!values || !ts.isIdentifier(node) || node === binding.name) return;
+            if (context.binding(node) !== binding) return;
+            const parent = node.parent;
+            if (
+              ts.isBinaryExpression(parent) &&
+              parent.left === node &&
+              parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+            ) {
+              // Resetting a cached value to null or undefined does not supply another producer.
+              if (
+                parent.right.kind !== ts.SyntaxKind.NullKeyword &&
+                !(ts.isIdentifier(parent.right) && parent.right.text === "undefined")
+              )
+                values.push(parent.right);
+            } else if (written(node)) values = undefined;
+          });
+        assignments.set(binding, values);
+        return values;
+      }
+
+      /**
+       * Compound updates and destructuring targets change a binding without a plain value.
+       */
+      function written(node: ts.Node): boolean {
+        for (let current = node; current.parent; current = current.parent) {
+          const parent = current.parent;
+          if (ts.isBinaryExpression(parent))
+            return (
+              parent.left === current &&
+              parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+              parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+            );
+          if (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent))
+            return (
+              parent.operator === ts.SyntaxKind.PlusPlusToken ||
+              parent.operator === ts.SyntaxKind.MinusMinusToken
+            );
+          if (ts.isForOfStatement(parent) || ts.isForInStatement(parent))
+            return parent.initializer === current;
+          if (
+            !ts.isArrayLiteralExpression(parent) &&
+            !ts.isObjectLiteralExpression(parent) &&
+            !(ts.isPropertyAssignment(parent) && parent.initializer === current) &&
+            !ts.isShorthandPropertyAssignment(parent) &&
+            !ts.isSpreadElement(parent) &&
+            !ts.isSpreadAssignment(parent) &&
+            !ts.isParenthesizedExpression(parent)
+          )
+            return false;
+        }
+        return false;
+      }
+
       /**
        * Locate an untyped imported producer without mistaking an application parameter for a package.
        */
@@ -1853,6 +1922,7 @@ export function createTypeScriptAdapter(
             return supplied.module;
           return;
         }
+        const binding = ts.isIdentifier(node) ? context.binding(node) : undefined;
         if (
           ts.isCallExpression(node) ||
           ts.isNewExpression(node) ||
@@ -1861,17 +1931,31 @@ export function createTypeScriptAdapter(
           ts.isParenthesizedExpression(node) ||
           ts.isNonNullExpression(node) ||
           ts.isAwaitExpression(node)
-        )
-          return missingDependency(node.expression, seen);
-        const binding = context.binding(node);
-        if (
-          binding &&
-          ts.isVariableDeclaration(binding) &&
-          binding.initializer &&
-          ts.isVariableDeclarationList(binding.parent) &&
-          binding.parent.flags & ts.NodeFlags.Const
-        )
-          return missingDependency(binding.initializer, seen);
+        ) {
+          const inner = missingDependency(node.expression, seen);
+          if (inner || !ts.isCallExpression(node)) return inner;
+        } else {
+          if (
+            binding &&
+            ts.isVariableDeclaration(binding) &&
+            binding.initializer &&
+            ts.isVariableDeclarationList(binding.parent) &&
+            binding.parent.flags & ts.NodeFlags.Const
+          )
+            return missingDependency(binding.initializer, seen);
+          if (!ts.isIdentifier(node)) return;
+        }
+        // A reassigned binding or a source function's returns keep one untyped producer.
+        const values =
+          binding && ts.isVariableDeclaration(binding)
+            ? assignedValues(binding)
+            : flows
+                .resolve(node)
+                ?.filter((value) => !value.absent && value.node !== node)
+                .map((value) => value.node);
+        const producers = values?.map((value) => missingDependency(value, seen));
+        const [first] = producers ?? [];
+        return first && producers!.every((module) => module === first) ? first : undefined;
       }
       workspace.onProgress?.("TypeScript: indexing direct calls");
       const flows = sourceValues(
