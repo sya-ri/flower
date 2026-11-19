@@ -115,6 +115,56 @@ export function sourceValues(
   const frames = new Map<string, number>();
 
   /**
+   * Calls whose arguments currently supply each function's inputs while its returns are resolved.
+   */
+  const boundCalls = new Map<ts.FunctionLikeDeclaration, ts.CallExpression | ts.NewExpression>();
+
+  /**
+   * Occurrences of the active bound calls; values resolved under different bindings differ.
+   */
+  const bindingContext: string[] = [];
+
+  /**
+   * Bind a function and the enclosing curried factories to the call that supplies their inputs.
+   * A function already bound on the active stack keeps its outer binding so recursion stays finite.
+   */
+  function bindCall(
+    implementation: ts.FunctionLikeDeclaration,
+    call: ts.CallExpression | ts.NewExpression,
+  ): () => void {
+    const added: ts.FunctionLikeDeclaration[] = [];
+    let current: ts.FunctionLikeDeclaration | undefined = implementation;
+    let site: ts.Node = call;
+    while (current && (ts.isCallExpression(site) || ts.isNewExpression(site))) {
+      if (boundCalls.has(current)) break;
+      boundCalls.set(current, site);
+      bindingContext.push(`${c.source(site).path}:${site.getStart()}:${site.end}`);
+      added.push(current);
+      // f(a)(b): the function called with b closes over the inputs that f received from f(a).
+      const factoryCall: ts.Node = site.expression;
+      if (!ts.isCallExpression(factoryCall)) break;
+      const factory = c.target(factoryCall.expression);
+      const outer = factory && functions.get(factory.id);
+      if (!outer || !isWithin(current, outer)) break;
+      current = outer;
+      site = factoryCall;
+    }
+    return () => {
+      for (const item of added) boundCalls.delete(item);
+      bindingContext.length -= added.length;
+    };
+  }
+
+  /**
+   * Whether a function is declared inside another function's body.
+   */
+  function isWithin(inner: ts.Node, outer: ts.Node): boolean {
+    for (let node: ts.Node | undefined = inner.parent; node; node = node.parent)
+      if (node === outer) return true;
+    return false;
+  }
+
+  /**
    * Caller discovery invalidates earlier values; cached results belong to one caller generation.
    */
   let generation = 0;
@@ -424,7 +474,9 @@ export function sourceValues(
     }
     const owner = c.target(node.parent);
     const implementation = owner && functions.get(owner.id);
-    const calls = owner && callers.get(owner.id);
+    const bound = implementation && boundCalls.get(implementation);
+    // While a call's returns are resolved, its own arguments are the only supplied inputs.
+    const calls = bound ? [bound] : owner && callers.get(owner.id);
     if (!implementation || !calls?.length || node.dotDotDotToken) return;
     const index = implementation.parameters.indexOf(node);
     const values = calls.map((call) => {
@@ -589,8 +641,10 @@ export function sourceValues(
       occurrences.set(node, occurrence);
     }
     const memberKey = path.length ? JSON.stringify(path) : "";
-    const identity = `${occurrence}:${memberKey}`;
-    const cacheKey = awaited ? `await:${memberKey}` : memberKey;
+    const binding = bindingContext.length ? `@${bindingContext.join("|")}` : "";
+    const identity = `${occurrence}:${memberKey}${binding}`;
+    const cacheKey = `${awaited ? `await:${memberKey}` : memberKey}${binding}`;
+    occurrence += binding;
     if (cachedGeneration !== generation) {
       resolved = new WeakMap();
       cachedGeneration = generation;
@@ -782,16 +836,21 @@ export function sourceValues(
         )
       ) {
         const values = possible.map((value) => {
-          const implementation = functions.get((value.target ?? c.target(value.node))!.id);
-          const returned = outcomes(implementation, awaited);
-          const results = returned?.map((value) =>
-            value.absent
-              ? [{ ...value, absentPath: path.length }]
-              : resolve(value.node, path, visited, awaited),
-          );
-          return results?.length && results.every((value) => value !== undefined)
-            ? results.flatMap((value) => value!)
-            : undefined;
+          const implementation = functions.get((value.target ?? c.target(value.node))!.id)!;
+          const release = bindCall(implementation, node);
+          try {
+            const returned = outcomes(implementation, awaited);
+            const results = returned?.map((value) =>
+              value.absent
+                ? [{ ...value, absentPath: path.length }]
+                : resolve(value.node, path, visited, awaited),
+            );
+            return results?.length && results.every((value) => value !== undefined)
+              ? results.flatMap((value) => value!)
+              : undefined;
+          } finally {
+            release();
+          }
         });
         if (values.every((value) => value !== undefined)) return values.flatMap((value) => value!);
       }

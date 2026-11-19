@@ -86,3 +86,40 @@ test("library methods accept alternatives from different producers of one packag
     ),
   );
 });
+
+test("call returns bind formal inputs to the arguments of that call", async (t) => {
+  const { root, adapters } = await taskWorkspace({
+    "app.ts": `import { of, step, type Task } from "task-sdk";
+      type Pair = { live: Task; stub: Task };
+      const choose = (flag: boolean, pair: Pair): Task => (flag ? pair.stub : pair.live);
+      export function known() { return choose(true, { live: of(1), stub: of(2) }).pipe(step); }
+      export function opaque(pair: Pair) { return choose(true, pair).pipe(step); }`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters });
+  const known = snapshot.nodes.find((node) => node.label === "known")!;
+  const opaque = snapshot.nodes.find((node) => node.label === "opaque")!;
+  assert.ok(!snapshot.unresolved.some((item) => item.from === known.id));
+  assert.ok(snapshot.unresolved.some((item) => item.from === opaque.id));
+});
+
+test("shared dispatchers stay resolvable through many forwarding modules", async (t) => {
+  const modules = Object.fromEntries(
+    Array.from({ length: 8 }, (_, index) => [
+      `m${index}.ts`,
+      `import { of, step } from "task-sdk"; import { pick } from "./dispatch.ts";
+      ${index ? `import { load as previous } from "./m${index - 1}.ts";` : ""}
+      export const load = (flag: boolean) => (id: number) =>
+        pick(flag)({ live: ${index ? "previous(flag)(id)" : "of(id)"}.pipe(step), stub: of(${index}) }).pipe(step).pipe(step);`,
+    ]),
+  );
+  const { root, adapters } = await taskWorkspace({
+    "dispatch.ts": `import type { Task } from "task-sdk";
+      export const pick = (flag: boolean) => (pair: { live: Task; stub: Task }): Task => (flag ? pair.stub : pair.live);`,
+    ...modules,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters });
+  assert.equal(snapshot.coverage.analyzed, 9);
+  assert.deepEqual(snapshot.unresolved, []);
+});
