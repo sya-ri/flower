@@ -24,6 +24,58 @@ export interface NpmDeclarations {
 }
 
 /**
+ * Reference syntax read once per declaration file.
+ */
+interface DeclarationSyntax {
+  /**
+   * Triple-slash references and type reference directives.
+   */
+  info: ReturnType<typeof ts.preProcessFile>;
+
+  /**
+   * Module specifiers from every import and export form.
+   */
+  specifiers: string[];
+}
+
+/**
+ * Module specifiers referenced by a file. `ts.preProcessFile` omits namespace re-exports such as
+ * `export * as name from "./module.js"`, so the syntax tree supplies every import and export form.
+ */
+export function moduleSpecifiers(fileName: string, text: string): string[] {
+  const found = new Set(
+    ts.preProcessFile(text, true, true).importedFiles.map((item) => item.fileName),
+  );
+  const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, false);
+  /**
+   * Collect literal specifiers from declarations and type-only import expressions.
+   */
+  const visit = (node: ts.Node): void => {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteralLike(node.moduleSpecifier)
+    )
+      found.add(node.moduleSpecifier.text);
+    else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      ts.isStringLiteralLike(node.moduleReference.expression)
+    )
+      found.add(node.moduleReference.expression.text);
+    else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteralLike(node.argument.literal)
+    )
+      found.add(node.argument.literal.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return [...found];
+}
+
+/**
  * Read selected installed declaration graphs in both module modes without importing package code.
  */
 export function npmDeclarations(
@@ -34,7 +86,7 @@ export function npmDeclarations(
   cacheFile?: string,
 ): NpmDeclarations {
   const key = JSON.stringify([
-    1,
+    2,
     ts.version,
     process.platform,
     resolve(root),
@@ -116,7 +168,7 @@ export function npmDeclarations(
   const diagnostics: Diagnostic[] = [];
   const found = new Set<string>();
   const physicalPaths = new Map<string, string | undefined>();
-  const syntax = new Map<string, ReturnType<typeof ts.preProcessFile>>();
+  const syntax = new Map<string, DeclarationSyntax>();
   const ownership = new Map<string, TypeScriptDeclarations | undefined>();
   const fileNames = new Map<TypeScriptDeclarations, Set<string>>();
 
@@ -162,12 +214,17 @@ export function npmDeclarations(
     visited.add(key);
     const cache = caches.get(options);
     fileNames.get(provider)!.add(relative(provider.root, file));
-    if (!syntax.has(file))
-      syntax.set(file, ts.preProcessFile(host.readFile!(file) ?? "", true, true));
-    const info = syntax.get(file)!;
-    for (const item of info.importedFiles)
+    if (!syntax.has(file)) {
+      const text = host.readFile!(file) ?? "";
+      syntax.set(file, {
+        info: ts.preProcessFile(text, true, true),
+        specifiers: moduleSpecifiers(file, text),
+      });
+    }
+    const { info, specifiers } = syntax.get(file)!;
+    for (const specifier of specifiers)
       visit(
-        ts.resolveModuleName(item.fileName, file, options, host, cache).resolvedModule
+        ts.resolveModuleName(specifier, file, options, host, cache).resolvedModule
           ?.resolvedFileName,
         options,
       );
@@ -249,9 +306,7 @@ export function createNpmTypesAdapter(
         dependencyRoot ?? workspace.root,
         [...packages],
         projects,
-        workspace.files.flatMap((file) =>
-          ts.preProcessFile(file.text, true, true).importedFiles.map((item) => item.fileName),
-        ),
+        workspace.files.flatMap((file) => moduleSpecifiers(file.path, file.text)),
         cacheFile,
       );
       const result = await createTypeScriptAdapter(
