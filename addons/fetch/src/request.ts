@@ -26,7 +26,7 @@ function requestHelper(c: TypeScriptContext, node: ts.Expression) {
 }
 
 /**
- * Find one literal property through spreads, rest bindings, and single-return source helpers.
+ * Find one literal property through spreads, rest bindings, and source helpers whose returns agree.
  * Null means the property is absent, while undefined means its value cannot be established.
  */
 function property(
@@ -85,12 +85,19 @@ function property(
     const signature = requestHelper(c, node.expression);
     if (!signature || node.arguments.some(ts.isSpreadElement)) return;
     const returned = completeFactoryReturns(signature);
-    if (returned?.length !== 1) return;
+    if (!returned?.length) return;
     const supplied = new Map(bindings);
     signature.parameters.forEach((parameter, index) =>
       supplied.set(parameter, node.arguments[index] ?? parameter.initializer),
     );
-    return property(c, returned[0], key, supplied, visited);
+    // Every return must agree, as when a helper only drops an empty key from the same options.
+    const values = returned.map((value) => property(c, value, key, supplied, visited));
+    const [first] = values;
+    if (values.every((value) => value === first)) return first;
+    const literal = first ? c.value(first) : undefined;
+    return literal !== undefined && values.every((value) => value && c.value(value) === literal)
+      ? first
+      : undefined;
   }
 }
 

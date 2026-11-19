@@ -167,3 +167,32 @@ export function qualified(globalThis){return globalThis.fetch('/items')}`,
   );
   assert.ok(snapshot.unresolved.some((item) => item.expression === "globalThis.fetch"));
 });
+
+test("fetch keeps a method when an options helper returns agreeing rest objects", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `import {Hono} from 'hono'; const app=new Hono().post('/items',()=>1).put('/items',()=>2);
+type Options={method:string;headers?:Record<string,string>;body?:string};
+function filtered(options:Options):Options{const {headers,...rest}=options;if(!headers)return {...rest};return {headers,...rest}}
+const send=(method:string,body:string)=>fetch('https://api.example/items',filtered({method,body}));
+export function create(){return fetch('https://api.example/items',filtered({method:'POST',body:'x'}))}
+export function replace(){return send('PUT','x')}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([fetchRules, honoRules])],
+    resolvers: [httpResolver],
+    config: {
+      services: [{ root: ".", name: "api", addresses: { http: ["https://api.example"] } }],
+    },
+  });
+  for (const method of ["POST", "PUT"])
+    assert.ok(
+      snapshot.edges.some(
+        (edge) =>
+          edge.kind === "http" &&
+          snapshot.nodes.find((node) => node.id === edge.to)?.endpoint?.method === method,
+      ),
+      method,
+    );
+  assert.ok(!snapshot.unresolved.some((item) => item.reason === "dynamic-method"));
+});
