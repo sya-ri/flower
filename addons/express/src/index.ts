@@ -279,7 +279,7 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
    */
   function rememberChain(handlers: readonly ts.Expression[]) {
     const chain = handlers
-      .flatMap((entry) => leaves(entry))
+      .flatMap((entry) => sequence(entry))
       .map((handler) => {
         const signature = handler && handlerSignature(handler);
         const shortened = signature?.parameters.findIndex(
@@ -312,7 +312,7 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
    */
   function passesRoute(handlers: readonly ts.Expression[]): boolean {
     return handlers
-      .flatMap((entry) => leaves(entry))
+      .flatMap((entry) => sequence(entry))
       .some((handler) => {
         const signature = handler && handlerSignature(handler);
         const next = signature?.parameters[2];
@@ -453,14 +453,31 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
     const spread = ts.isSpreadElement(input);
     const node = unwrap(spread ? input.expression : input);
     if (seen.has(node) || ts.isOmittedExpression(node)) return [undefined];
-    // A factory whose only return is an array literal supplies that array's elements in order.
+    if (!ts.isArrayLiteralExpression(node)) return [spread ? undefined : input];
+    seen.add(node);
+    const elements = node.elements.flatMap((element) => leaves(element, seen));
+    seen.delete(node);
+    return elements;
+  }
+
+  /**
+   * Handlers in the order they run, including the elements of an array a factory returns as its
+   * only value.
+   */
+  function sequence(
+    input: ts.Expression,
+    seen = new Set<ts.Node>(),
+  ): (ts.Expression | undefined)[] {
+    const spread = ts.isSpreadElement(input);
+    const node = unwrap(spread ? input.expression : input);
+    if (seen.has(node) || ts.isOmittedExpression(node)) return [undefined];
     const returned = ts.isCallExpression(node)
       ? completeFactoryReturns(factoryImplementation(node.expression))
       : undefined;
     const array = returned?.length === 1 ? unwrap(returned[0]) : node;
     if (!ts.isArrayLiteralExpression(array)) return [spread ? undefined : input];
     seen.add(node);
-    const elements = array.elements.flatMap((element) => leaves(element, seen));
+    const elements = array.elements.flatMap((element) => sequence(element, seen));
     seen.delete(node);
     return elements;
   }
