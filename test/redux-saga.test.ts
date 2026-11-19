@@ -59,3 +59,60 @@ export default connect(null, mapDispatchToProps)(Panel);`,
     ["close", "finish"],
   );
 });
+
+test("sagas receive arguments passed by call, fork, registrations, and actions awaited with take", async (t) => {
+  const root = await sourceWorkspace({
+    "sagas.ts": `import { call, fork, take, takeEvery } from "redux-saga/effects";
+function* helper(id: string, cb: () => void) { cb(); }
+function* forked(cb: () => void) { cb(); }
+function* extra(log: () => void, action: { payload: { done: () => void } }) { log(); action.payload.done(); }
+function* other(cb: () => void) { cb(); }
+function* facilitate(task: (cb: () => void) => unknown, cb: () => void) { yield call(task, cb); }
+function audit() {}
+export function* worker({ payload: { id, done } }: { type: "A"; payload: { id: string; done: () => void } }) {
+  function* nested() { yield call(helper, id, done); }
+  yield call(nested);
+}
+export function* watcher() {
+  while (true) {
+    const { payload } = yield take("B");
+    yield fork(forked, payload.done);
+  }
+}
+export function* escaping(done: () => void) { yield call(other, done); yield call(facilitate, other, done); }
+export function* root() { yield takeEvery("A", worker); yield takeEvery("C", extra, audit); yield fork(watcher); }`,
+    "view.ts": `declare const dispatch: (action: unknown) => void;
+function finishA() {}
+function finishB() {}
+function finishC() {}
+export function clickA() { dispatch({ type: "A", payload: { id: "1", done: finishA } }); }
+export function clickB() { dispatch({ type: "B", payload: { done: finishB } }); }
+export function clickC() { dispatch({ type: "C", payload: { done: finishC } }); }`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reduxSagaRules])],
+  });
+  /** Labels of the functions that calls in one saga reach. */
+  const reached = (label: string) => {
+    const owner = snapshot.nodes.find((node) => node.label === label)!;
+    return snapshot.edges
+      .filter((edge) => edge.from === owner.id && edge.evidence === "typescript-source-value")
+      .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)!.label)
+      .sort();
+  };
+  assert.deepEqual(reached("helper"), ["finishA"]);
+  assert.deepEqual(reached("forked"), ["finishB"]);
+  assert.deepEqual(reached("extra"), ["audit", "finishC"]);
+  // A saga also handed to another function as a value may receive other arguments.
+  assert.deepEqual(
+    snapshot.unresolved
+      .filter(
+        (item) =>
+          item.file === "sagas.ts" &&
+          !["call", "fork", "take", "takeEvery"].includes(item.expression),
+      )
+      .map((item) => `${item.line}:${item.expression}`),
+    ["5:cb"],
+  );
+});

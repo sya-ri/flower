@@ -228,6 +228,8 @@ Selectors passed to `useStore` (directly or through `useShallow`) and the result
 
 Runtime callback inputs follow a rest parameter's elements, array destructuring from it, and source functions that every captured caller passes the same input, including slice creators called with `(...args)`. When several registrations forward the same input, such as one slice spread into several stores, the input keeps every supplying parameter, so a `get()` forwarded through the shared slice reads each store's own state. A forwarded input still requires the registered parameter's type to come from the selected declarations. Callers that disagree, opaque spreads, and mutated aliases retain their gaps.
 
+Select `reduxSagaRules` from `flower-redux-saga` for [redux-saga](https://redux-saga.js.org/docs/api/). A worker registered with `takeEvery`, `takeLatest`, `takeLeading`, `throttle`, or `debounce` for literal action types runs for each `dispatch` or `put` of an action with one of those types. Its action parameter, which follows the extra arguments of the registration, receives those actions. `yield take(type)` resumes with them too. Functions run by `call`, `fork`, or `spawn` receive the arguments that follow them, together with those of their direct source calls. This applies only when the function is not also passed elsewhere as a value and no effect spreads its arguments.
+
 ## Boundary extraction
 
 Composed TypeScript rules can expose source-backed function values with `resolveValue(node, path)`. The language adapter preserves their targets and supplying callers through ordinary source helpers. Hono uses this for registered middleware's `Next` function, and React uses it for hook-returned callbacks. Conflicting rule results do not establish a value.
