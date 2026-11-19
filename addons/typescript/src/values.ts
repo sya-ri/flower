@@ -376,6 +376,9 @@ export function libraryValueTarget(
     const producerDeclaration = dependency && c.declaration(call.expression);
     const provider = producerDeclaration && providerFor(producerDeclaration);
     if (!call || !dependency || !provider || !wraps(call)) return;
+    // Framework rules that return the wrapped function itself, as for a memoized callback, keep
+    // the source implementation.
+    if (c.values(call)?.some((value) => value.target && value.target.runtime !== "library")) return;
     const wrapper = { dependency, expression: call };
     const location = c.location(wrapper.expression);
     const module = String(wrapper.dependency.properties?.libraryModule);

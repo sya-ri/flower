@@ -53,3 +53,35 @@ test("context values memoized with useMemo keep the members their factory return
     snapshot.nodes.some((node) => node.label === "persist" && reachable.nodes.has(node.id)),
   );
 });
+
+test("typed memoized callbacks in a context value keep their source implementation", async (t) => {
+  const types = await sourceWorkspace({
+    "index.d.ts": `declare module 'react'{interface Context<T>{Provider:(props:{value:T;children?:unknown})=>unknown}export function createContext<T>(value:T):Context<T>;export function useContext<T>(context:Context<T>):T;export function useMemo<T>(factory:()=>T,deps:readonly unknown[]):T;export function useCallback<T extends Function>(callback:T,deps:readonly unknown[]):T}`,
+  });
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({ name: "application", dependencies: { react: "18.0.0" } }),
+    "context.ts": `import{createContext}from'react';export interface Value{setIndex:(index:number)=>void}export const Context=createContext<Value>(null as unknown as Value);`,
+    "app.tsx": `import{useCallback,useMemo}from'react';import{Context}from'./context.ts';import{Page}from'./page.tsx';function persist(index:number){}export function App(){const setIndex=useCallback((next:number)=>persist(next),[]);const value=useMemo(()=>({setIndex}),[setIndex]);return <Context.Provider value={value}><Page/></Context.Provider>}`,
+    "page.tsx": `import{useContext}from'react';import{Context}from'./context.ts';export function Page(){const{setIndex}=useContext(Context);setIndex(1);return null}`,
+  });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(types, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createTypeScriptAdapter(
+        [jsxRules, reactRules],
+        jsxExtensions,
+        [],
+        [{ name: "react", root: types, files: ["index.d.ts"] }],
+      ),
+    ],
+  });
+  assert.ok(!snapshot.nodes.some((node) => node.label.endsWith("returned callable")));
+  const page = snapshot.nodes.find((node) => node.label === "Page")!;
+  const reachable = trace(snapshot, page.id, "down");
+  assert.ok(
+    snapshot.nodes.some((node) => node.label === "persist" && reachable.nodes.has(node.id)),
+  );
+});
