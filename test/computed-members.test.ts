@@ -60,3 +60,27 @@ test("string replace callbacks receive their match and capture groups as strings
     ["2:offset.toFixed"],
   );
 });
+
+test("writes through unknown keys replace a member, not the methods of the value stored there", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": [
+      "export function group(items:{k:string}[]){return items.reduce((acc:Record<string,{k:string}[]>,item)=>{if(acc[item.k])acc[item.k].push(item);else acc[item.k]=[item];return acc},{})}",
+      "export function replaced(key:string){const handlers:Record<string,{run():void}>={};handlers[key]={run(){}};handlers[key].run()}",
+      "export function overwritten(key:string,other:string){const lists:Record<string,Record<string,()=>void>>={};lists[key][other]=()=>{};lists[key].run()}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([])] });
+  // A stored object's own members, and a write two unknown keys deep, keep their gaps.
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.line}:${item.expression}`),
+    ["2:handlers[computed].run", "3:lists[computed].run"],
+  );
+  assert.ok(
+    snapshot.edges.some(
+      (edge) =>
+        snapshot.nodes.find((node) => node.id === edge.to)?.label.includes("push") &&
+        edge.kind === "call",
+    ),
+  );
+});

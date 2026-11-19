@@ -22,6 +22,19 @@ interface SourceWrite {
 }
 
 /**
+ * A computed key whose value is unknown stands for any one member, keeping the depth of the path.
+ */
+const anyKey = "\0";
+
+/**
+ * Keys match when they are equal or either is an unknown computed key.
+ */
+const overlaps = (left: readonly string[], right: readonly string[]) =>
+  left
+    .slice(0, Math.min(left.length, right.length))
+    .every((key, index) => key === right[index] || key === anyKey || right[index] === anyKey);
+
+/**
  * Index direct source property writes without assuming that a const object is immutable.
  */
 export function sourceMutations(c: TypeScriptContext) {
@@ -72,9 +85,7 @@ export function sourceMutations(c: TypeScriptContext) {
       return receiver(node.expression, [node.name.text, ...path], seen);
     if (ts.isElementAccessExpression(node)) {
       const key = node.argumentExpression && c.value(node.argumentExpression);
-      return key === undefined
-        ? receiver(node.expression, [], seen)
-        : receiver(node.expression, [key, ...path], seen);
+      return receiver(node.expression, [key ?? anyKey, ...path], seen);
     }
     const binding = c.binding(node);
     if (!binding) return;
@@ -217,17 +228,16 @@ export function sourceMutations(c: TypeScriptContext) {
     const root = receiver(node, path);
     if (!root) return [];
     return (writes.get(root.binding) ?? [])
-      .filter(
-        (write) =>
-          write.binding === root.binding &&
-          write.path
-            .slice(0, Math.min(write.path.length, root.path.length))
-            .every((key, index) => key === root.path[index]),
-      )
+      .filter((write) => write.binding === root.binding && overlaps(write.path, root.path))
       .map((write) => ({
         ...write,
         path: root.path.slice(write.path.length),
-        value: write.path.length <= root.path.length ? write.value : undefined,
+        // A read through an unknown key may name a sibling of the written member.
+        value:
+          write.path.length <= root.path.length &&
+          !root.path.slice(0, write.path.length).includes(anyKey)
+            ? write.value
+            : undefined,
       }));
   }
 
@@ -241,11 +251,7 @@ export function sourceMutations(c: TypeScriptContext) {
       !!root &&
       constant(root.binding) &&
       !at(node).length &&
-      !(escapes.get(root.binding) ?? []).some((path) =>
-        path
-          .slice(0, Math.min(path.length, root.path.length))
-          .every((key, index) => key === root.path[index]),
-      )
+      !(escapes.get(root.binding) ?? []).some((path) => overlaps(path, root.path))
     );
   }
 
