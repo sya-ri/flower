@@ -97,3 +97,28 @@ test("cross-scope declarations preserve framework identities and route factory i
     );
   assert.ok(!snapshot.unresolved.some((item) => item.expression === "db.select().from"));
 });
+
+test("call, apply, and bind on a platform method stand for that method while source receivers stay opaque", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `export function run(value: object, key: string, items: string[]) {
+  Object.prototype.hasOwnProperty.call(value, key);
+  Array.prototype.push.apply(items, ["a"]);
+  return Math.max.bind(null, 1);
+}
+export function local(callback: (value: number) => void) { callback.call(null, 1); }`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([])] });
+  const run = snapshot.nodes.find((node) => node.label === "run")!;
+  assert.deepEqual(
+    snapshot.unresolved.filter((item) => item.from === run.id).map((item) => item.expression),
+    [],
+  );
+  assert.deepEqual(
+    snapshot
+      .callBoundaries!.filter((item) => item.from === run.id && item.kind === "standard-api")
+      .map((item) => item.evidence.replace(/:\d+$/, "")),
+    Array(3).fill("Compiler declaration lib.es5.d.ts"),
+  );
+  assert.ok(snapshot.unresolved.some((item) => item.expression === "callback.call"));
+});

@@ -2031,10 +2031,24 @@ export function createTypeScriptAdapter(
               }
             }
             if (!handled && !called && !ts.isNewExpression(node)) {
-              const callee = declaration(node.expression);
+              const declared = declaration(node.expression);
+              // `call`, `apply`, and `bind` on a platform method stand for that method.
+              const invoked =
+                ts.isPropertyAccessExpression(node.expression) &&
+                ["call", "apply", "bind"].includes(node.expression.name.text)
+                  ? declaration(node.expression.expression)
+                  : undefined;
+              const callee =
+                invoked &&
+                (ts.isMethodSignature(invoked) || ts.isMethodDeclaration(invoked)) &&
+                standardLibrary(invoked.getSourceFile().fileName) &&
+                !declarations.has(resolve(invoked.getSourceFile().fileName))
+                  ? invoked
+                  : declared;
               const dynamic =
                 node.expression.getText() === "eval" ||
-                (ts.isPropertyAccessExpression(node.expression) &&
+                (callee === declared &&
+                  ts.isPropertyAccessExpression(node.expression) &&
                   ["call", "apply", "bind", "construct"].includes(node.expression.name.text) &&
                   (!callee || !declarations.has(resolve(callee.getSourceFile().fileName))));
               if (
