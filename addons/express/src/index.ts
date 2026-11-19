@@ -127,6 +127,16 @@ interface MountChain {
 }
 
 /**
+ * The runtime role of a value Express passes to a registered handler.
+ */
+interface HandlerInput {
+  /** Express object or callback the value is. */
+  role: keyof typeof runtimeMethods | "NextFunction";
+  /** Registered handler parameters supplying the value. */
+  roots: ts.Declaration[];
+}
+
+/**
  * Extract Express routes, mounts, and middleware from identified app and router instances.
  */
 export function expressRules(c: TypeScriptContext): TypeScriptRule {
@@ -235,6 +245,33 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
         ts.isFunctionExpression(declaration.initializer))
       ? declaration.initializer
       : declaration;
+  }
+
+  /**
+   * A helper parameter receives a handler input when every source caller passes that input,
+   * including curried helpers such as `refresh(req, res, next)(options)`.
+   */
+  function forwardedRole(
+    binding: ts.Declaration,
+    seen = new Set<ts.Node>(),
+  ): HandlerInput | undefined {
+    const direct = runtimeParameters.get(binding);
+    if (direct) return { role: direct, roots: [binding] };
+    if (seen.has(binding) || !ts.isParameter(binding) || binding.dotDotDotToken) return;
+    seen.add(binding);
+    const owner = binding.parent;
+    if (!ts.isFunctionLike(owner)) return;
+    const index = owner.parameters.indexOf(binding);
+    const sites = c.callSites(owner);
+    if (!sites.length) return;
+    const supplied = sites.map((site) => {
+      const argument = site.arguments?.[index];
+      const source = argument && ts.isIdentifier(argument) ? c.binding(argument) : undefined;
+      return source && forwardedRole(source, seen);
+    });
+    const [first] = supplied;
+    if (!first || !supplied.every((item) => item?.role === first.role)) return;
+    return { role: first.role, roots: supplied.flatMap((item) => item!.roots) };
   }
 
   /**
@@ -598,8 +635,9 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
         return true;
       const receiver = ts.isPropertyAccessExpression(access) ? access.expression : access;
       const binding = c.binding(receiver);
-      const role = binding && runtimeParameters.get(binding);
-      if (!role) return;
+      const supplied = binding && forwardedRole(binding);
+      if (!supplied) return;
+      const { role, roots } = supplied;
       const method = ts.isPropertyAccessExpression(access) ? access.name.text : undefined;
       if (
         role === "NextFunction"
@@ -622,7 +660,7 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
       });
       c.addEdge(owner, boundary, node, "library", "inferred", "express-registered-handler-input");
       if (role === "NextFunction" && !node.arguments.length)
-        for (const target of nextHandlers.get(binding!) ?? [])
+        for (const target of new Set(roots.flatMap((root) => [...(nextHandlers.get(root) ?? [])])))
           c.addEdge(owner, target, node, "call", "inferred", "express-next-registration-order");
       return true;
     },

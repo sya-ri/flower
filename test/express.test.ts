@@ -141,3 +141,46 @@ router.get("/guarded", guard.require(true), controller.show);
     [],
   );
 });
+
+test("Express handler inputs passed to source helpers keep their runtime roles", async (t) => {
+  const root = await sourceWorkspace({
+    "auth.ts": `const refresh = (req, res, next) => (options) => {
+  if (options.optional) return next();
+  res.cookie("session", "value");
+  return next(new Error("expired"));
+};
+const plain = (req, res, next) => { req.get("accept"); next(); };
+const mixed = (value) => value.get("accept");
+export default (options) => (req, res, next) => {
+  mixed(req);
+  mixed(new Map());
+  if (options.app) return refresh(req, res, next)(options);
+  return plain(req, res, next);
+};
+`,
+    "main.ts": `import express from "express";
+import auth from "./auth";
+const app = express();
+app.get("/items", auth({ optional: true }), function handle(req, res) { res.json({}); });
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([expressRules])] });
+  assert.deepEqual(
+    snapshot.unresolved.filter((row) => row.file === "auth.ts").map((row) => row.expression),
+    ["value.get"],
+  );
+  for (const label of ["express::Response.cookie", "express::Request.get", "express::NextFunction"])
+    assert.ok(
+      snapshot.nodes.some((node) => node.label === label),
+      label,
+    );
+  assert.ok(
+    snapshot.edges.some(
+      (edge) =>
+        edge.evidence === "express-next-registration-order" &&
+        edge.file === "auth.ts" &&
+        snapshot.nodes.some((node) => node.id === edge.to && node.label === "handle"),
+    ),
+  );
+});
