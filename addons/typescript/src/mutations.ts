@@ -27,12 +27,30 @@ interface SourceWrite {
 const anyKey = "\0";
 
 /**
- * Keys match when they are equal or either is an unknown computed key.
+ * An unknown key typed as a number stands for one array position, never a named member.
+ */
+const anyIndex = "\0#";
+
+/** Array positions are canonical non-negative integers. */
+const position = /^(0|[1-9][0-9]*)$/;
+
+/**
+ * Keys match when they are equal or one of them is an unknown key that can name the other.
+ */
+const matches = (left: string, right: string) =>
+  left === right ||
+  left === anyKey ||
+  right === anyKey ||
+  (left === anyIndex && position.test(right)) ||
+  (right === anyIndex && position.test(left));
+
+/**
+ * Paths overlap when every key they share matches.
  */
 const overlaps = (left: readonly string[], right: readonly string[]) =>
   left
     .slice(0, Math.min(left.length, right.length))
-    .every((key, index) => key === right[index] || key === anyKey || right[index] === anyKey);
+    .every((key, index) => matches(key, right[index]));
 
 /**
  * Index direct source property writes without assuming that a const object is immutable.
@@ -66,6 +84,19 @@ export function sourceMutations(c: TypeScriptContext) {
   }
 
   /**
+   * A literal key, or the kind of member an unknown key can name.
+   */
+  function key(node: ts.Expression): string {
+    if (ts.isNumericLiteral(node)) return String(Number(node.text));
+    const value = c.value(node);
+    if (value !== undefined) return value;
+    const type = c.type(node);
+    return type && !(type.flags & ts.TypeFlags.Any) && type.flags & ts.TypeFlags.NumberLike
+      ? anyIndex
+      : anyKey;
+  }
+
+  /**
    * Constant receiver aliases retain their original object identity across imported bindings.
    */
   function receiver(
@@ -83,10 +114,8 @@ export function sourceMutations(c: TypeScriptContext) {
       return receiver(node.expression, path, seen);
     if (ts.isPropertyAccessExpression(node))
       return receiver(node.expression, [node.name.text, ...path], seen);
-    if (ts.isElementAccessExpression(node)) {
-      const key = node.argumentExpression && c.value(node.argumentExpression);
-      return receiver(node.expression, [key ?? anyKey, ...path], seen);
-    }
+    if (ts.isElementAccessExpression(node))
+      return receiver(node.expression, [key(node.argumentExpression), ...path], seen);
     const binding = c.binding(node);
     if (!binding) return;
     if (ts.isBindingElement(binding)) return destructured(binding, path, seen);
@@ -200,16 +229,7 @@ export function sourceMutations(c: TypeScriptContext) {
         return;
       const target = receiver(changed);
       if (!target) return;
-      let member: ts.Node = changed;
-      let opaque = false;
-      while (ts.isPropertyAccessExpression(member) || ts.isElementAccessExpression(member)) {
-        if (
-          ts.isElementAccessExpression(member) &&
-          c.value(member.argumentExpression) === undefined
-        )
-          opaque = true;
-        member = member.expression;
-      }
+      const opaque = target.path.some((key) => key.startsWith(anyKey));
       const assigned = writes.get(target.binding) ?? [];
       assigned.push({
         ...target,
@@ -235,7 +255,9 @@ export function sourceMutations(c: TypeScriptContext) {
         // A read through an unknown key may name a sibling of the written member.
         value:
           write.path.length <= root.path.length &&
-          !root.path.slice(0, write.path.length).includes(anyKey)
+          !root.path
+            .slice(0, write.path.length)
+            .some((key, index) => key !== write.path[index] || key.startsWith(anyKey))
             ? write.value
             : undefined,
       }));

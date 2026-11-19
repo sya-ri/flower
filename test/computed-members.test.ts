@@ -67,11 +67,13 @@ test("writes through unknown keys replace a member, not the methods of the value
       "export function group(items:{k:string}[]){return items.reduce((acc:Record<string,{k:string}[]>,item)=>{if(acc[item.k])acc[item.k].push(item);else acc[item.k]=[item];return acc},{})}",
       "export function replaced(key:string){const handlers:Record<string,{run():void}>={};handlers[key]={run(){}};handlers[key].run()}",
       "export function overwritten(key:string,other:string){const lists:Record<string,Record<string,()=>void>>={};lists[key][other]=()=>{};lists[key].run()}",
+      "export function indexed(text:string,index:number){const parts=text.split('/');parts[1]='x';parts[index]='y';const pair:[string[],Record<string,boolean>]=[[],{}];pair[1][text]=true;pair[0].push(text);return parts.join('/')}",
     ].join("\n"),
   });
   t.after(() => rm(root, { recursive: true, force: true }));
   const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([])] });
-  // A stored object's own members, and a write two unknown keys deep, keep their gaps.
+  // A stored object's own members, and a write two unknown keys deep, keep their gaps. Writes
+  // through numeric keys replace array positions, never the array's methods.
   assert.deepEqual(
     snapshot.unresolved.map((item) => `${item.line}:${item.expression}`),
     ["2:handlers[computed].run", "3:lists[computed].run"],
