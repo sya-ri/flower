@@ -428,12 +428,15 @@ export function createTypeScriptAdapter(
       )
         throw new Error("Runtime declarations must stay inside their provider package");
       declarations.set(filename, provider);
+      // Module resolution reports physical paths, so linked provider roots must match them too.
+      declarations.set(resolve(ts.sys.realpath?.(filename) ?? filename), provider);
     }
   for (const provider of declarationPackages)
     for (const path of provider.entryFiles ?? provider.files) {
       if (!provider.files.includes(path))
         throw new Error("Declaration roots must be selected package files");
-      declarationRoots.add(resolve(provider.root, path));
+      const filename = resolve(provider.root, path);
+      declarationRoots.add(resolve(ts.sys.realpath?.(filename) ?? filename));
     }
   return {
     id: "typescript",
