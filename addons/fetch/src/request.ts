@@ -1,6 +1,6 @@
 import ts from "typescript";
 import { completeFactoryReturns } from "@flower-code-analysis/typescript/rules";
-import type { TypeScriptContext } from "@flower-code-analysis/typescript";
+import { walk, type TypeScriptContext } from "@flower-code-analysis/typescript";
 import type { GraphNode } from "flower-code-analysis";
 import { httpInput } from "./http-input.ts";
 export { addHttpInput, type HttpInputEvidence } from "./http-input.ts";
@@ -37,6 +37,19 @@ function property(
   seen: ReadonlySet<ts.Node>,
 ): ts.Expression | null | undefined {
   if (seen.has(input)) return;
+  // A write to the member through this alias replaces the supplied value unless it only appends a query.
+  const writes = c.writes(input, [key]);
+  if (writes.length && !writes.every((write) => queryAppend(c, input, key, write))) return;
+  // Step through a forwarded parameter one alias at a time so each alias's writes are checked.
+  const forwarded = c.binding(input);
+  const supplied = forwarded && ts.isParameter(forwarded) ? bindings.get(forwarded) : undefined;
+  if (
+    ts.isIdentifier(input) &&
+    supplied &&
+    kept(c, forwarded as ts.ParameterDeclaration) &&
+    !omitted(c, supplied, bindings)
+  )
+    return property(c, supplied, key, bindings, new Set([...seen, input]));
   const node = requestExpression(c, input, new Set(seen), bindings);
   const visited = new Set([...seen, input, node]);
   if (ts.isObjectLiteralExpression(node)) {
@@ -170,6 +183,12 @@ export function requestExpression(
   )
     return requestExpression(c, node.expression, visited, bindings);
   const declaration = c.binding(node);
+  if (
+    declaration &&
+    (ts.isParameter(declaration) || ts.isBindingElement(declaration)) &&
+    !kept(c, declaration)
+  )
+    return node;
   if (declaration && ts.isParameter(declaration) && bindings.has(declaration)) {
     const supplied = bindings.get(declaration);
     const value = supplied && requestExpression(c, supplied, visited, bindings);
@@ -246,7 +265,8 @@ function requestValue(
   if (ts.isPropertyAccessExpression(node)) {
     const writes = c.writes(node);
     if (writes.length) {
-      if (!writes.every((write) => queryAppend(c, node as ts.PropertyAccessExpression, write)))
+      const member = node;
+      if (!writes.every((write) => queryAppend(c, member.expression, member.name.text, write)))
         return;
       const original = property(c, node.expression, node.name.text, bindings, seen);
       if (!original) return;
@@ -404,43 +424,177 @@ function condition(
 
 /**
  * Only a captured helper with a proven query or fragment suffix can preserve an overwritten pathname.
+ * The write must pass the member it replaces, read through the same binding, as the helper's first argument.
  */
 function queryAppend(
   c: TypeScriptContext,
-  receiver: ts.PropertyAccessExpression,
+  receiver: ts.Expression,
+  key: string | undefined,
   write: ts.Node | undefined,
 ): boolean {
-  if (!write || !ts.isCallExpression(write) || !write.arguments[0]) return false;
-  const argument = write.arguments[0];
+  if (!write) return false;
+  // Concatenation is left-associative, so the read is the leftmost operand and the suffix the next.
+  let first: ts.Expression | undefined;
+  for (
+    let part = write;
+    ts.isBinaryExpression(part) && part.operatorToken.kind === ts.SyntaxKind.PlusToken;
+    part = part.left
+  )
+    first = part;
+  const concatenated = first as ts.BinaryExpression | undefined;
+  if (concatenated && !querySuffix(concatenated.right)) return false;
+  const argument = concatenated
+    ? concatenated.left
+    : ts.isCallExpression(write)
+      ? write.arguments[0]
+      : undefined;
+  if (!argument) return false;
+  const read =
+    key === undefined
+      ? argument
+      : ts.isPropertyAccessExpression(argument) && argument.name.text === key
+        ? argument.expression
+        : undefined;
   if (
-    !ts.isPropertyAccessExpression(argument) ||
-    argument.name.text !== receiver.name.text ||
-    !ts.isIdentifier(argument.expression) ||
-    !ts.isIdentifier(receiver.expression) ||
-    !c.binding(receiver.expression) ||
-    c.binding(argument.expression) !== c.binding(receiver.expression)
+    !read ||
+    !ts.isIdentifier(read) ||
+    !ts.isIdentifier(receiver) ||
+    !c.binding(receiver) ||
+    c.binding(read) !== c.binding(receiver)
   )
     return false;
-  const declaration = requestHelper(c, write.expression);
-  if (
-    !declaration?.parameters[0] ||
-    !("body" in declaration) ||
-    !declaration.body ||
-    (ts.isBlock(declaration.body) && declaration.body.statements.length !== 1)
-  )
-    return false;
-  const parameter = declaration.parameters[0];
+  if (concatenated) return true;
+  const declaration = requestHelper(c, (write as ts.CallExpression).expression);
+  if (!declaration?.parameters[0] || !("body" in declaration) || !declaration.body) return false;
   const returned = completeFactoryReturns(declaration);
   return (
     !!returned?.length &&
-    returned.every(
-      (value) =>
-        ts.isTemplateExpression(value) &&
-        !value.head.text &&
-        c.binding(value.templateSpans[0].expression) === parameter &&
-        /^[?#]/.test(value.templateSpans[0].literal.text),
-    )
+    returned.every((value) => suffixed(c, value, declaration.parameters[0], declaration))
   );
+}
+
+/**
+ * Whether a value is a parameter followed only by a query or fragment, either in one template or
+ * concatenated onto a local copy of the parameter.
+ */
+function suffixed(
+  c: TypeScriptContext,
+  value: ts.Expression,
+  parameter: ts.ParameterDeclaration,
+  helper: ts.SignatureDeclaration,
+): boolean {
+  if (ts.isParenthesizedExpression(value)) return suffixed(c, value.expression, parameter, helper);
+  if (ts.isTemplateExpression(value))
+    return (
+      !value.head.text &&
+      c.binding(value.templateSpans[0].expression) === parameter &&
+      /^[?#]/.test(value.templateSpans[0].literal.text)
+    );
+  if (ts.isBinaryExpression(value) && value.operatorToken.kind === ts.SyntaxKind.PlusToken)
+    return suffixed(c, value.left, parameter, helper) && querySuffix(value.right);
+  const binding = c.binding(value);
+  if (binding === parameter) return !assignments(c, parameter).length;
+  if (
+    !binding ||
+    !ts.isVariableDeclaration(binding) ||
+    !binding.initializer ||
+    !isWithin(binding, helper) ||
+    c.binding(binding.initializer) !== parameter ||
+    assignments(c, parameter).length
+  )
+    return false;
+  return assignments(c, binding).every(
+    (write) =>
+      write.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken && querySuffix(write.right),
+  );
+}
+
+/**
+ * Text appended after a pathname that starts a query or fragment in every branch.
+ */
+function querySuffix(node: ts.Expression): boolean {
+  if (ts.isParenthesizedExpression(node)) return querySuffix(node.expression);
+  if (ts.isStringLiteralLike(node)) return /^[?&#]/.test(node.text);
+  if (ts.isTemplateExpression(node)) return /^[?&#]/.test(node.head.text);
+  if (ts.isConditionalExpression(node))
+    return querySuffix(node.whenTrue) && querySuffix(node.whenFalse);
+  return (
+    ts.isBinaryExpression(node) &&
+    node.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+    querySuffix(node.left)
+  );
+}
+
+/**
+ * Whether a node lies inside a function, including its parameters.
+ */
+function isWithin(node: ts.Node, owner: ts.Node): boolean {
+  for (let parent: ts.Node | undefined = node; parent; parent = parent.parent)
+    if (parent === owner) return true;
+  return false;
+}
+
+/**
+ * Assignments found per declaration; compiler nodes are unique to one program.
+ */
+const assigned = new WeakMap<ts.Declaration, ts.BinaryExpression[]>();
+
+/**
+ * Assignments to a local binding anywhere in the function that declares it, including its closures.
+ */
+function assignments(c: TypeScriptContext, declaration: ts.Declaration): ts.BinaryExpression[] {
+  const cached = assigned.get(declaration);
+  if (cached) return cached;
+  const found: ts.BinaryExpression[] = [];
+  let scope: ts.Node | undefined = declaration.parent;
+  while (scope && !ts.isFunctionLike(scope) && !ts.isSourceFile(scope)) scope = scope.parent;
+  if (scope)
+    walk(scope, (node) => {
+      if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+        ts.isIdentifier(node.left) &&
+        c.binding(node.left) === declaration
+      )
+        found.push(node);
+    });
+  assigned.set(declaration, found);
+  return found;
+}
+
+/**
+ * A reassigned input keeps the supplied value only when each assignment appends a query to it or
+ * falls back to a default when the supplied value is missing.
+ */
+function kept(
+  c: TypeScriptContext,
+  declaration: ts.ParameterDeclaration | ts.BindingElement,
+): boolean {
+  /**
+   * The left operand of a fallback reads the same binding the assignment replaces.
+   */
+  const fallback = (node: ts.Expression): boolean =>
+    ts.isParenthesizedExpression(node)
+      ? fallback(node.expression)
+      : ts.isBinaryExpression(node) &&
+        (node.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+          node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) &&
+        c.binding(node.left) === declaration;
+  return assignments(c, declaration).every((write) => {
+    if (!ts.isIdentifier(declaration.name)) return false;
+    switch (write.operatorToken.kind) {
+      case ts.SyntaxKind.EqualsToken:
+        return queryAppend(c, write.left, undefined, write.right) || fallback(write.right);
+      case ts.SyntaxKind.PlusEqualsToken:
+        return querySuffix(write.right);
+      case ts.SyntaxKind.BarBarEqualsToken:
+      case ts.SyntaxKind.QuestionQuestionEqualsToken:
+        return true;
+      default:
+        return false;
+    }
+  });
 }
 
 /**
@@ -693,14 +847,14 @@ export function addFetchRequest(
         }
         const binding = c.binding(value);
         const parameter = binding && ts.isBindingElement(binding) ? binding.parent.parent : binding;
-        if (
-          parameter &&
-          ts.isParameter(parameter) &&
-          parameter.parent === owner &&
-          !bindings.has(parameter)
-        ) {
-          found = true;
-          return;
+        if (parameter && ts.isParameter(parameter)) {
+          if (parameter.parent === owner && !bindings.has(parameter)) {
+            found = true;
+            return;
+          }
+          // A parameter bound to a forwarded argument depends on whatever that argument depends on.
+          const supplied = bindings.get(parameter);
+          if (supplied) visit(supplied);
         }
       }
       if (!ts.isFunctionLike(value)) ts.forEachChild(value, visit);

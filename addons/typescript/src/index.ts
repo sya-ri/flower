@@ -129,7 +129,7 @@ export interface TypeScriptContext {
   /**
    * Captured writes that can replace an input or any member on its access path.
    */
-  writes(node: ts.Node): readonly (ts.Node | undefined)[];
+  writes(node: ts.Node, path?: readonly string[]): readonly (ts.Node | undefined)[];
 
   /**
    * Captured application invocations distinguish exclusively runtime-provided callback inputs.
@@ -1722,8 +1722,8 @@ export function createTypeScriptAdapter(
         /**
          * Framework-specific value readers share the compiler's captured mutation index.
          */
-        writes(node) {
-          return flows.writes(node);
+        writes(node, path) {
+          return flows.writes(node, path);
         },
         /**
          * Source caller discovery is finalized before framework call extraction begins.

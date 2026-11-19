@@ -1082,8 +1082,8 @@ export function sourceValues(
     /**
      * Expose only possible assignments and leave compound or nested changes opaque.
      */
-    writes(node: ts.Node) {
-      return mutations.at(node).map((write) => (write.path.length ? undefined : write.value));
+    writes(node: ts.Node, path: readonly string[] = []) {
+      return mutations.at(node, path).map((write) => (write.path.length ? undefined : write.value));
     },
     runtimeMemberWrites,
     /**

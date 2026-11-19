@@ -62,3 +62,46 @@ test("shared request helpers retain caller URLs and methods without joining unre
   const unknown = snapshot.nodes.find((node) => node.label === "unknown")!;
   assert.equal(snapshot.unresolved[0].from, unknown.id);
 });
+
+test("request objects forwarded whole keep caller URLs unless a forwarder replaces their path", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({ name: "application", dependencies: { hono: "4.0.0" } }),
+    "api.ts": `import{Hono}from'hono';new Hono().post('/items',()=>new Response()).put('/items',()=>new Response()).get('/items',()=>new Response());`,
+    "main.ts": `type Req={endpoint:string;body?:object;q?:string};
+function addQuery(url:string,q:string){let copy=url;copy+=(copy.indexOf('?')===-1?'?':'&')+q;return copy}
+function addPath(url:string,q:string){let copy=url;copy+='/'+q;return copy}
+function withBody(method:string,{endpoint,body}:Req){return fetch(endpoint,{method,body:JSON.stringify(body)})}
+function post(data:Req){if(data.q){data.endpoint=addQuery(data.endpoint,data.q)}return withBody('POST',data)}
+function put(data:Req){data.endpoint=data.endpoint+'?'+data.q;return withBody('PUT',data)}
+function get({endpoint,q}:Req){endpoint=endpoint||'/';if(q){endpoint=addQuery(endpoint,q)}return fetch(endpoint)}
+function request({method,...rest}:Req&{method:string}){switch(method){case 'POST':return post(rest);case 'PUT':return put(rest);default:return get(rest)}}
+export function create(){return request({method:'POST',endpoint:'/items',q:'a'})}
+export function update(){return request({method:'PUT',endpoint:'/items',q:'a'})}
+export function load(){return request({method:'GET',endpoint:'/items',q:'a'})}
+function moved(data:Req){data.endpoint='/other';return withBody('POST',data)}
+function nested({endpoint,q}:Req){endpoint=addPath(endpoint,q!);return fetch(endpoint,{method:'POST'})}
+export function relocate(){return moved({endpoint:'/items'})}
+export function descend(){return nested({endpoint:'/items',q:'a'})}`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([honoRules, fetchRules])],
+    resolvers: [httpResolver],
+  });
+  for (const [label, path] of [
+    ["create", "POST /items"],
+    ["update", "PUT /items"],
+    ["load", "GET /items"],
+    ["relocate", undefined],
+    ["descend", undefined],
+  ] as [string, string | undefined][]) {
+    const owner = snapshot.nodes.find((node) => node.label === label)!;
+    const reachable = trace(snapshot, owner.id, "down");
+    const routes = snapshot.nodes
+      .filter((node) => node.kind === "api" && reachable.nodes.has(node.id))
+      .map((node) => node.label);
+    assert.deepEqual(routes, path ? [path] : [], label);
+  }
+  assert.equal(snapshot.unresolved.length, 2);
+  assert.ok(snapshot.unresolved.every((item) => item.reason === "dynamic-address"));
+});
