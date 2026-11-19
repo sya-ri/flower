@@ -80,3 +80,22 @@ test("rest props and literal-typed keys keep forwarding source callbacks", async
   assert.ok(["uploadImage", "uploadVideo"].every((name) => targets(4).includes(name)));
   assert.ok(targets(5).includes("done"));
 });
+
+test("array parameters supplied as literals iterate their callers' elements", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": [
+      "function first(){return true}",
+      "function second(){return false}",
+      "function all(checks:(()=>boolean)[]){return checks.every((check)=>check())}",
+      "function grow(checks:(()=>boolean)[]){checks.push(first);return checks.some((check)=>check())}",
+      "export function run(){return [all([first]),all([second]),grow([second])]}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([])] });
+  // The pushed array may hold callbacks the literals do not show, so its iteration stays unknown.
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => `${item.line}:${item.expression}`),
+    ["4:check"],
+  );
+});

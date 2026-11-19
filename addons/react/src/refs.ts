@@ -299,3 +299,66 @@ export function reactRefs(
     },
   };
 }
+
+/**
+ * Values a plain `useRef` object's `current` can hold: its initial value and every captured
+ * assignment. A ref that escapes its declaring function may be written elsewhere and stays unknown.
+ */
+export function refCurrentValues(
+  c: TypeScriptContext,
+  node: ts.Node,
+  path: readonly string[],
+  api: (node: ts.Node) => string | undefined,
+): ReturnType<TypeScriptContext["values"]> {
+  if (path[0] !== "current" || !ts.isIdentifier(node)) return;
+  const declaration = c.binding(node);
+  if (
+    !declaration ||
+    !ts.isVariableDeclaration(declaration) ||
+    !ts.isVariableDeclarationList(declaration.parent) ||
+    !(declaration.parent.flags & ts.NodeFlags.Const) ||
+    !declaration.initializer ||
+    !ts.isCallExpression(declaration.initializer) ||
+    api(declaration.initializer.expression) !== "useRef"
+  )
+    return;
+  let scope: ts.Node = declaration;
+  while (!ts.isFunctionLike(scope) && !ts.isSourceFile(scope)) scope = scope.parent;
+  const assigned: ts.Expression[] = [];
+  let escaped = false;
+  walk(scope, (reference) => {
+    if (escaped || !ts.isIdentifier(reference) || reference === declaration.name) return;
+    if (c.binding(reference) !== declaration) return;
+    const parent = reference.parent;
+    if (!ts.isPropertyAccessExpression(parent) || parent.name.text !== "current") {
+      escaped = true;
+      return;
+    }
+    const write = parent.parent;
+    if (
+      ts.isBinaryExpression(write) &&
+      write.left === parent &&
+      write.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    )
+      assigned.push(write.right);
+    else if (
+      ts.isBinaryExpression(write) &&
+      write.left === parent &&
+      write.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      write.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+    )
+      escaped = true;
+  });
+  if (escaped) return;
+  const initial = declaration.initializer.arguments[0];
+  const rest = path.slice(1);
+  const values = [
+    initial
+      ? c.values(initial, rest)
+      : [{ node: declaration.initializer, absent: true, absentPath: rest.length }],
+    ...assigned.map((value) => c.values(value, rest)),
+  ];
+  return values.every((value) => value !== undefined)
+    ? values.flatMap((value) => value!)
+    : undefined;
+}

@@ -181,6 +181,8 @@ export function collectionRules(c: TypeScriptContext): TypeScriptRule {
     )
       return elements(node.expression.expression);
     const declaration = c.declaration(node);
+    if (declaration && ts.isParameter(declaration) && !declaration.dotDotDotToken)
+      return parameterElements(node, declaration);
     if (
       !declaration ||
       !ts.isVariableDeclaration(declaration) ||
@@ -214,6 +216,54 @@ export function collectionRules(c: TypeScriptContext): TypeScriptRule {
       });
     arrays.set(declaration, written ? false : literal!);
     return written ? undefined : literal;
+  }
+
+  /**
+   * Parameters whose captured source may replace their elements.
+   */
+  const writtenParameters = new Map<ts.ParameterDeclaration, boolean>();
+
+  /**
+   * Elements of a parameter whose every supplied value is an array literal its function never writes.
+   */
+  function parameterElements(
+    node: ts.Expression,
+    parameter: ts.ParameterDeclaration,
+  ): readonly ts.Expression[] | undefined {
+    if (!writtenParameters.has(parameter)) {
+      let written = false;
+      walk(parameter.parent, (reference) => {
+        if (written || !ts.isIdentifier(reference) || reference === parameter.name) return;
+        if (c.declaration(reference) !== parameter) return;
+        const parent = reference.parent;
+        written =
+          (ts.isPropertyAccessExpression(parent) &&
+            parent.expression === reference &&
+            mutators.has(parent.name.text)) ||
+          (ts.isElementAccessExpression(parent) &&
+            parent.expression === reference &&
+            ts.isBinaryExpression(parent.parent) &&
+            parent.parent.left === parent &&
+            parent.parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+            parent.parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment) ||
+          (ts.isBinaryExpression(parent) &&
+            parent.left === reference &&
+            parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+            parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment);
+      });
+      writtenParameters.set(parameter, written);
+    }
+    if (writtenParameters.get(parameter)) return;
+    const values = c.values(node);
+    if (!values?.length || values.some((value) => value.absent)) return;
+    const items: ts.Expression[] = [];
+    for (const value of values) {
+      if (!ts.isExpression(value.node) || value.node === node) return;
+      const supplied = elements(value.node);
+      if (!supplied) return;
+      items.push(...supplied);
+    }
+    return items;
   }
 
   /**

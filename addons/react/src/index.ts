@@ -4,7 +4,7 @@ import { reactProps, type ReactTarget } from "./props.ts";
 import { reactComponents } from "./components.ts";
 import { reactContexts } from "./contexts.ts";
 import { reactState } from "./state.ts";
-import { reactRef, reactRefs } from "./refs.ts";
+import { reactRef, reactRefs, refCurrentValues } from "./refs.ts";
 import { reactHocs } from "./hocs.ts";
 import { reactNavigation } from "./navigation.ts";
 import {
@@ -294,6 +294,8 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
       if (state !== undefined) return state;
       const context = contexts.members(node, path);
       if (context !== undefined) return context;
+      const current = refCurrentValues(c, node, path, api);
+      if (current !== undefined) return current;
       if (path.length) return;
       // A prop a wrapper or JSX caller supplies, so calls through it reach the supplied function.
       if (ts.isPropertyAccessExpression(node) || ts.isIdentifier(node)) {
