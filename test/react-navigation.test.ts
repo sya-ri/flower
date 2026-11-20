@@ -242,3 +242,37 @@ export function App() {
     [],
   );
 });
+
+test("connected route components chosen by conditionals keep the props their connect injects", async (t) => {
+  const root = await sourceWorkspace({
+    "page.tsx": `import React from "react";
+import { connect } from "react-redux";
+const frame = (Inner: any) => class Frame extends React.Component { render() { return <Inner {...this.props} />; } };
+class Coupons extends React.Component<any> {
+  componentDidMount() { this.props.load(); }
+  render() { return null; }
+}
+const connected = connect(null, (dispatch: any) => ({ load: () => dispatch({ type: "load" }) }))(Coupons);
+export default Math.random() > 0.5 ? frame(connected) : connected;
+`,
+    "routes.tsx": `import { Route } from "react-router-dom";
+import Coupons from "./page.tsx";
+export function App() { return <Route path="/coupons" component={Coupons} />; }
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules], [".tsx"])],
+  });
+  assert.ok(
+    snapshot.edges.some(
+      (edge) =>
+        edge.evidence === "react-router-screen" &&
+        snapshot.nodes.find((node) => node.id === edge.to)?.id === "function:page.tsx:6:render#3",
+    ),
+  );
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => item.expression),
+    [],
+  );
+});

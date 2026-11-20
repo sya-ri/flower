@@ -162,13 +162,21 @@ export function reactHocs(c: TypeScriptContext) {
       return describe(node.expression, seen);
     const choices = alternatives(node);
     if (choices) {
-      // Each alternative's own wrappers stay registered at their call sites, so only the
-      // component they all render is described here.
+      // Every choice applies the inner wrappers they share, such as a connect around the
+      // component; the outer ones that differ stay registered at their own call sites.
       const described = choices.map((choice) => describe(choice, new Set(seen)));
       const [first] = described;
-      return first && described.every((item) => item?.component === first.component)
-        ? { component: first.component, chain: [] }
-        : undefined;
+      if (!first || !described.every((item) => item?.component === first.component)) return;
+      let shared = first.chain.length;
+      for (const { chain } of described as WrappedComponent[])
+        for (let index = 1; index <= shared; index++) {
+          const [mine, theirs] = [chain.at(-index), first.chain.at(-index)];
+          if (!mine || mine.origin !== theirs!.origin || mine.kind !== theirs!.kind) {
+            shared = index - 1;
+            break;
+          }
+        }
+      return { component: first.component, chain: first.chain.slice(first.chain.length - shared) };
     }
     if (ts.isCallExpression(node) && node.arguments.length === 1) {
       const wrapper = injection(node.expression, node);
