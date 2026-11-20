@@ -7,8 +7,8 @@ import { parseSnapshot } from "../src/model.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { jsxAdapter } from "../addons/jsx/src/index.ts";
 import { webRules, scriptExtensions } from "./rules.ts";
-import { sourceWorkspace } from "./helpers.ts";
-import { layoutGraph, routeAround, viewGroups } from "../src/viewer/layout.ts";
+import { fixture, sourceWorkspace } from "./helpers.ts";
+import { layoutGraph, placeUnresolved, routeAround, viewGroups } from "../src/viewer/layout.ts";
 import { libraryNode, projectView } from "../src/viewer/projection.ts";
 
 test("configured depths place project scopes and resources in arbitrary lanes", async (t) => {
@@ -137,5 +137,44 @@ test("an edge passing behind another entry detours through the nearest free chan
   assert.equal(
     routeAround({ x: 0, y: 200 }, { x: 600, y: 200 }, box(0, 200), box(600, 200), [b, below]),
     undefined,
+  );
+});
+
+test("unresolved destinations stay in their callers' lane, grouped under the calling owner", () => {
+  const snapshot = fixture();
+  snapshot.projects.push({ id: "q", name: "remote", root: "remote" });
+  snapshot.services.push({
+    id: "t",
+    projectId: "q",
+    name: "remote",
+    root: "remote",
+    addresses: {},
+    bindings: [],
+  });
+  snapshot.nodes.push({
+    ...snapshot.nodes[0],
+    id: "gap",
+    kind: "boundary",
+    layer: "unknown",
+    projectId: "q",
+    serviceId: "t",
+  });
+  snapshot.edges.push({ ...snapshot.edges[0], id: "g", from: "handler", to: "gap" });
+  const placed = placeUnresolved(snapshot);
+  assert.equal(placed.nodes.find((node) => node.id === "gap")?.layer, "local");
+  assert.equal(snapshot.nodes.find((node) => node.id === "gap")?.layer, "unknown");
+  const groups = viewGroups(placed, "service");
+  const owner = groups.findIndex((group) => group.id === "group:s:local");
+  assert.deepEqual(
+    { ...groups[owner + 1], members: groups[owner + 1].members.map((node) => node.id) },
+    {
+      id: "group:s:local:unresolved",
+      label: "plugin（未解決）",
+      root: ".",
+      layer: "local",
+      resources: false,
+      unresolved: true,
+      members: ["gap"],
+    },
   );
 });

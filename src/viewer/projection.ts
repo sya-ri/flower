@@ -94,7 +94,7 @@ export function projectView(
     const collapsed =
       options.overview &&
       group.id !== options.expanded &&
-      !(group.resources && focus && nodes.some((node) => focus.has(node.id)));
+      !((group.resources || group.unresolved) && focus && nodes.some((node) => focus.has(node.id)));
     if (!collapsed && focus) nodes = nodes.filter((node) => focus.has(node.id));
     if (!nodes.length) continue;
     if (collapsed) {

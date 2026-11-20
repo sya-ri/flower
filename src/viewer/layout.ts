@@ -36,6 +36,11 @@ export interface ViewGroup {
   resources: boolean;
 
   /**
+   * Destinations an owner's calls reach but the analysis could not establish, kept beside it.
+   */
+  unresolved?: boolean;
+
+  /**
    * Original graph nodes represented by this group.
    */
   members: GraphNode[];
@@ -56,25 +61,84 @@ export function viewGroups(snapshot: Snapshot, grouping: "project" | "service"):
   const result = new Map<string, ViewGroup>();
   const ownerMap = new Map(owners.map((item) => [item.id, item]));
   const layerNames = new Map(snapshot.layers?.map((item) => [item.id, item.name]));
+  /**
+   * The project or service a node is grouped under.
+   */
+  const ownerOf = (node: GraphNode) => (grouping === "service" ? node.serviceId : node.projectId);
+  // An unresolved destination, which may name another service's operation, belongs with the
+  // owner whose calls reach it most often.
+  const byId = new Map(snapshot.nodes.map((node) => [node.id, node]));
+  const callers = new Map<string, Map<string, number>>();
+  for (const edge of snapshot.edges) {
+    if (byId.get(edge.to)?.kind !== "boundary") continue;
+    const counts = callers.get(edge.to) ?? new Map<string, number>();
+    const owner = ownerOf(byId.get(edge.from)!);
+    counts.set(owner, (counts.get(owner) ?? 0) + 1);
+    callers.set(edge.to, counts);
+  }
   for (const node of snapshot.nodes) {
-    const resources = ["store", "external", "boundary"].includes(node.kind);
-    const owner = ownerMap.get(grouping === "service" ? node.serviceId : node.projectId)!;
-    const id = resources ? `resources:${node.layer}` : `group:${owner.id}:${node.layer}`;
+    const unresolved = node.kind === "boundary";
+    const resources = !unresolved && ["store", "external"].includes(node.kind);
+    const counts = unresolved ? callers.get(node.id) : undefined;
+    const owner = ownerMap.get(
+      counts
+        ? [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0]
+        : ownerOf(node),
+    )!;
+    const id = resources
+      ? `resources:${node.layer}`
+      : `group:${owner.id}:${node.layer}${unresolved ? ":unresolved" : ""}`;
     const group = result.get(id) ?? {
       id,
-      label: resources ? (layerNames.get(node.layer) ?? node.layer) : owner.label,
+      label: resources
+        ? (layerNames.get(node.layer) ?? node.layer)
+        : unresolved
+          ? `${owner.label}（未解決）`
+          : owner.label,
       root: resources ? "" : owner.root,
       layer: node.layer,
       resources,
+      ...(unresolved ? { unresolved } : {}),
       members: [],
     };
     group.members.push(node);
     result.set(id, group);
   }
-  return orderGroups(
+  const ordered = orderGroups(
     [...result.values()],
     snapshot.edges.filter((edge) => !handoffEdge(edge)),
   );
+  // Each owner's unresolved destinations follow the owner directly in its lane.
+  const placed = ordered.filter((item) => !item.unresolved);
+  for (const group of ordered.filter((item) => item.unresolved)) {
+    const owner = placed.findIndex((item) => `${item.id}:unresolved` === group.id);
+    placed.splice(owner < 0 ? placed.length : owner + 1, 0, group);
+  }
+  return placed;
+}
+
+/**
+ * Unresolved destinations take the lane of the code that calls them, so each owner keeps its own
+ * unresolved entries beside it instead of every caller pointing at one shared lane.
+ */
+export function placeUnresolved(snapshot: Snapshot): Snapshot {
+  const layers = new Map(snapshot.nodes.map((node) => [node.id, node.layer]));
+  const callers = new Map<string, Map<string, number>>();
+  for (const edge of snapshot.edges) {
+    const counts = callers.get(edge.to) ?? new Map<string, number>();
+    const layer = layers.get(edge.from)!;
+    counts.set(layer, (counts.get(layer) ?? 0) + 1);
+    callers.set(edge.to, counts);
+  }
+  return {
+    ...snapshot,
+    nodes: snapshot.nodes.map((node) => {
+      const counts = node.kind === "boundary" ? callers.get(node.id) : undefined;
+      if (!counts) return node;
+      const [[layer]] = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+      return layer === node.layer ? node : { ...node, layer };
+    }),
+  };
 }
 
 /**

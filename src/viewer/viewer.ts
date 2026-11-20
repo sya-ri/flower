@@ -7,7 +7,14 @@ import {
   trace,
   unresolvedInScope,
 } from "../graph.ts";
-import { layoutGraph, routeAround, routeBelow, viewGroups, viewLayers } from "./layout.ts";
+import {
+  layoutGraph,
+  placeUnresolved,
+  routeAround,
+  routeBelow,
+  viewGroups,
+  viewLayers,
+} from "./layout.ts";
 import { libraryNode, primaryNode, projectView } from "./projection.ts";
 import { createHoverLayout } from "./hover-layout.ts";
 import {
@@ -28,7 +35,9 @@ const missingApiLabel = "API 定義なし";
 /**
  * Render only embedded data; never fetch source code or connection targets.
  */
-const snapshot: Snapshot = JSON.parse(document.getElementById("flower-data")!.textContent!);
+const snapshot: Snapshot = placeUnresolved(
+  JSON.parse(document.getElementById("flower-data")!.textContent!),
+);
 
 /**
  * Match the compact header's CSS breakpoint when restoring keyboard focus.
@@ -586,7 +595,7 @@ const styles: StylesheetStyle[] = [
     },
   },
   {
-    selector: "edge.stacked-handoff",
+    selector: "edge.stacked",
     style: {
       "curve-style": "unbundled-bezier",
       "control-point-distances": "data(bend)",
@@ -596,6 +605,31 @@ const styles: StylesheetStyle[] = [
     },
   },
   { selector: "node[unresolved = 1]", style: { "border-style": "dashed" } },
+  {
+    selector: "node[kind = 'group'][muted = 1]",
+    style: {
+      "background-opacity": 0.18,
+      "border-style": "dashed",
+      "border-color": "#d5dde7",
+      color: "#8a98a9",
+      "font-size": 13,
+      "font-weight": 500,
+    },
+  },
+  {
+    selector: "node[kind != 'group'][muted = 1]",
+    style: {
+      "background-color": "#fbfcfd",
+      "border-color": "#cbd5e0",
+      "border-width": 1,
+      color: "#7d8b9c",
+      "font-size": 12,
+    },
+  },
+  {
+    selector: "edge[muted = 1]",
+    style: { "line-color": "#cfd8e3", "target-arrow-color": "#cfd8e3", width: 1, opacity: 0.6 },
+  },
   { selector: "node.faded", style: { opacity: 0.17 } },
   { selector: "node.hover-muted-label", style: { opacity: 0.15 } },
   { selector: "edge.faded", style: { opacity: 0.08 } },
@@ -693,10 +727,16 @@ function rebuild(fit = true) {
       .filter((item) => !visible.summaries.has(item.id))
       .flatMap((item) => item.members.map((node) => [node.id, item.id] as const)),
   );
+  // Unresolved destinations stay beside their owners in quiet frames, nodes, and edges.
+  const muted = new Set(
+    layout.groups
+      .filter((item) => item.unresolved)
+      .flatMap((item) => [item.id, ...item.members.map((node) => node.id)]),
+  );
   const elements: ElementDefinition[] = layout.groups
     .filter((item) => !visible.summaries.has(item.id))
     .map((item) => ({
-      data: { id: item.id, label: item.label, kind: "group" },
+      data: { id: item.id, label: item.label, kind: "group", muted: muted.has(item.id) ? 1 : 0 },
     }));
   elements.push(
     ...layout.layers.map((layer) => ({
@@ -711,6 +751,7 @@ function rebuild(fit = true) {
         label: visible.summaries.has(node.id) ? node.label : displayLabel(node),
         kind: visible.summaries.has(node.id) ? "summary" : node.kind,
         unresolved: unresolvedTarget(node) ? 1 : 0,
+        muted: muted.has(node.id) ? 1 : 0,
         ...(parents.has(node.id) ? { parent: parents.get(node.id) } : {}),
       },
       position: layout.positions.get(node.id),
@@ -725,6 +766,7 @@ function rebuild(fit = true) {
         edgeIds: edge.edgeIds,
         inferred: edge.inferred ? 1 : 0,
         handoff: edge.handoff ? 1 : 0,
+        muted: muted.has(edge.to) ? 1 : 0,
         summarized: visible.summaries.has(edge.from) || visible.summaries.has(edge.to),
       },
     })),
@@ -733,7 +775,7 @@ function rebuild(fit = true) {
     graph.elements().remove();
     graph.add(elements);
   });
-  graph.edges("[handoff = 0]").forEach((edge) => {
+  graph.edges("[handoff = 0][muted = 0]").forEach((edge) => {
     const source = edge.source();
     const target = edge.target();
     if (
@@ -775,15 +817,19 @@ function rebuild(fit = true) {
     edge.data({ segmentWeights: route.weights, segmentDistances: route.distances });
     edge.addClass("routed");
   });
-  // Handoffs often join entries stacked in one lane, so they arc beside the lane instead of
-  // crossing the entries between them.
-  graph.edges("[handoff = 1]").forEach((edge) => {
+  // Handoffs often join entries stacked in one lane, as do edges to an owner's unresolved
+  // destinations below it, so they arc beside the lane instead of crossing the entries between.
+  graph.edges("[handoff = 1], [muted = 1]").forEach((edge) => {
     const source = edge.source();
     const target = edge.target();
     const gap = target.position().y - source.position().y;
-    if (Math.abs(target.position().x - source.position().x) >= source.width()) return;
+    if (
+      edge.hasClass("routed") ||
+      Math.abs(target.position().x - source.position().x) >= source.width()
+    )
+      return;
     edge.data("bend", (gap < 0 ? 1 : -1) * Math.min(480, 120 + Math.abs(gap) * 0.5));
-    edge.addClass("stacked-handoff");
+    edge.addClass("stacked");
   });
   buildList(visible.nodes);
   element("graph").dataset.nodeCount = String(visible.nodes.length);
