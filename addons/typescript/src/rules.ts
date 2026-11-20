@@ -2,6 +2,7 @@ import ts from "typescript";
 import { addExecutionContext } from "flower-code-analysis";
 import type { GraphNode } from "flower-code-analysis";
 import { expressionLabel, walk, type TypeScriptContext } from "./index.ts";
+export { assignedValues } from "./assignments.ts";
 
 /**
  * Join framework base paths without changing URL origins.

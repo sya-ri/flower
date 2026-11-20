@@ -1,7 +1,7 @@
 import ts from "typescript";
 import type { GraphNode } from "flower-code-analysis";
 import { walk, type TypeScriptContext } from "@flower-code-analysis/typescript";
-import { completeFactoryReturns } from "@flower-code-analysis/typescript/rules";
+import { assignedValues, completeFactoryReturns } from "@flower-code-analysis/typescript/rules";
 import {
   bindingSource,
   classComponentTarget,
@@ -160,6 +160,16 @@ export function reactHocs(c: TypeScriptContext) {
     seen.add(node);
     if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node))
       return describe(node.expression, seen);
+    const choices = alternatives(node);
+    if (choices) {
+      // Each alternative's own wrappers stay registered at their call sites, so only the
+      // component they all render is described here.
+      const described = choices.map((choice) => describe(choice, new Set(seen)));
+      const [first] = described;
+      return first && described.every((item) => item?.component === first.component)
+        ? { component: first.component, chain: [] }
+        : undefined;
+    }
     if (ts.isCallExpression(node) && node.arguments.length === 1) {
       const wrapper = injection(node.expression, node);
       const compose =
@@ -219,6 +229,28 @@ export function reactHocs(c: TypeScriptContext) {
   }
 
   /**
+   * The values a conditional expression or a reassigned variable may hold, without the `null` or
+   * `undefined` a variable starts with before an assignment chooses one.
+   */
+  function alternatives(node: ts.Expression): ts.Expression[] | undefined {
+    if (ts.isConditionalExpression(node)) return [node.whenTrue, node.whenFalse];
+    const declaration = ts.isIdentifier(node) ? c.declaration(node) : undefined;
+    if (
+      !declaration ||
+      !ts.isVariableDeclaration(declaration) ||
+      !ts.isVariableDeclarationList(declaration.parent) ||
+      declaration.parent.flags & ts.NodeFlags.Const
+    )
+      return;
+    const assigned = assignedValues(c, declaration)?.filter(
+      (value) =>
+        value.kind !== ts.SyntaxKind.NullKeyword &&
+        !(ts.isIdentifier(value) && value.text === "undefined"),
+    );
+    return assigned?.length ? assigned : undefined;
+  }
+
+  /**
    * A source higher-order component renders one of its inputs with every prop it receives,
    * possibly inside supported wrappers such as connect; other shapes remain opaque.
    */
@@ -227,6 +259,16 @@ export function reactHocs(c: TypeScriptContext) {
     seen.add(node);
     while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) node = node.expression;
     if (ts.isCallExpression(node)) return composition(node, seen);
+    // `wide ? compose(a, b) : compose(b)` forwards when every choice forwards the same input.
+    if (ts.isConditionalExpression(node)) {
+      const choices = [node.whenTrue, node.whenFalse].map((choice) =>
+        forwarding(choice, new Set(seen)),
+      );
+      const [first] = choices;
+      return first && choices.every((item) => item?.parameter === first.parameter)
+        ? first
+        : undefined;
+    }
     let declaration: ts.Node | undefined = c.declaration(node) ?? node;
     if (
       ts.isVariableDeclaration(declaration) &&
@@ -236,6 +278,8 @@ export function reactHocs(c: TypeScriptContext) {
     ) {
       if (ts.isCallExpression(declaration.initializer))
         return composition(declaration.initializer, seen);
+      if (ts.isConditionalExpression(declaration.initializer))
+        return forwarding(declaration.initializer, seen);
       declaration = declaration.initializer;
     }
     if (
@@ -383,11 +427,12 @@ export function reactHocs(c: TypeScriptContext) {
   }
 
   /**
-   * compose(f, g)(C) and pipe(g, f)(C) forward when every composed factory forwards its first input.
+   * compose(f, g)(C) and pipe(g, f)(C) forward when every composed factory forwards its first input;
+   * compose() with no factory returns its input unchanged.
    */
   function composition(call: ts.CallExpression, seen: Set<ts.Node>): Forwarding | undefined {
     const order = composer(call.expression);
-    if (!order || !call.arguments.length || call.arguments.some(ts.isSpreadElement)) return;
+    if (!order || call.arguments.some(ts.isSpreadElement)) return;
     const parts = call.arguments.map((argument) => forwarding(argument, new Set(seen)));
     if (!parts.every((part) => part?.parameter === 0)) return;
     const outermostFirst = order === "compose" ? parts : [...parts].reverse();

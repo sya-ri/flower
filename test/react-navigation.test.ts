@@ -141,3 +141,56 @@ export function Shared() { return <Link to="/home">home</Link>; }`,
   assert.deepEqual(targets("GoSecond"), ["second/app.tsx"]);
   assert.deepEqual(targets("Shared"), ["first/app.tsx", "second/app.tsx"]);
 });
+
+test("route components chosen by conditional wrappers or reassigned variables reach their screens", async (t) => {
+  const root = await sourceWorkspace({
+    "app.tsx": `import React from "react";
+import { Route } from "react-router-dom";
+const compose = (...fns: Function[]) => (value: any) => [...fns].reverse().reduce((acc, fn) => fn(acc), value);
+const header = (Page: any) => (props: any) => <Page {...props} />;
+const footer = (Page: any) => (props: any) => <Page {...props} />;
+const boundary = (Page: any) => (props: any) => <Page {...props} />;
+const wide = Math.random() > 0.5;
+const Layout = wide ? compose(header, footer) : compose(footer);
+class Done extends React.Component { render() { return null; } }
+const DonePage = Layout(boundary(Done));
+function List() { return null; }
+let content = null;
+if (wide) content = header(List);
+else if (Math.random() > 0.5) content = footer(List);
+else content = List;
+const ListPage = boundary(content);
+function First() { return null; }
+function Second() { return null; }
+const Either = boundary(wide ? First : Second);
+const Plain = compose();
+function Bag() { return null; }
+const BagPage = Plain(boundary(Bag));
+export function App() {
+  return (
+    <>
+      <Route path="/done" component={DonePage} />
+      <Route path="/list" component={ListPage} />
+      <Route path="/either" component={Either} />
+      <Route path="/bag" component={BagPage} />
+    </>
+  );
+}
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules], [".tsx"])],
+  });
+  /**
+   * Label of a node by identity.
+   */
+  const label = (id: string) => snapshot.nodes.find((node) => node.id === id)?.label;
+  assert.deepEqual(
+    snapshot.edges
+      .filter((edge) => edge.evidence === "react-router-screen")
+      .map((edge) => `${label(edge.from)} ${label(edge.to)}`)
+      .sort(),
+    ["/bag Bag", "/done render", "/list List"],
+  );
+});
