@@ -19,6 +19,7 @@ The proposed disclosure opens only the owner's sidebar entries. Selecting an ent
 | Action                                | Result                                                                          |
 | ------------------------------------- | ------------------------------------------------------------------------------- |
 | Hover a source entry or owner         | Highlight its original upstream and downstream evidence without moving the map. |
+| Show handoffs in the display settings | Draw handoff arrows; hovering highlights those leaving the traced nodes.        |
 | Open or close an owner in the sidebar | Change only the sidebar's entry list. Preserve graph coordinates and camera.    |
 | Select an entry or search result      | Reveal the selected paths and connected resources, then open its evidence.      |
 | Select an owner in the graph          | Inspect the owner's relationships and reveal its sidebar entries.               |

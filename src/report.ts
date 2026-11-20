@@ -76,6 +76,7 @@ export function renderReport(
         <label class="method-toggle"><input id="show-functions" type="checkbox">メソッドを表示</label>
         <label class="method-toggle"><input id="hide-disconnected" type="checkbox">つながりのない項目を隠す</label>
         <label class="method-toggle"><input id="show-libraries" type="checkbox">ライブラリの呼び出しを表示</label>
+        <label id="handoff-toggle" class="method-toggle"><input id="show-handoffs" type="checkbox">引き継ぎを表示</label>
         <p id="analysis-coverage" class="analysis-coverage"></p>
         <button id="explain-analysis" class="analysis-evidence-button" type="button">判定根拠を見る</button>
       </div>
@@ -98,6 +99,8 @@ export function renderReport(
     <div id="connections-panel" class="connections-panel" role="tabpanel" aria-labelledby="connections-tab">
       <section><h2>呼び出し元</h2><div id="incoming" class="connection-items"></div></section>
       <section><h2>呼び出し先</h2><div id="outgoing" class="connection-items"></div></section>
+      <section id="handoff-incoming-section" hidden><h2>引き継ぎ元</h2><div id="handoff-incoming" class="connection-items"></div></section>
+      <section id="handoff-outgoing-section" hidden><h2>引き継ぎ先</h2><div id="handoff-outgoing" class="connection-items"></div></section>
       <section id="group-members" hidden><h2>内部</h2><div id="members" class="connection-items"></div></section>
     </div>
     <div id="source-panel" class="source-panel" role="tabpanel" aria-labelledby="source-tab" hidden>

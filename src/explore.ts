@@ -1,9 +1,10 @@
-import type {
-  GraphEdge,
-  GraphNode,
-  InvocationCondition,
-  Snapshot,
-  SourceLocation,
+import {
+  handoffEdge,
+  type GraphEdge,
+  type GraphNode,
+  type InvocationCondition,
+  type Snapshot,
+  type SourceLocation,
 } from "./model.ts";
 import { adjacency, edgeProtocol } from "./graph.ts";
 
@@ -95,9 +96,9 @@ function containsDefinition(outer: GraphNode, inner: GraphNode): boolean {
  * do not multiply the number of paths.
  */
 function boundaryPaths(snapshot: Snapshot, nodes: ReadonlyMap<string, GraphNode>) {
-  const edges = [...snapshot.edges].sort(
-    (a, b) => compareLocation(a, b) || a.id.localeCompare(b.id),
-  );
+  const edges = snapshot.edges
+    .filter((edge) => !handoffEdge(edge))
+    .sort((a, b) => compareLocation(a, b) || a.id.localeCompare(b.id));
   const boundaries = new Set<string>();
   const shortest = new Map<string, GraphEdge[]>();
   const queue: string[] = [];

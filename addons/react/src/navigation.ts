@@ -416,6 +416,7 @@ export function reactNavigation(
         unresolved("navigation-not-found");
         continue;
       }
+      // Opening a screen hands execution over to it; the navigating code does not depend on it.
       for (const { screen } of targets)
         c.addEdge(
           c.owner(site),
@@ -424,7 +425,7 @@ export function reactNavigation(
           "navigation",
           "inferred",
           "react-router-navigation",
-        );
+        ).relation = "handoff";
     }
   }
 

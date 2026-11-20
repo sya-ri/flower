@@ -1,4 +1,4 @@
-export { parseSnapshot, nodeId, edgeId, nodeKinds } from "./model.ts";
+export { parseSnapshot, nodeId, edgeId, nodeKinds, edgeRelations, handoffEdge } from "./model.ts";
 export type * from "./model.ts";
 export { addExecutionContext, propagateExecutionContexts } from "./execution.ts";
 export { trace, project, neighbors, inspect, unresolvedSummary } from "./graph.ts";

@@ -205,7 +205,7 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
       throw new Error(`Conflicting edge identity: ${edge.id}`);
     if (
       previous &&
-      ["protocol", "executes", "executionContexts", "invocation"].some(
+      ["protocol", "relation", "executes", "executionContexts", "invocation"].some(
         (key) =>
           previous[key as keyof typeof previous] !== undefined &&
           edge[key as keyof typeof edge] !== undefined &&
@@ -218,6 +218,7 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
       ...previous,
       ...edge,
       protocol: edge.protocol ?? previous?.protocol,
+      relation: edge.relation ?? previous?.relation,
       executes: edge.executes ?? previous?.executes,
       invocation: edge.invocation ?? previous?.invocation,
       executionContexts: edge.executionContexts ?? previous?.executionContexts,

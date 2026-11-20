@@ -43,6 +43,7 @@ test("configured depths place project scopes and resources in arbitrary lanes", 
     showFunctions: true,
     hideDisconnected: false,
     showLibraries: true,
+    showHandoffs: false,
   });
   const layout = layoutGraph(view.groups, view.nodes, view.edges, 1440, snapshot.layers);
   const store = snapshot.nodes.find((node) => node.kind === "store")!;
@@ -110,6 +111,7 @@ test("library call boundaries are hidden from the view on request while remote A
       showFunctions: true,
       hideDisconnected: false,
       showLibraries,
+      showHandoffs: false,
     }).nodes.map((node) => node.id);
   assert.ok(!shown(false).includes(library.id));
   assert.ok(shown(false).includes(remote.id));

@@ -80,6 +80,11 @@ export function App() {
       .filter((edge) => edge.kind === "navigation")
       .map((edge) => `${label(edge.from)} -> ${label(edge.to)}`),
   );
+  assert.ok(
+    snapshot.edges
+      .filter((edge) => edge.kind === "navigation")
+      .every((edge) => edge.relation === "handoff"),
+  );
   assert.deepEqual([...navigations].sort(), [
     "Login -> /cart",
     "Login -> /items/:id(\\d+)",

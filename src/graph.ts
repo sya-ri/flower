@@ -1,10 +1,11 @@
-import type {
-  DisplayEdge,
-  GraphEdge,
-  GraphNode,
-  Snapshot,
-  SourceLocation,
-  UnresolvedReference,
+import {
+  handoffEdge,
+  type DisplayEdge,
+  type GraphEdge,
+  type GraphNode,
+  type Snapshot,
+  type SourceLocation,
+  type UnresolvedReference,
 } from "./model.ts";
 
 /**
@@ -125,10 +126,12 @@ export function edgeProtocol(edge: GraphEdge, target: GraphNode): string | undef
 
 /**
  * Build adjacency once per traversal, including cycles and shared dependencies.
+ * Handoffs are left out, so traversals never reach what runs after a source instead of for it.
  */
 export function adjacency(snapshot: Pick<Snapshot, "edges">, side: "up" | "down") {
   const result = new Map<string, GraphEdge[]>();
   for (const edge of snapshot.edges) {
+    if (handoffEdge(edge)) continue;
     const key = side === "up" ? edge.to : edge.from;
     const items = result.get(key) ?? [];
     items.push(edge);
@@ -171,6 +174,7 @@ export function trace(
 
 /**
  * Collapse method chains without enumerating exponentially many paths.
+ * A handoff from a hidden definition is drawn from the visible node whose dependencies reach it.
  */
 export function project(snapshot: Snapshot, showFunctions: boolean) {
   const nodes = snapshot.nodes.filter(
@@ -185,11 +189,15 @@ export function project(snapshot: Snapshot, showFunctions: boolean) {
         to: edge.to,
         edgeIds: [edge.id],
         inferred: edge.confidence !== "resolved",
+        ...(handoffEdge(edge) ? { handoff: true } : {}),
       })),
     };
   const visible = new Set(nodes.map((node) => node.id));
   const outgoing = adjacency(snapshot, "down");
   const incoming = adjacency(snapshot, "up");
+  const handoffs = new Map<string, GraphEdge[]>();
+  for (const edge of snapshot.edges)
+    if (handoffEdge(edge)) handoffs.set(edge.from, [...(handoffs.get(edge.from) ?? []), edge]);
   const edges: DisplayEdge[] = [];
   for (const node of nodes) {
     const reachable = new Set([node.id]);
@@ -205,10 +213,13 @@ export function project(snapshot: Snapshot, showFunctions: boolean) {
         }
       }
     }
-    for (const target of targets) {
+    /**
+     * Dependency edges from the node through hidden definitions to the given sources.
+     */
+    const route = (sources: string[]) => {
       const path = new Map<string, GraphEdge>();
       const visited = new Set<string>();
-      const reverse = [target];
+      const reverse = sources.filter((source) => source !== node.id);
       while (reverse.length) {
         const current = reverse.pop()!;
         if (visited.has(current)) continue;
@@ -219,13 +230,32 @@ export function project(snapshot: Snapshot, showFunctions: boolean) {
           if (edge.from !== node.id) reverse.push(edge.from);
         }
       }
-      const route = [...path.values()];
+      return [...path.values()];
+    };
+    for (const target of targets) {
+      const path = route([target]);
       edges.push({
         id: `view:${node.id}>${target}`,
         from: node.id,
         to: target,
-        edgeIds: route.map((edge) => edge.id),
-        inferred: route.some((edge) => edge.confidence !== "resolved"),
+        edgeIds: path.map((edge) => edge.id),
+        inferred: path.some((edge) => edge.confidence !== "resolved"),
+      });
+    }
+    const handedOff = new Map<string, GraphEdge[]>();
+    for (const source of reachable)
+      for (const edge of handoffs.get(source) ?? [])
+        if (visible.has(edge.to) && edge.to !== node.id)
+          handedOff.set(edge.to, [...(handedOff.get(edge.to) ?? []), edge]);
+    for (const [target, handoff] of handedOff) {
+      const path = [...route(handoff.map((edge) => edge.from)), ...handoff];
+      edges.push({
+        id: `view:${node.id}>>${target}`,
+        from: node.id,
+        to: target,
+        edgeIds: path.map((edge) => edge.id),
+        inferred: path.some((edge) => edge.confidence !== "resolved"),
+        handoff: true,
       });
     }
   }
@@ -295,6 +325,7 @@ export function inspect(snapshot: Snapshot) {
     }
   >();
   for (const edge of snapshot.edges) {
+    if (handoffEdge(edge)) continue;
     const caller = byId.get(edge.from)!,
       target = byId.get(edge.to)!;
     const protocol = edgeProtocol(edge, target);

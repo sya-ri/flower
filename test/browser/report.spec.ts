@@ -507,6 +507,7 @@ test("group frames and collapsed summaries ignore hover and remain clickable", a
       showFunctions: false,
       hideDisconnected: false,
       showLibraries: !data.nodes.some((node) => !libraryNode(node)),
+      showHandoffs: false,
     });
     const layout = layoutGraph(
       view.groups,
@@ -564,6 +565,7 @@ test("hover brings offscreen dependencies into view, keeps the pointer anchor, a
     showFunctions: false,
     hideDisconnected: false,
     showLibraries: !hoverFixture.nodes.some((node) => !libraryNode(node)),
+    showHandoffs: false,
   });
   const layout = layoutGraph(
     view.groups,
@@ -646,6 +648,64 @@ test("library call boundaries stay hidden until the settings option shows them",
     await page.keyboard.press("Enter");
     await expect(page.locator("#graph")).toHaveAttribute("data-selected", library.id);
     await expect(entry).toHaveCount(1);
+    expect(errors).toEqual([]);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("handoffs between screens stay out of dependency traces and appear only when shown", async ({
+  page,
+}) => {
+  const workspace = await sourceWorkspace({
+    "app.tsx": `import { Route, Link } from "react-router-dom";
+function Cart() { fetch("/cart-items"); return <Link to="/login">login</Link>; }
+function Login() { fetch("/sessions"); return null; }
+export function App() { return <><Route path="/cart" component={Cart} /><Route path="/login" component={Login} /></>; }`,
+  });
+  try {
+    const analyzed = await analyze(workspace, {
+      adapters: [createTypeScriptAdapter(webRules, scriptExtensions)],
+    });
+    /**
+     * The screen node registered for a route path.
+     */
+    const screen = (path: string) =>
+      analyzed.nodes.find((node) => node.kind === "screen" && node.label === path)!;
+    const cart = screen("/cart");
+    const login = screen("/login");
+    const assets = {
+      script: await readFile("dist/assets/viewer.js", "utf8"),
+      style: await readFile("dist/assets/viewer.css", "utf8"),
+    };
+    await writeFile(join(workspace, "handoffs.html"), renderReport(analyzed, assets));
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(pathToFileURL(join(workspace, "handoffs.html")).href);
+    await expect(page.locator("html")).toHaveAttribute("data-ready", "true");
+    const list = page.locator("#graph-list");
+    const edges = Number(await page.locator("#graph").getAttribute("data-edge-count"));
+    await page.getByRole("button", { name: "表示設定", exact: true }).click();
+    const option = page.getByRole("checkbox", { name: "引き継ぎを表示", exact: true });
+    await expect(option).not.toBeChecked();
+    await option.check();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#graph")).toHaveAttribute("data-edge-count", String(edges + 1));
+    await list.locator(`button[data-node="${cart.id}"]`).click();
+    await expect(list.locator(`button[data-node="${login.id}"]`)).toHaveAttribute(
+      "data-highlighted",
+      "false",
+    );
+    await expect(page.locator("#outgoing")).not.toContainText("/login");
+    await expect(page.locator("#handoff-outgoing-section")).toBeVisible();
+    await expect(page.locator("#handoff-outgoing")).toContainText("/login");
+    await list.locator(`button[data-node="${login.id}"]`).click();
+    await expect(page.locator("#incoming")).not.toContainText("Cart");
+    await expect(page.locator("#handoff-incoming")).toContainText("Cart");
+    await page.getByRole("button", { name: "表示設定", exact: true }).click();
+    await option.uncheck();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#graph")).toHaveAttribute("data-edge-count", String(edges));
     expect(errors).toEqual([]);
   } finally {
     await rm(workspace, { recursive: true, force: true });

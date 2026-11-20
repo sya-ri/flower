@@ -88,6 +88,7 @@ Use `--details` only when embedded source is needed. The default JSON and HTML o
 Prefer bounded `investigate` output before a full trace. Check `truncation`, freshness, and unknown execution contexts. `serviceDependencies` represents protocol traffic; `codeDependencies` represents source references. Placement lanes do not establish execution context. Timing facts do not prove request cancellation; SQL scopes do not establish physical database identity. See [investigation semantics](https://github.com/sya-ri/flower/blob/main/docs/investigation.md).
 
 - `coverage` measures files processed, not execution paths proved. Inspect `diagnostics` and `unresolved` before making coverage claims.
+- Dependency traversals do not cross `relation: "handoff"` edges, such as screen navigation. Query handoffs separately when the question is where execution moves next rather than what an entry point depends on.
 - Preserve each edge's `evidence`, source span, and `confidence`. A callback registration, generated client URL, or configured default can support an inferred relationship without proving runtime behavior.
 - Configuration defaults can be overridden. Check effective settings before treating a default address or route prefix as deployed behavior.
 - An unresolved call means the selected analyzers could not establish the destination. Inspect the source and relevant configuration; add a general rule or an add-on when static evidence permits resolution.

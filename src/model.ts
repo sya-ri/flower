@@ -200,6 +200,23 @@ export const nodeKinds = [
 ] as const;
 
 /**
+ * Whether an edge's source uses its destination or hands execution over to it.
+ */
+export type EdgeRelation = (typeof edgeRelations)[number];
+
+/**
+ * Relations an edge can declare; an edge without one is a dependency.
+ */
+export const edgeRelations = ["dependency", "handoff"] as const;
+
+/**
+ * Handoffs connect behavior that runs after the source instead of behavior the source depends on.
+ */
+export function handoffEdge(edge: Pick<GraphEdge, "relation">): boolean {
+  return edge.relation === "handoff";
+}
+
+/**
  * A one-based source span; calls and definitions keep independent spans.
  */
 export interface SourceLocation {
@@ -435,6 +452,14 @@ export interface GraphEdge extends SourceLocation {
   kind: string;
 
   /**
+   * How the source relates to the destination. A dependency (the default) means the source uses
+   * the destination's behavior; a handoff means execution moves on to the destination without the
+   * source using its result, such as a screen opening another screen. Dependency traversals do not
+   * cross handoffs.
+   */
+  relation?: EdgeRelation;
+
+  /**
    * Whether evidence resolves the relationship or only suggests it.
    */
   confidence: "resolved" | "inferred" | "candidate";
@@ -604,6 +629,11 @@ export interface DisplayEdge {
    * Whether any source edge in the aggregate relies on inference.
    */
   inferred: boolean;
+
+  /**
+   * Whether the relationship hands execution over to the destination instead of depending on it.
+   */
+  handoff?: boolean;
 }
 
 /**
@@ -790,6 +820,7 @@ export function parseSnapshot(value: unknown): Snapshot {
         ids.has(item.from as string) &&
         ids.has(item.to as string) &&
         text(item.kind) &&
+        (item.relation === undefined || edgeRelations.includes(item.relation as EdgeRelation)) &&
         ["resolved", "inferred", "candidate"].includes(item.confidence as string) &&
         text(item.evidence) &&
         (item.executes === undefined || typeof item.executes === "boolean") &&

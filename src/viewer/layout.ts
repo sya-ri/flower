@@ -1,4 +1,10 @@
-import type { DisplayEdge, GraphLayer, GraphNode, Snapshot } from "../model.ts";
+import {
+  handoffEdge,
+  type DisplayEdge,
+  type GraphLayer,
+  type GraphNode,
+  type Snapshot,
+} from "../model.ts";
 
 /**
  * One source owner within one architectural lane, or a lane's shared resources.
@@ -65,7 +71,10 @@ export function viewGroups(snapshot: Snapshot, grouping: "project" | "service"):
     group.members.push(node);
     result.set(id, group);
   }
-  return orderGroups([...result.values()], snapshot.edges);
+  return orderGroups(
+    [...result.values()],
+    snapshot.edges.filter((edge) => !handoffEdge(edge)),
+  );
 }
 
 /**

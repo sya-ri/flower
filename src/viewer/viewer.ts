@@ -10,13 +10,14 @@ import {
 import { layoutGraph, routeBelow, viewGroups, viewLayers } from "./layout.ts";
 import { libraryNode, primaryNode, projectView } from "./projection.ts";
 import { createHoverLayout } from "./hover-layout.ts";
-import type {
-  GraphEdge,
-  GraphNode,
-  NodeKind,
-  Snapshot,
-  SourceLocation,
-  UnresolvedReference,
+import {
+  handoffEdge,
+  type GraphEdge,
+  type GraphNode,
+  type NodeKind,
+  type Snapshot,
+  type SourceLocation,
+  type UnresolvedReference,
 } from "../model.ts";
 
 /**
@@ -370,6 +371,11 @@ let hideDisconnected = false;
 let showLibraries = !snapshot.nodes.some((node) => !libraryNode(node));
 
 /**
+ * Handoffs are not dependencies, so they are drawn only on request.
+ */
+let showHandoffs = false;
+
+/**
  * Immutable membership indexes are reused across selection and hover events.
  */
 const groupCache = new Map<string, ReturnType<typeof viewGroups>>();
@@ -568,6 +574,27 @@ const styles: StylesheetStyle[] = [
     selector: "edge[inferred = 1]",
     style: { "line-style": "dashed", "line-dash-pattern": [7, 5] },
   },
+  {
+    selector: "edge[handoff = 1]",
+    style: {
+      "line-color": "#c48a3a",
+      "target-arrow-color": "#c48a3a",
+      "target-arrow-shape": "vee",
+      "arrow-scale": 1.1,
+      "line-style": "dashed",
+      "line-dash-pattern": [2, 4],
+    },
+  },
+  {
+    selector: "edge.stacked-handoff",
+    style: {
+      "curve-style": "unbundled-bezier",
+      "control-point-distances": "data(bend)",
+      "control-point-weights": 0.5,
+      "source-endpoint": "90deg",
+      "target-endpoint": "90deg",
+    },
+  },
   { selector: "node[unresolved = 1]", style: { "border-style": "dashed" } },
   { selector: "node.faded", style: { opacity: 0.17 } },
   { selector: "node.hover-muted-label", style: { opacity: 0.15 } },
@@ -599,6 +626,10 @@ const styles: StylesheetStyle[] = [
     style: { "line-color": "#087c73", "target-arrow-color": "#087c73", width: 2.4, opacity: 1 },
   },
   {
+    selector: "edge.handoff-related",
+    style: { "line-color": "#a86a14", "target-arrow-color": "#a86a14", width: 2.2, opacity: 1 },
+  },
+  {
     selector: "node.active",
     style: {
       "border-color": "#24324b",
@@ -628,6 +659,13 @@ function callersFor(id: string) {
 }
 
 /**
+ * Lanes and positions follow dependencies alone, so showing handoffs does not move nodes.
+ */
+function dependencies() {
+  return visible.edges.filter((edge) => !edge.handoff);
+}
+
+/**
  * Collapsed and expanded edges refer to the same underlying source relationships.
  */
 function rebuild(fit = true) {
@@ -639,12 +677,13 @@ function rebuild(fit = true) {
     showFunctions,
     hideDisconnected,
     showLibraries,
+    showHandoffs,
   });
   element("empty-graph").hidden = visible.nodes.length > 0;
   const layout = layoutGraph(
     visible.groups,
     visible.nodes,
-    visible.edges,
+    dependencies(),
     element("graph").clientWidth,
     snapshot.layers,
     overview,
@@ -685,6 +724,7 @@ function rebuild(fit = true) {
         target: edge.to,
         edgeIds: edge.edgeIds,
         inferred: edge.inferred ? 1 : 0,
+        handoff: edge.handoff ? 1 : 0,
         summarized: visible.summaries.has(edge.from) || visible.summaries.has(edge.to),
       },
     })),
@@ -693,7 +733,7 @@ function rebuild(fit = true) {
     graph.elements().remove();
     graph.add(elements);
   });
-  graph.edges().forEach((edge) => {
+  graph.edges("[handoff = 0]").forEach((edge) => {
     const source = edge.source();
     const target = edge.target();
     if (
@@ -713,6 +753,16 @@ function rebuild(fit = true) {
     edge.data({ segmentWeights: route.weights, segmentDistances: route.distances });
     edge.addClass("vertical-transition");
   });
+  // Handoffs often join entries stacked in one lane, so they arc beside the lane instead of
+  // crossing the entries between them.
+  graph.edges("[handoff = 1]").forEach((edge) => {
+    const source = edge.source();
+    const target = edge.target();
+    const gap = target.position().y - source.position().y;
+    if (Math.abs(target.position().x - source.position().x) >= source.width()) return;
+    edge.data("bend", (gap < 0 ? 1 : -1) * Math.min(480, 120 + Math.abs(gap) * 0.5));
+    edge.addClass("stacked-handoff");
+  });
   buildList(visible.nodes);
   element("graph").dataset.nodeCount = String(visible.nodes.length);
   element("graph").dataset.edgeCount = String(visible.edges.length);
@@ -730,7 +780,9 @@ function highlight(id: string | null, motion = false, keepAnchor = false) {
   const highlightedNodes = new Set<string>();
   element("graph").dataset.active = id ?? "";
   graph.batch(() => {
-    graph.elements().removeClass("faded upstream downstream active project-related");
+    graph
+      .elements()
+      .removeClass("faded upstream downstream active project-related handoff-related");
     if (!id) return;
     const group = groups().find((item) => item.id === id);
     const node = snapshot.nodes.find((item) => item.id === id);
@@ -766,7 +818,7 @@ function highlight(id: string | null, motion = false, keepAnchor = false) {
           item.parent().addClass("project-related");
         }
       });
-      graph.edges().forEach((edge) => {
+      graph.edges("[handoff = 0]").forEach((edge) => {
         const edgeIds: string[] = edge.data("edgeIds");
         if (
           edge.data("summarized")
@@ -777,6 +829,13 @@ function highlight(id: string | null, motion = false, keepAnchor = false) {
       });
     }
     graph.getElementById(id).removeClass("upstream downstream faded").addClass("active");
+    graph
+      .edges("[handoff = 1]")
+      .filter((edge) => edge.source().is(".active, .downstream"))
+      .forEach((edge) => {
+        edge.removeClass("faded").addClass("handoff-related");
+        edge.target().removeClass("faded");
+      });
   });
   for (const button of element("graph-list").querySelectorAll<HTMLButtonElement>(
     "button[data-node]",
@@ -803,7 +862,7 @@ function buildList(nodes: GraphNode[]) {
   list.replaceChildren();
   const visibleIds = new Set(nodes.map((node) => node.id));
   const depths = new Map(
-    viewLayers(nodes, visible.edges, snapshot.layers).map((item) => [item.id, item.depth]),
+    viewLayers(nodes, dependencies(), snapshot.layers).map((item) => [item.id, item.depth]),
   );
   const ordered = (overview ? groups() : visible.groups).toSorted((a, b) => {
     return (
@@ -931,10 +990,12 @@ function select(id: string) {
       const button = document.createElement("button");
       const relation = document.createElement("span");
       relation.className = "relation";
-      const edge = snapshot.edges.find((item) =>
-        side === "up"
-          ? item.from === related.id && item.to === id
-          : item.from === id && item.to === related.id,
+      const edge = snapshot.edges.find(
+        (item) =>
+          !handoffEdge(item) &&
+          (side === "up"
+            ? item.from === related.id && item.to === id
+            : item.from === id && item.to === related.id),
       )!;
       relation.textContent =
         edge.kind === "read" ? "READ" : edge.kind === "write" ? "WRITE" : kindLabel(related);
@@ -951,6 +1012,12 @@ function select(id: string) {
       container.append(none);
     }
   }
+  fillHandoffs(
+    snapshot.edges.filter((edge) => handoffEdge(edge) && edge.to === id).map((edge) => edge.from),
+    snapshot.edges
+      .filter((edge) => handoffEdge(edge) && path.nodes.has(edge.from))
+      .map((edge) => edge.to),
+  );
   const source = snapshot.sources?.[node.file];
   element("source-tab").hidden =
     source === undefined || node.properties?.sourceRole === "reference";
@@ -986,12 +1053,15 @@ function selectGroup(id: string) {
   element("source-tab").hidden = true;
   element("group-members").hidden = false;
   element("connections-panel").classList.add("group-summary");
+  fillHandoffs([], []);
   const ids = new Set(group.members.map((node) => node.id));
   for (const side of ["up", "down"] as const) {
-    const edges = snapshot.edges.filter((edge) =>
-      side === "up"
-        ? ids.has(edge.to) && !ids.has(edge.from)
-        : ids.has(edge.from) && !ids.has(edge.to),
+    const edges = snapshot.edges.filter(
+      (edge) =>
+        !handoffEdge(edge) &&
+        (side === "up"
+          ? ids.has(edge.to) && !ids.has(edge.from)
+          : ids.has(edge.from) && !ids.has(edge.to)),
     );
     const neighbors = [...new Set(edges.map((edge) => (side === "up" ? edge.from : edge.to)))].map(
       (key) => snapshot.nodes.find((node) => node.id === key)!,
@@ -1008,6 +1078,20 @@ function selectGroup(id: string) {
   graph.resize();
   keepSelectionVisible();
   if (innerWidth < 700 && element("sidebar").dataset.collapsed === "false") setSidebar(false);
+}
+
+/**
+ * List where execution comes from and moves on to, apart from the node's dependencies.
+ */
+function fillHandoffs(sources: string[], targets: string[]) {
+  for (const [id, keys] of [
+    ["handoff-incoming", sources],
+    ["handoff-outgoing", targets],
+  ] as const) {
+    const nodes = [...new Set(keys)].map((key) => snapshot.nodes.find((node) => node.id === key)!);
+    element(`${id}-section`).hidden = !nodes.length;
+    fillGroupItems(element(id), nodes);
+  }
 }
 
 /**
@@ -1429,6 +1513,10 @@ element("show-libraries").addEventListener("change", () => {
   if (!showLibraries && node && libraryNode(node)) clearSelection();
   rebuild();
 });
+element("show-handoffs").addEventListener("change", () => {
+  showHandoffs = element<HTMLInputElement>("show-handoffs").checked;
+  rebuild();
+});
 element("grouping").addEventListener("change", () => {
   grouping = element<HTMLSelectElement>("grouping").value as "project" | "service";
   clearSelection();
@@ -1565,6 +1653,7 @@ element("graph").addEventListener("keydown", (event) => {
 
 element<HTMLInputElement>("show-functions").checked = showFunctions;
 element<HTMLInputElement>("show-libraries").checked = showLibraries;
+element("handoff-toggle").hidden = !snapshot.edges.some(handoffEdge);
 setSidebar(innerWidth >= 900, false);
 rebuild();
 new ResizeObserver(() => {

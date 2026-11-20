@@ -1,5 +1,5 @@
 import { project, trace } from "../graph.ts";
-import type { DisplayEdge, GraphNode, Snapshot } from "../model.ts";
+import { handoffEdge, type DisplayEdge, type GraphNode, type Snapshot } from "../model.ts";
 import type { ViewGroup } from "./layout.ts";
 
 /**
@@ -53,10 +53,18 @@ export function projectView(
      * Show package and platform call boundaries; the snapshot retains them either way.
      */
     showLibraries: boolean;
+
+    /**
+     * Draw handoffs, such as a screen opening another screen, beside the dependencies.
+     */
+    showHandoffs: boolean;
   },
 ) {
+  const relations = options.showHandoffs
+    ? snapshot.edges
+    : snapshot.edges.filter((edge) => !handoffEdge(edge));
   const connected = new Set(
-    snapshot.edges.flatMap((edge) => (edge.from === edge.to ? [] : [edge.from, edge.to])),
+    relations.flatMap((edge) => (edge.from === edge.to ? [] : [edge.from, edge.to])),
   );
   const members = new Map(
     groups.map((group) => [
@@ -71,6 +79,12 @@ export function projectView(
   const summaries = new Map<string, GraphNode[]>();
   const focus =
     options.overview && options.focus ? trace(snapshot, options.focus, "both").nodes : null;
+  // Shown handoffs keep the entries a focused path hands off to, without their dependencies.
+  if (focus && options.showHandoffs)
+    for (const id of snapshot.edges.flatMap((edge) =>
+      handoffEdge(edge) && focus.has(edge.from) ? [edge.to] : [],
+    ))
+      focus.add(id);
   const ownership = new Map<string, string>();
   const mapped = new Map<string, GraphNode>();
   const layoutGroups: ViewGroup[] = [];
@@ -104,7 +118,7 @@ export function projectView(
       layoutGroups.push({ ...group, members: nodes });
     }
   }
-  const edges = snapshot.edges.flatMap((edge) => {
+  const edges = relations.flatMap((edge) => {
     const from = ownership.get(edge.from),
       to = ownership.get(edge.to);
     return from && to && !(from === to && summaries.has(from)) ? [{ ...edge, from, to }] : [];
@@ -113,7 +127,7 @@ export function projectView(
   const combined = new Map<string, DisplayEdge>();
   const evidence = new Map<string, Set<string>>();
   for (const edge of view.edges) {
-    const key = JSON.stringify([edge.from, edge.to]);
+    const key = JSON.stringify([edge.from, edge.to, !!edge.handoff]);
     const existing = combined.get(key);
     const ids = evidence.get(key) ?? new Set<string>();
     for (const id of edge.edgeIds) ids.add(id);
