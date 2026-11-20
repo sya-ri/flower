@@ -308,6 +308,42 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
   }
 
   /**
+   * A static location whose unknown template parts become placeholders.
+   */
+  function locationText(node: ts.Expression): string | undefined {
+    const value = c.value(node);
+    if (value !== undefined) return value;
+    if (ts.isTemplateExpression(node))
+      return (
+        node.head.text +
+        node.templateSpans
+          .map((span) => `${c.value(span.expression) ?? "{param}"}${span.literal.text}`)
+          .join("")
+      );
+  }
+
+  /**
+   * `res.redirect([status,] location)` sends the client on to a GET request of the location,
+   * which hands the client over to the route it matches rather than depending on it.
+   */
+  function redirect(node: ts.CallExpression) {
+    const location = node.arguments.at(-1);
+    const address = location && locationText(location);
+    // "back" names the referring page, which is not known statically.
+    if (!address || address === "back" || !/^(\/|[a-z][a-z0-9+.-]*:\/\/)/i.test(address)) return;
+    c.fragment.requests.push({
+      from: c.owner(node).id,
+      protocol: "http",
+      method: "GET",
+      address,
+      relation: "handoff",
+      serviceId: c.source(node).serviceId,
+      evidence: "express-response-redirect",
+      ...c.location(node),
+    });
+  }
+
+  /**
    * A handler calling `next("route")` passes the request on to the next route matching it.
    */
   function passesRoute(handlers: readonly ts.Expression[]): boolean {
@@ -715,6 +751,7 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
         },
       });
       c.addEdge(owner, boundary, node, "library", "inferred", "express-registered-handler-input");
+      if (role === "Response" && method === "redirect") redirect(node);
       if (role === "NextFunction" && !node.arguments.length)
         for (const target of new Set(roots.flatMap((root) => [...(nextHandlers.get(root) ?? [])])))
           c.addEdge(owner, target, node, "call", "inferred", "express-next-registration-order");

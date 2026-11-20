@@ -16,7 +16,7 @@ Common graph <---- optional protocol resolvers
 
 Source projects and deployed services are independent scopes. Node identities refer to source definitions; edges retain the individual call-site span, extraction rule, and confidence. Entry points include screens, events, commands, jobs, and initialization code. Storage resources can include databases, files, and other persistent resources.
 
-An edge's `relation` states how its source relates to the destination. A dependency, the default, means the source uses the destination's behavior. A `handoff` means execution moves on to the destination without the source using its result, such as a screen opening another screen. `trace`, `investigate`, `explore`, `inspect`, and viewer highlighting follow dependencies only, so an entry point never acquires the dependencies of the entry points it hands off to.
+An edge's `relation` states how its source relates to the destination. A dependency, the default, means the source uses the destination's behavior. A `handoff` means execution moves on to the destination without the source using its result, such as a screen opening another screen or a redirect. `trace`, `investigate`, `explore`, `inspect`, and viewer highlighting follow dependencies only, so an entry point never acquires the dependencies of the entry points it hands off to.
 
 The coordinator discovers generic input paths using Git's ignore handling or directory traversal. Analyzers select extensions and may provide ecosystem-specific ownership and exclusion hints. Explicit configuration overrides hints. Input capture rejects files outside the root and files larger than `maxFileBytes` (1 MiB by default). `coverage` measures processed input files, not complete execution-path coverage.
 

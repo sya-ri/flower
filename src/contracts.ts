@@ -1,4 +1,11 @@
-import type { GraphEdge, GraphNode, OpaqueInputs, ProtocolInput, Snapshot } from "./model.ts";
+import {
+  handoffEdge,
+  type GraphEdge,
+  type GraphNode,
+  type OpaqueInputs,
+  type ProtocolInput,
+  type Snapshot,
+} from "./model.ts";
 
 /**
  * A supplied input observed at one request site that the endpoint's contract does not declare.
@@ -106,7 +113,8 @@ type ContractNode = GraphNode & {
 export function contractCoverage(snapshot: Snapshot): ContractCoverage {
   const incoming = new Map<string, GraphEdge[]>();
   for (const edge of snapshot.edges)
-    if (edge.protocol) incoming.set(edge.to, [...(incoming.get(edge.to) ?? []), edge]);
+    if (edge.protocol && !handoffEdge(edge))
+      incoming.set(edge.to, [...(incoming.get(edge.to) ?? []), edge]);
   const contracted = snapshot.nodes.filter(
     (node): node is ContractNode => node.kind === "api" && !!node.endpoint?.inputs,
   );

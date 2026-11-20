@@ -334,3 +334,39 @@ export const create = () => fetch("/status", { method: "POST" });
   assert.deepEqual(reached("probe"), ["HEAD /probe"]);
   assert.deepEqual(reached("create"), []);
 });
+
+test("Express redirects hand off to the routes their locations match", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `import express from "express";
+declare const region: string;
+const app = express();
+app.get("/:region/:locale", function home(req, res) { res.end(); });
+app.post("/sessions", function login(req, res) {
+  if (req.query.next) return res.redirect(303, \`/\${region}/\${req.params.locale}\`);
+  if (req.query.back) return res.redirect(String(req.query.back));
+  res.redirect("https://accounts.example.com/start");
+});
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([expressRules])],
+    resolvers: [httpResolver],
+  });
+  const login = snapshot.nodes.find((node) => node.label === "login")!;
+  const handoffs = snapshot.edges.filter((edge) => edge.from === login.id && edge.relation);
+  assert.deepEqual(
+    handoffs.map((edge) => [
+      snapshot.nodes.find((node) => node.id === edge.to)!.label,
+      edge.relation,
+      edge.line,
+    ]),
+    [["GET /:region/:locale", "handoff", 6]],
+  );
+  // Redirects that leave for another site or an unknown location are not analysis gaps.
+  assert.deepEqual(
+    snapshot.unresolved.filter((item) => item.from === login.id),
+    [],
+  );
+  assert.ok(!snapshot.nodes.some((node) => node.kind === "boundary"));
+});

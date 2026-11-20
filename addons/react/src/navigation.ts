@@ -79,6 +79,11 @@ const navigationElements = ["Link", "NavLink", "Redirect", "Navigate"];
 const historyFactories = ["createBrowserHistory", "createHashHistory", "createMemoryHistory"];
 
 /**
+ * Router elements that mount their routes below a `basename`.
+ */
+const basenameRouters = ["BrowserRouter", "HashRouter"];
+
+/**
  * Pathname segments; the query and fragment do not select a route.
  */
 function segments(path: string): string[] {
@@ -149,6 +154,10 @@ export function reactNavigation(
   injected: (node: ts.Expression) => readonly InjectedValue[] | undefined,
 ) {
   let screens: Screen[] | undefined;
+  /**
+   * Basename segments of the routers each project mounts its routes below.
+   */
+  const basenames = new Map<string, string[][]>();
 
   /**
    * Whether a reference names one of a module's exports, directly or through a namespace import.
@@ -196,6 +205,13 @@ export function reactNavigation(
     const type = c.type(node);
     if (type?.isStringLiteral()) return type.value;
     if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) return text(node.expression);
+    // The page's own origin keeps a location on the same site, so only its path is read.
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      node.name.text === "origin" &&
+      documentLocation(node.expression)
+    )
+      return "";
     if (ts.isTemplateExpression(node))
       return (
         node.head.text +
@@ -326,13 +342,75 @@ export function reactNavigation(
     for (const file of c.files)
       walk(file, (node) => {
         if (
+          ts.isCallExpression(node) &&
+          api(node.expression, ["history"], historyFactories) &&
+          node.arguments[0] &&
+          ts.isObjectLiteralExpression(node.arguments[0])
+        )
+          basename(node, property(node.arguments[0], "basename"));
+        if (
+          (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+          !ts.isJsxNamespacedName(node.tagName) &&
+          api(node.tagName, routers, basenameRouters)
+        )
+          basename(node, attribute(node, "basename"));
+      });
+    for (const file of c.files)
+      walk(file, (node) => {
+        if (
           (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
           !ts.isJsxNamespacedName(node.tagName) &&
           api(node.tagName, routers, navigationElements)
         )
           navigate(node, attribute(node, "to"));
+        // Assigning `location.href` or `window.location` loads the page at that address.
+        if (
+          ts.isBinaryExpression(node) &&
+          node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+          ((ts.isPropertyAccessExpression(node.left) &&
+            node.left.name.text === "href" &&
+            documentLocation(node.left.expression)) ||
+            documentLocation(node.left))
+        )
+          navigate(node, node.right, true);
       });
     return screens;
+  }
+
+  /**
+   * The browser's `Location`, as `window.location` or the global `location` provide it.
+   */
+  function documentLocation(node: ts.Expression): boolean {
+    const symbol = c.type(node)?.getSymbol();
+    const declared = symbol?.declarations?.[0];
+    return symbol?.name === "Location" && !!declared?.getSourceFile().hasNoDefaultLib;
+  }
+
+  /**
+   * Record the basename a router or its history factory mounts the project's routes below.
+   */
+  function basename(site: ts.Node, value: ts.Expression | undefined) {
+    const found = value && text(value);
+    if (found === undefined) return;
+    const projectId = c.source(site).projectId;
+    basenames.set(projectId, [...(basenames.get(projectId) ?? []), segments(found)]);
+  }
+
+  /**
+   * The part of a document path a screen's router matches, below one of its project's basenames.
+   */
+  function belowBasename(screen: Screen, path: readonly string[]): readonly string[] | undefined {
+    const bases = basenames.get(screen.projectId);
+    if (!bases?.length) return path;
+    const base = bases.find(
+      (base) =>
+        base.length <= path.length &&
+        base.every(
+          (part, index) =>
+            part === path[index] || part.includes("{param}") || path[index].includes("{param}"),
+        ),
+    );
+    return base && path.slice(base.length);
   }
 
   /**
@@ -378,9 +456,11 @@ export function reactNavigation(
 
   /**
    * Link a navigation to the most specific screens its location matches, preferring the
-   * navigating project's own screens.
+   * navigating project's own screens. A document navigation loads a page address, which a
+   * screen's router matches below its basename; one that leaves for another page or application
+   * is not a gap in the analysis.
    */
-  function navigate(site: ts.Node, location: ts.Expression | undefined) {
+  function navigate(site: ts.Node, location: ts.Expression | undefined, document = false) {
     const all = settle();
     if (!all.length || !location) return;
     const found = paths(location);
@@ -388,6 +468,7 @@ export function reactNavigation(
      * Record a navigation whose destination screen is not established.
      */
     const unresolved = (reason: string) =>
+      !document &&
       c.fragment.unresolved.push({
         from: c.owner(site).id,
         ...c.location(location),
@@ -400,10 +481,14 @@ export function reactNavigation(
     for (const { text } of found) {
       const path = segments(text);
       const matches = all
-        .map((screen) => ({
-          screen,
-          score: /^(\/|\{param\})/.test(text) ? score(screen.segments, path) : undefined,
-        }))
+        .map((screen) => {
+          const below = document ? belowBasename(screen, path) : path;
+          return {
+            screen,
+            score:
+              below && /^(\/|\{param\})/.test(text) ? score(screen.segments, below) : undefined,
+          };
+        })
         .filter((match) => match.score !== undefined);
       // A catch-all route only renders paths that no specific route names, which are usually
       // screens of another application, so it is not taken as the destination.
@@ -424,7 +509,7 @@ export function reactNavigation(
           site,
           "navigation",
           "inferred",
-          "react-router-navigation",
+          document ? "document-location-navigation" : "react-router-navigation",
         ).relation = "handoff";
     }
   }
@@ -449,6 +534,12 @@ export function reactNavigation(
         navigator(callee)
       )
         navigate(node, node.arguments[0]);
+      else if (
+        ts.isPropertyAccessExpression(callee) &&
+        ["assign", "replace"].includes(callee.name.text) &&
+        documentLocation(callee.expression)
+      )
+        navigate(node, node.arguments[0], true);
     },
   };
 }

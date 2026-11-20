@@ -85,6 +85,8 @@ export function linkRequests(
     };
     let targets = resolution.targets;
     const candidates = new Set(resolution.confidence === "candidate" ? targets : []);
+    const handoff = request.relation === "handoff";
+    if (handoff && (!targets.length || candidates.size)) continue;
     if (
       request.candidateTargetIds &&
       targets.some((id) => !request.candidateTargetIds!.includes(id))
@@ -173,6 +175,7 @@ export function linkRequests(
         to: target,
         kind: request.protocol,
         protocol: request.protocol,
+        ...(handoff ? { relation: "handoff" as const } : {}),
         confidence: candidates.has(target) ? ("candidate" as const) : ("inferred" as const),
         evidence: [request.evidence, resolution.evidence].filter(Boolean).join(" · "),
         invocation: request.invocation,

@@ -97,6 +97,12 @@ export interface BoundaryRequest extends SourceLocation {
   candidateTargetIds?: string[];
 
   /**
+   * A handoff request, such as a redirect, moves the client on to its destination instead of
+   * depending on it; an unmatched one leaves the analyzed system and is not recorded as a gap.
+   */
+  relation?: import("./model.ts").EdgeRelation;
+
+  /**
    * Extraction rule explaining how the relationship or request was observed.
    */
   evidence: string;

@@ -194,3 +194,51 @@ export function App() {
     ["/bag Bag", "/done render", "/list List"],
   );
 });
+
+test("document location navigations hand off to screens below the router's basename", async (t) => {
+  const root = await sourceWorkspace({
+    "tsconfig.json": '{"compilerOptions":{"lib":["dom","es2022"],"jsx":"react-jsx"}}',
+    "app.tsx": `import { Route, Router } from "react-router-dom";
+import { createBrowserHistory } from "history";
+declare const REGION: string;
+declare function nextUrl(): string;
+const browser = createBrowserHistory({ basename: \`/\${REGION}/en\` });
+function Orders() { return null; }
+function Pay() {
+  window.location.href = \`\${window.location.origin}/\${REGION}/en/orders?done=1\`;
+  location.assign("/jp/en/orders");
+  window.location.replace("https://pay.example.com/start");
+  window.location.href = nextUrl();
+  location.href = "/elsewhere";
+  return null;
+}
+export function App() {
+  return (
+    <Router history={browser}>
+      <Route path="/orders" component={Orders} />
+      <Route path="/pay" component={Pay} />
+    </Router>
+  );
+}
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules], [".tsx"])],
+  });
+  /**
+   * Label of a node by identity.
+   */
+  const label = (id: string) => snapshot.nodes.find((node) => node.id === id)?.label;
+  const navigations = snapshot.edges.filter((edge) => edge.kind === "navigation");
+  assert.deepEqual(
+    navigations.map((edge) => `${label(edge.from)} -> ${label(edge.to)} ${edge.line}`).sort(),
+    ["Pay -> /orders 8", "Pay -> /orders 9"],
+  );
+  assert.ok(navigations.every((edge) => edge.relation === "handoff"));
+  // Leaving for another page or application is not an analysis gap.
+  assert.deepEqual(
+    snapshot.unresolved.filter((item) => item.reason.includes("navigation")),
+    [],
+  );
+});
