@@ -8,7 +8,7 @@ import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { jsxAdapter } from "../addons/jsx/src/index.ts";
 import { webRules, scriptExtensions } from "./rules.ts";
 import { sourceWorkspace } from "./helpers.ts";
-import { layoutGraph, viewGroups } from "../src/viewer/layout.ts";
+import { layoutGraph, routeAround, viewGroups } from "../src/viewer/layout.ts";
 import { libraryNode, projectView } from "../src/viewer/projection.ts";
 
 test("configured depths place project scopes and resources in arbitrary lanes", async (t) => {
@@ -117,4 +117,25 @@ test("library call boundaries are hidden from the view on request while remote A
   assert.ok(shown(false).includes(remote.id));
   assert.ok(shown(true).includes(library.id));
   assert.ok(snapshot.nodes.some((node) => node.id === library.id));
+});
+
+test("an edge passing behind another entry detours through the nearest free channel", () => {
+  /**
+   * A 100 x 40 entry box centered on a point.
+   */
+  const box = (x: number, y: number) => ({ x1: x - 50, y1: y - 20, x2: x + 50, y2: y + 20 });
+  const a = box(0, 0),
+    b = box(300, 0),
+    c = box(600, 0),
+    below = box(300, 80);
+  const route = routeAround({ x: 0, y: 0 }, { x: 600, y: 0 }, a, c, [a, b, c, below]);
+  assert.ok(route);
+  // On the straight line, distances are perpendicular offsets; the channel above B is closest.
+  assert.equal(route.distances.length, 4);
+  assert.ok(route.distances.slice(1, 3).every((distance) => distance === -33));
+  assert.equal(routeAround({ x: 0, y: 0 }, { x: 300, y: 0 }, a, b, [a, b, c, below]), undefined);
+  assert.equal(
+    routeAround({ x: 0, y: 200 }, { x: 600, y: 200 }, box(0, 200), box(600, 200), [b, below]),
+    undefined,
+  );
 });

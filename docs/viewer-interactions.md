@@ -25,6 +25,8 @@ The proposed disclosure opens only the owner's sidebar entries. Selecting an ent
 | Select an owner in the graph          | Inspect the owner's relationships and reveal its sidebar entries.               |
 | Return to the overview                | Restore the overview's saved camera.                                            |
 
+An edge whose straight line would pass behind other entries, such as `A -> C` beside `A -> B -> C`, detours through the free horizontal channel nearest both ends, so it is not hidden behind `B`.
+
 When a hovered dependency path extends outside the canvas, temporarily pack its visible nodes into the viewport. Preserve the graph-hovered node beneath the pointer, keep architectural column order, and animate the positions and camera for 180 ms using Cytoscape's native `ease-in-out-quart` curve. Leaving restores the original map and camera. Superseding hovers retarget from current positions rather than queueing movements. Keyboard actions remain immediate; coarse pointers do not trigger hover packing, and reduced motion applies the result without spatial animation.
 
 Open analysis evidence from the display settings or the selected flow's details. Each category lists call sites and the evidence used to classify them. The report counts confirmed application gaps and unclassified sites independently. A zero application-gap count is conclusive only when there are no unreviewed sites that could still be application calls.

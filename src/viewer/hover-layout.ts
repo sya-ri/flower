@@ -184,7 +184,7 @@ export function createHoverLayout(graph: Core) {
     const saved = origin;
     move(saved.positions, saved.zoom, saved.pan, animate, () => {
       origin = null;
-      graph.edges(".hover-route").removeClass("hover-route").addClass("vertical-transition");
+      graph.edges(".hover-route").removeClass("hover-route").addClass("routed");
       graph.nodes().removeClass("hover-muted-label");
       container.dataset.hoverMotion = "idle";
       container.dataset.hoverLayout = "false";
@@ -266,7 +266,7 @@ export function createHoverLayout(graph: Core) {
           y: (28 - pan.y) / zoom,
         });
     });
-    graph.edges(".vertical-transition").removeClass("vertical-transition").addClass("hover-route");
+    graph.edges(".routed").removeClass("routed").addClass("hover-route");
     container.dataset.hoverLayout = "true";
     move(positions, zoom, pan, true, () => {
       container.dataset.hoverMotion = "idle";

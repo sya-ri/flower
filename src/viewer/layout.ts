@@ -272,6 +272,53 @@ export function routeBelow(
     { x: left, y: between },
     { x: left, y: target.y },
   ];
+  return segments(points, source, target);
+}
+
+/**
+ * An axis-aligned box in graph-model coordinates.
+ */
+export interface Box {
+  /**
+   * Left edge.
+   */
+  x1: number;
+
+  /**
+   * Top edge.
+   */
+  y1: number;
+
+  /**
+   * Right edge.
+   */
+  x2: number;
+
+  /**
+   * Bottom edge.
+   */
+  y2: number;
+}
+
+/**
+ * A point in graph-model coordinates.
+ */
+interface Position2D {
+  /**
+   * Horizontal coordinate.
+   */
+  x: number;
+
+  /**
+   * Vertical coordinate.
+   */
+  y: number;
+}
+
+/**
+ * Waypoints as Cytoscape segment weights and distances relative to the line between node centers.
+ */
+function segments(points: readonly Position2D[], source: Position2D, target: Position2D) {
   const dx = target.x - source.x,
     dy = target.y - source.y;
   const squared = dx * dx + dy * dy,
@@ -284,4 +331,91 @@ export function routeBelow(
       (point) => ((point.x - source.x) * -dy + (point.y - source.y) * dx) / length,
     ),
   };
+}
+
+/**
+ * Clearance kept between a detour and the entries it passes.
+ */
+const clearance = 12;
+
+/**
+ * Whether the segment from `a` to `b` crosses a box, by clipping it to the box's slabs.
+ */
+function crosses(a: Position2D, b: Position2D, box: Box): boolean {
+  let low = 0,
+    high = 1;
+  for (const [start, delta, min, max] of [
+    [a.x, b.x - a.x, box.x1, box.x2],
+    [a.y, b.y - a.y, box.y1, box.y2],
+  ] as const) {
+    if (delta === 0) {
+      if (start < min || start > max) return false;
+      continue;
+    }
+    const [enter, leave] = [(min - start) / delta, (max - start) / delta].sort((x, y) => x - y);
+    low = Math.max(low, enter);
+    high = Math.min(high, leave);
+    if (low > high) return false;
+  }
+  return true;
+}
+
+/**
+ * Route a left-to-right edge around the entries its straight line would pass behind, as in
+ * `A -> C` drawn across `B`. The detour runs along the free horizontal channel closest to both
+ * ends; it returns undefined when the straight line is already clear or no channel is free.
+ * `entries` may include the source and target boxes themselves.
+ */
+export function routeAround(
+  source: Position2D,
+  target: Position2D,
+  sourceBox: Box,
+  targetBox: Box,
+  entries: readonly Box[],
+) {
+  const start = { x: sourceBox.x2, y: source.y };
+  const end = { x: targetBox.x1, y: target.y };
+  if (end.x - start.x < 4 * clearance) return;
+  const between = entries
+    .filter(
+      (box) =>
+        box !== sourceBox &&
+        box !== targetBox &&
+        box.x2 + clearance > start.x &&
+        box.x1 - clearance < end.x,
+    )
+    .map((box) => ({
+      x1: box.x1 - clearance,
+      y1: box.y1 - clearance,
+      x2: box.x2 + clearance,
+      y2: box.y2 + clearance,
+    }));
+  if (!between.some((box) => crosses(start, end, box))) return;
+  const left = start.x + 2 * clearance;
+  const right = end.x - 2 * clearance;
+  /**
+   * Whether a route through the channel at `y` passes no entry.
+   */
+  const free = (y: number) =>
+    !between.some(
+      (box) =>
+        crosses({ x: left, y: start.y }, { x: left, y }, box) ||
+        crosses({ x: left, y }, { x: right, y }, box) ||
+        crosses({ x: right, y }, { x: right, y: end.y }, box),
+    );
+  const channel = between
+    .flatMap((box) => [box.y1 - 1, box.y2 + 1])
+    .filter(free)
+    .sort(
+      (a, b) =>
+        Math.abs(a - start.y) + Math.abs(a - end.y) - (Math.abs(b - start.y) + Math.abs(b - end.y)),
+    )[0];
+  if (channel === undefined) return;
+  const points = [
+    { x: left, y: start.y },
+    { x: left, y: channel },
+    { x: right, y: channel },
+    { x: right, y: end.y },
+  ];
+  return segments(points, source, target);
 }

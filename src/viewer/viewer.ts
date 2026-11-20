@@ -7,7 +7,7 @@ import {
   trace,
   unresolvedInScope,
 } from "../graph.ts";
-import { layoutGraph, routeBelow, viewGroups, viewLayers } from "./layout.ts";
+import { layoutGraph, routeAround, routeBelow, viewGroups, viewLayers } from "./layout.ts";
 import { libraryNode, primaryNode, projectView } from "./projection.ts";
 import { createHoverLayout } from "./hover-layout.ts";
 import {
@@ -561,7 +561,7 @@ const styles: StylesheetStyle[] = [
     },
   },
   {
-    selector: "edge.vertical-transition",
+    selector: "edge.routed",
     style: {
       "curve-style": "round-segments",
       "edge-distances": "node-position",
@@ -751,7 +751,29 @@ function rebuild(fit = true) {
       target.parent().boundingBox(),
     );
     edge.data({ segmentWeights: route.weights, segmentDistances: route.distances });
-    edge.addClass("vertical-transition");
+    edge.addClass("routed");
+  });
+  // An edge whose straight line would pass behind other entries, such as `A -> C` across the `B`
+  // of `A -> B -> C`, detours through a free channel so it stays visible.
+  const entries = graph.nodes().filter((node) => !["group", "layer"].includes(node.data("kind")));
+  const boxes = new Map(
+    entries.map((node) => [node.id(), node.boundingBox({ includeLabels: false })] as const),
+  );
+  const obstacles = [...boxes.values()];
+  graph.edges(":not(.routed)").forEach((edge) => {
+    const source = edge.source();
+    const target = edge.target();
+    if (source.same(target) || !boxes.has(source.id()) || !boxes.has(target.id())) return;
+    const route = routeAround(
+      source.position(),
+      target.position(),
+      boxes.get(source.id())!,
+      boxes.get(target.id())!,
+      obstacles,
+    );
+    if (!route) return;
+    edge.data({ segmentWeights: route.weights, segmentDistances: route.distances });
+    edge.addClass("routed");
   });
   // Handoffs often join entries stacked in one lane, so they arc beside the lane instead of
   // crossing the entries between them.
