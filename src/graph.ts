@@ -329,7 +329,8 @@ export function inspect(snapshot: Snapshot) {
     const caller = byId.get(edge.from)!,
       target = byId.get(edge.to)!;
     const protocol = edgeProtocol(edge, target);
-    if (!protocol && caller.projectId !== target.projectId) {
+    // A store is a resource, not source code that one project imports from another.
+    if (!protocol && target.kind !== "store" && caller.projectId !== target.projectId) {
       const key = `${caller.projectId}>${target.projectId}`;
       const entry = codeDependencies.get(key) ?? {
         from: caller.projectId,

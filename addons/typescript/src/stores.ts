@@ -124,9 +124,13 @@ export function storeContractRules(c: TypeScriptContext, input?: unknown): TypeS
       const matched = match(node);
       if (!matched) return false;
       const { contract, operation } = matched;
+      // The store belongs to no source project; the workspace root owns it for every client.
+      const root = c.workspace.services.find((service) => service.root === ".");
       const store = c.addNode("store", contract.store, node, {
         id: `store:configured:${contract.store}`,
         layer: "data",
+        projectId: "project:.",
+        ...(root ? { serviceId: root.id } : {}),
         properties: {
           sourceRole: "reference",
           storage: contract.storage ?? "key-value",

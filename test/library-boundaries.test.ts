@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
-import { analyze, trace } from "../src/index.ts";
+import { analyze, inspect, trace } from "../src/index.ts";
 import { createTypeScriptAdapter, storeContractRules } from "../addons/typescript/src/index.ts";
 import { honoRules } from "../addons/hono/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
@@ -322,6 +322,7 @@ export function remember(key: string) { return cache().cacheEntry(key)(60); }`,
   });
   const store = snapshot.nodes.find((node) => node.kind === "store")!;
   assert.equal(store.label, "cache");
+  assert.equal(store.projectId, "project:.");
   assert.equal(store.properties?.storage, "key-value");
   assert.deepEqual(
     snapshot.edges
@@ -346,4 +347,25 @@ export function remember(key: string) { return cache().cacheEntry(key)(60); }`,
     }),
     /Invalid store contract/,
   );
+});
+
+test("a configured store shared by several projects adds no dependency between them", async (t) => {
+  const root = await sourceWorkspace({
+    "one/package.json": JSON.stringify({ name: "one", dependencies: { "example-cache": "1.0.0" } }),
+    "one/main.ts": `import cache from "example-cache"; export const read = (key: string) => cache.get(key);`,
+    "two/package.json": JSON.stringify({ name: "two", dependencies: { "example-cache": "1.0.0" } }),
+    "two/main.ts": `import cache from "example-cache"; export const write = (key: string) => cache.set(key, 1);`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const contracts = [
+    { module: "example-cache", store: "cache", operations: { get: "read", set: "write" } },
+  ];
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([(c) => storeContractRules(c, contracts)])],
+  });
+  assert.equal(
+    snapshot.edges.filter((edge) => edge.evidence === "configured-store-contract").length,
+    2,
+  );
+  assert.deepEqual(inspect(snapshot).codeDependencies, []);
 });
