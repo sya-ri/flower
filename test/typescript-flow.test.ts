@@ -298,3 +298,29 @@ export function start(flag: boolean, rest: (() => void)[]) {
   assert.deepEqual(reached(7), ["load", "save"]);
   assert.deepEqual(reached(8), ["load"]);
 });
+
+test("curried functions lead to the functions they return, also through instantiation expressions", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `function send(path: string) { return path.length; }
+export const outer = (base: string) => (id: string) => send(base + id);
+export function block(base: string) { return function inner(id: string) { return send(base + id); }; }
+export const typed = <T,>(base: string) => (id: T) => send(base + String(id));
+export function apply() { return typed("a")<number>(1); }
+export function each(ids: number[]) { return ids.map(typed<number>("b")); }
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  /** Captured node with this label and line. */
+  const node = (label: string, line?: number) =>
+    snapshot.nodes.find(
+      (item) => item.label === label && (line === undefined || item.line === line),
+    )!;
+  const send = node("send");
+  for (const label of ["outer", "block", "typed", "apply", "each"])
+    assert.ok(trace(snapshot, node(label).id, "down").nodes.has(send.id), label);
+  assert.equal(
+    snapshot.edges.filter((edge) => edge.evidence === "typescript-returned-function").length,
+    3,
+  );
+});

@@ -1378,10 +1378,12 @@ export function createTypeScriptAdapter(
        * Inspect one synchronous source value under the caller's cycle guard.
        */
       const sourceTarget = (node: ts.Node): GraphNode | undefined => {
+        // `make(env)<Item>` only supplies type arguments to the function `make(env)` returns.
         if (
           ts.isParenthesizedExpression(node) ||
           ts.isAsExpression(node) ||
-          ts.isNonNullExpression(node)
+          ts.isNonNullExpression(node) ||
+          ts.isExpressionWithTypeArguments(node)
         )
           return target(node.expression);
         const direct = functions.get(key(node));
@@ -2093,6 +2095,27 @@ export function createTypeScriptAdapter(
         let standardCalls = 0;
         let declaredCalls = 0;
         walk(file, (node) => {
+          // A function returning a function literal, as a curried function does, leads to what the
+          // returned function does once its caller applies it.
+          if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+            let value: ts.Node = node;
+            while (
+              value.parent &&
+              (ts.isParenthesizedExpression(value.parent) ||
+                ts.isAsExpression(value.parent) ||
+                ts.isSatisfiesExpression(value.parent))
+            )
+              value = value.parent;
+            const from =
+              value.parent && ts.isArrowFunction(value.parent) && value.parent.body === value
+                ? target(value.parent)
+                : value.parent && ts.isReturnStatement(value.parent)
+                  ? functionOwner(value.parent)
+                  : undefined;
+            const to = target(node);
+            if (from && to && from.id !== to.id)
+              addEdge(from, to, node, "reference", "resolved", "typescript-returned-function");
+          }
           if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
             let handled = false;
             if (
