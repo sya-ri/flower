@@ -8,6 +8,8 @@ export type { ContractCoverage, EndpointCoverage, UndeclaredInput } from "./cont
 export type { InvestigationOptions } from "./investigate.ts";
 export { explore } from "./explore.ts";
 export type { ExploreOptions } from "./explore.ts";
+export { conditions } from "./conditions.ts";
+export type { ConditionOptions } from "./conditions.ts";
 export { discover, parseConfig } from "./workspace.ts";
 export type { FlowerConfig, AddonConfig, Workspace } from "./workspace.ts";
 export type * from "./analysis-types.ts";

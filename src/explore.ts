@@ -7,6 +7,7 @@ import {
   type SourceLocation,
 } from "./model.ts";
 import { adjacency, edgeProtocol } from "./graph.ts";
+import { mentions } from "./conditions.ts";
 
 /**
  * Narrow the evidence before choosing a node for detailed investigation.
@@ -251,9 +252,7 @@ export function explore(snapshot: Snapshot, options: ExploreOptions = {}) {
         (branch !== undefined
           ? item.branch === branch
           : condition !== undefined || item.branch === "loop") &&
-        (condition === undefined ||
-          !!item.expression?.includes(condition) ||
-          !!item.references?.some((reference) => reference.includes(condition))),
+        (condition === undefined || mentions(item, condition)),
     );
     if ((branch !== undefined || condition !== undefined) && !region) continue;
     const key = JSON.stringify([edge.from, region && occurrence(region)]);
@@ -342,6 +341,11 @@ export function explore(snapshot: Snapshot, options: ExploreOptions = {}) {
     },
     revision: snapshot.provenance?.revision,
     total: ranked.length,
+    ...(condition !== undefined && !ranked.length
+      ? {
+          note: "explore lists only calls whose paths reach a captured communication or storage boundary; inspect --condition lists every guarded call",
+        }
+      : {}),
     nextOffset: offset + leads.length < ranked.length ? offset + leads.length : undefined,
     leads,
   };

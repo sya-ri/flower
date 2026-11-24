@@ -2,9 +2,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
-import { analyze, explore, propagateExecutionContexts, parseSnapshot } from "../src/index.ts";
+import {
+  analyze,
+  conditions,
+  explore,
+  propagateExecutionContexts,
+  parseSnapshot,
+} from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { tanstackRules } from "../addons/tanstack/src/index.ts";
+import { expressRules } from "../addons/express/src/index.ts";
 import { fetchRules } from "../addons/fetch/src/index.ts";
 import { httpResolver } from "../addons/http/src/index.ts";
 import { reactRules } from "../addons/react/src/index.ts";
@@ -209,4 +216,75 @@ export function preview(flags: Record<string, boolean>) {
     [["preview", "then", ["flags[Keys.fastCheckout]", "Keys.fastCheckout"]]],
   );
   assert.deepEqual(explore(snapshot, { condition: "missingFlag" }).leads, []);
+});
+
+test("guarded calls list what each branch reaches, whether or not explore counts them", async (t) => {
+  const root = await sourceWorkspace({
+    "client/flags.ts": `export const Keys = { styles: "styles", banner: "banner" } as const;`,
+    "client/page.ts": `import { Keys } from "./flags";
+function request() { return fetch("https://server.example/styles"); }
+function load() { return request(); }
+function prepare() { return load(); }
+function show() { return prepare(); }
+function paint() { return "banner"; }
+export function page(flags: Record<string, boolean>) {
+  if (flags[Keys.styles]) show();
+  else paint();
+  if (flags[Keys.banner]) paint();
+}
+`,
+    "server/main.ts": `import express from "express";
+const app = express();
+app.get("/styles", async function styles(req, res) {
+  res.json(await fetch("https://styles.example/search"));
+});
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const snapshot = parseSnapshot(
+    JSON.parse(
+      JSON.stringify(
+        await analyze(root, {
+          config: {
+            projects: [
+              { root: "client", runtime: "browser" },
+              { root: "server", runtime: "node" },
+            ],
+            services: [
+              { name: "client", root: "client" },
+              { name: "server", root: "server", addresses: { http: ["https://server.example"] } },
+            ],
+          },
+          adapters: [createTypeScriptAdapter([expressRules, fetchRules])],
+          resolvers: [httpResolver],
+        }),
+      ),
+    ),
+  );
+  const styles = conditions(snapshot, { condition: "Keys.styles" });
+  assert.deepEqual(
+    styles.guards.map((guard) => [
+      guard.branch,
+      guard.expression,
+      guard.calls.map((call) => call.target.label),
+      guard.reaches.apis.map((api) => api.label),
+      guard.reaches.operations.map((operation) => operation.label),
+    ]),
+    [
+      ["else", "flags[Keys.styles]", ["paint"], [], []],
+      [
+        "then",
+        "flags[Keys.styles]",
+        ["show"],
+        ["GET /styles"],
+        ["GET https://styles.example/search"],
+      ],
+    ],
+  );
+  assert.deepEqual(styles.guards[1].reaches.services, ["service:server"]);
+  const banner = explore(snapshot, { condition: "Keys.banner" });
+  assert.deepEqual(banner.leads, []);
+  assert.match(banner.note ?? "", /inspect --condition/);
+  assert.equal(conditions(snapshot, { condition: "Keys.banner" }).total, 1);
+  assert.throws(() => conditions(snapshot, { condition: " " }), /nonempty/);
 });

@@ -7,6 +7,7 @@ import { parseConfig, loadConfig } from "./workspace.ts";
 import { parseSnapshot } from "./model.ts";
 import { inspect, trace, unresolvedSummary } from "./graph.ts";
 import { contractCoverage } from "./contracts.ts";
+import { conditions } from "./conditions.ts";
 import { renderReport } from "./report.ts";
 import { checkFreshness } from "./provenance.ts";
 import { investigate } from "./investigate.ts";
@@ -21,6 +22,7 @@ const help = `FLOWer
   flower render <snapshot.json> [--out flower.html]
   flower trace <snapshot.json> <node-id> [--direction up|down|both]
   flower inspect <snapshot.json> [--node node-id | --unresolved | --contracts]
+  flower inspect <snapshot.json> --condition text [--path prefix] [--limit 20] [--offset 0]
   flower freshness <snapshot.json> [root] [--config flower.config.json]
   flower explore <snapshot.json> [--path prefix] [--branch label] [--condition text]
                  [--completion label] [--limit 20] [--offset 0]
@@ -162,7 +164,7 @@ async function main(args: string[]) {
         : command === "trace"
           ? ["direction"]
           : command === "inspect"
-            ? ["node", "unresolved", "contracts"]
+            ? ["node", "unresolved", "contracts", "condition", "path", "limit", "offset"]
             : command === "investigate"
               ? ["target", "direction", "depth", "max-nodes", "max-edges", "details", "root"]
               : command === "explore"
@@ -312,6 +314,27 @@ async function main(args: string[]) {
   } else {
     if (positionals.length !== 1) throw new Error("inspect accepts one snapshot file");
     const id = flags.get("node");
+    if (flags.has("condition")) {
+      if (id !== undefined || flags.has("unresolved") || flags.has("contracts"))
+        throw new Error("Use --condition without --node, --unresolved, or --contracts");
+      const condition = flags.get("condition");
+      if (typeof condition !== "string") throw new Error("--condition requires text");
+      console.log(
+        JSON.stringify(
+          conditions(snapshot, {
+            condition,
+            path: flags.get("path") as string | undefined,
+            limit: flags.has("limit") ? Number(flags.get("limit")) : undefined,
+            offset: flags.has("offset") ? Number(flags.get("offset")) : undefined,
+          }),
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+    if (["path", "limit", "offset"].some((flag) => flags.has(flag)))
+      throw new Error("--path, --limit, and --offset need --condition");
     if (flags.has("contracts")) {
       if (id !== undefined || flags.has("unresolved"))
         throw new Error("Use --contracts without --node or --unresolved");
