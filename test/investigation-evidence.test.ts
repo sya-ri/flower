@@ -2,9 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
-import { analyze, propagateExecutionContexts, parseSnapshot } from "../src/index.ts";
+import { analyze, explore, propagateExecutionContexts, parseSnapshot } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { tanstackRules } from "../addons/tanstack/src/index.ts";
+import { fetchRules } from "../addons/fetch/src/index.ts";
+import { httpResolver } from "../addons/http/src/index.ts";
 import { reactRules } from "../addons/react/src/index.ts";
 import { webPlatformTimingRules, webPlatformLibraries } from "../addons/web-platform/src/index.ts";
 import { fixture, sourceWorkspace } from "./helpers.ts";
@@ -146,4 +148,65 @@ export function shadow(AbortSignal:{timeout:(ms:number)=>void}){AbortSignal.time
   );
   assert.ok(timing.every((node) => node.properties?.cancellationProven === false));
   assert.equal(timing.filter((node) => node.properties?.suppliedLine !== undefined).length, 2);
+});
+
+test("invocation guards retain the tested expression and the values it reads", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `const Keys = { fastCheckout: "fast-checkout" } as const;
+function isDomestic(region: string) { return region === "home"; }
+function send(path: string) { return fetch("https://orders.example" + path); }
+export async function submit(flags: Record<string, boolean>, region: string, items: string[]) {
+  if (flags[Keys.fastCheckout] && isDomestic(region)) await send("/fast");
+  else await send("/standard");
+  switch (region) { case "away": send("/abroad"); }
+  for (const item of items) send(item);
+  try { send("/retry"); } catch { send("/fallback"); }
+}
+export function preview(flags: Record<string, boolean>) {
+  if (flags[Keys.fastCheckout]) return fetch("https://orders.example/preview/fast");
+  return fetch("https://orders.example/preview");
+}
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const snapshot = parseSnapshot(
+    JSON.parse(
+      JSON.stringify(
+        await analyze(root, {
+          adapters: [createTypeScriptAdapter([fetchRules])],
+          resolvers: [httpResolver],
+        }),
+      ),
+    ),
+  );
+  const send = snapshot.nodes.find((node) => node.label === "send")!;
+  const guards = snapshot.edges
+    .filter((edge) => edge.to === send.id)
+    .sort((a, b) => a.line - b.line || (a.column ?? 0) - (b.column ?? 0))
+    .map((edge) =>
+      edge.invocation?.conditions.map(({ branch, expression, references }) => ({
+        branch,
+        expression,
+        references,
+      })),
+    );
+  const fast = {
+    expression: "flags[Keys.fastCheckout] && isDomestic(region)",
+    references: ["flags[Keys.fastCheckout]", "Keys.fastCheckout", "isDomestic", "region"],
+  };
+  assert.deepEqual(guards, [
+    [{ branch: "then", ...fast }],
+    [{ branch: "else", ...fast }],
+    [{ branch: "case", expression: 'region === "away"', references: ["region"] }],
+    [{ branch: "loop", expression: "items", references: ["items"] }],
+    [],
+    [{ branch: "catch", expression: undefined, references: undefined }],
+  ]);
+  const leads = explore(snapshot, { condition: "fastCheckout" });
+  assert.equal(leads.selection.condition, "fastCheckout");
+  assert.deepEqual(
+    leads.leads.map((lead) => [lead.label, lead.region?.branch, lead.region?.references]),
+    [["preview", "then", ["flags[Keys.fastCheckout]", "Keys.fastCheckout"]]],
+  );
+  assert.deepEqual(explore(snapshot, { condition: "missingFlag" }).leads, []);
 });

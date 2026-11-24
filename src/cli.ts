@@ -22,8 +22,8 @@ const help = `FLOWer
   flower trace <snapshot.json> <node-id> [--direction up|down|both]
   flower inspect <snapshot.json> [--node node-id | --unresolved | --contracts]
   flower freshness <snapshot.json> [root] [--config flower.config.json]
-  flower explore <snapshot.json> [--path prefix] [--branch label] [--completion label]
-                 [--limit 20] [--offset 0]
+  flower explore <snapshot.json> [--path prefix] [--branch label] [--condition text]
+                 [--completion label] [--limit 20] [--offset 0]
   flower investigate <snapshot.json> <node-id> [--target node-id] [--direction up|down|both]
                      [--depth 4] [--max-nodes 80] [--max-edges 160] [--details] [--root path]
 
@@ -61,6 +61,7 @@ function argumentsFor(args: string[]) {
     "root",
     "path",
     "branch",
+    "condition",
     "completion",
     "limit",
     "offset",
@@ -165,7 +166,16 @@ async function main(args: string[]) {
             : command === "investigate"
               ? ["target", "direction", "depth", "max-nodes", "max-edges", "details", "root"]
               : command === "explore"
-                ? ["path", "branch", "completion", "in-loop", "awaited", "limit", "offset"]
+                ? [
+                    "path",
+                    "branch",
+                    "condition",
+                    "completion",
+                    "in-loop",
+                    "awaited",
+                    "limit",
+                    "offset",
+                  ]
                 : command === "freshness"
                   ? ["config"]
                   : [];
@@ -223,6 +233,7 @@ async function main(args: string[]) {
     const result = explore(snapshot, {
       path: flags.get("path") as string | undefined,
       branch: flags.get("branch") as string | undefined,
+      condition: flags.get("condition") as string | undefined,
       completion: flags.get("completion") as string | undefined,
       inLoop: flags.has("in-loop"),
       awaited: flags.has("awaited"),

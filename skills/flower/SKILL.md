@@ -89,6 +89,7 @@ Prefer bounded `investigate` output before a full trace. Check `truncation`, fre
 
 - `coverage` measures files processed, not execution paths proved. Inspect `diagnostics` and `unresolved` before making coverage claims.
 - Dependency traversals do not cross `relation: "handoff"` edges, such as screen navigation or an Express `next()`. Query handoffs separately when the question is where execution moves next rather than what an entry point depends on.
+- An edge's `invocation.conditions` keep each guard's `expression` and `references`. Use `explore --condition <text>` to list calls guarded by a flag or predicate; the graph itself still holds every branch.
 - Preserve each edge's `evidence`, source span, and `confidence`. A callback registration, generated client URL, or configured default can support an inferred relationship without proving runtime behavior.
 - Configuration defaults can be overridden. Check effective settings before treating a default address or route prefix as deployed behavior.
 - An unresolved call means the selected analyzers could not establish the destination. Inspect the source and relevant configuration; add a general rule or an add-on when static evidence permits resolution.

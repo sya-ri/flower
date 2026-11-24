@@ -23,6 +23,12 @@ export interface ExploreOptions {
   branch?: string;
 
   /**
+   * Filter by a guard whose tested expression mentions this text, such as a flag key or a
+   * predicate name.
+   */
+  condition?: string;
+
+  /**
    * Filter by a captured invocation result-handling label, such as returned or awaited.
    */
   completion?: string;
@@ -170,6 +176,9 @@ export function explore(snapshot: Snapshot, options: ExploreOptions = {}) {
     throw new Error("Explore branch must be nonempty and agree with inLoop");
   if (completion !== undefined && (!completion.trim() || (awaited && completion !== "awaited")))
     throw new Error("Explore completion must be nonempty and agree with awaited");
+  const { condition } = options;
+  if (condition !== undefined && !condition.trim())
+    throw new Error("Explore condition must be nonempty");
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
     throw new Error("Explore limit must be an integer between 1 and 100");
   if (!Number.isSafeInteger(offset) || offset < 0)
@@ -238,9 +247,15 @@ export function explore(snapshot: Snapshot, options: ExploreOptions = {}) {
     if (prefix && edge.file !== prefix && !edge.file.startsWith(prefix + "/")) continue;
     if (completion !== undefined && edge.invocation?.completion !== completion) continue;
     const region = edge.invocation?.conditions.findLast(
-      (condition) => condition.branch === (branch ?? "loop"),
+      (item) =>
+        (branch !== undefined
+          ? item.branch === branch
+          : condition !== undefined || item.branch === "loop") &&
+        (condition === undefined ||
+          !!item.expression?.includes(condition) ||
+          !!item.references?.some((reference) => reference.includes(condition))),
     );
-    if (branch !== undefined && !region) continue;
+    if ((branch !== undefined || condition !== undefined) && !region) continue;
     const key = JSON.stringify([edge.from, region && occurrence(region)]);
     const group = groups.get(key) ?? { caller: nodes.get(edge.from)!, region, paths: [] };
     group.paths.push(path);
@@ -318,6 +333,7 @@ export function explore(snapshot: Snapshot, options: ExploreOptions = {}) {
     selection: {
       path: prefix,
       branch,
+      condition,
       completion,
       inLoop: branch === "loop",
       awaited: completion === "awaited",

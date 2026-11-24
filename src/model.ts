@@ -498,6 +498,16 @@ export interface InvocationCondition extends SourceLocation {
    * Branch alternative such as then, else, loop, or short-circuit-right.
    */
   branch: string;
+
+  /**
+   * Tested expression on one line, shortened when long; absent for guards such as catch.
+   */
+  expression?: string;
+
+  /**
+   * Values the expression reads, written as in the source, such as `flags[Key.Name]` or `isEnabled`.
+   */
+  references?: string[];
 }
 
 /**
@@ -832,7 +842,13 @@ export function parseSnapshot(value: unknown): Snapshot {
             item.invocation.completion.trim().length > 0 &&
             Array.isArray(item.invocation.conditions) &&
             item.invocation.conditions.every(
-              (condition) => record(condition) && span(condition) && text(condition.branch),
+              (condition) =>
+                record(condition) &&
+                span(condition) &&
+                text(condition.branch) &&
+                (condition.expression === undefined || text(condition.expression)) &&
+                (condition.references === undefined ||
+                  (Array.isArray(condition.references) && condition.references.every(text))),
             ))) &&
         (item.protocol === undefined || text(item.protocol)) &&
         (item.supplied === undefined || validSuppliedInputs(item.supplied)),

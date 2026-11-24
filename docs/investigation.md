@@ -13,7 +13,7 @@ flower freshness snapshot.json /path/to/source --config analysis-config.json
 
 `explore` finds starting points without a node ID. It groups captured communication and storage paths by caller and innermost recorded loop. When a branch is selected, its innermost occurrence defines the group instead. The first path edge gives the call site, direct result handling, and lexical guards. Later edges give one shortest captured route through up to three local calls to a boundary. Other destination paths may exist. Copy the group's `seed` and, optionally, a call's `target.id` into `investigate`.
 
-Groups with more distinct source call sites appear first. Calls within a group appear in source order. Use `--branch`, `--completion`, or a workspace-relative `--path` to focus the list. Branch and completion filters match the labels recorded by the analyzer. Each group's `completions` counts distinct call sites for each recorded result-handling label. `--in-loop` and `--awaited` remain shorthands for `--branch loop` and `--completion awaited`. `nextOffset` supplies the next page. Each group returns up to eight paths and eight timing facts and reports omitted counts.
+Groups with more distinct source call sites appear first. Calls within a group appear in source order. Use `--branch`, `--completion`, or a workspace-relative `--path` to focus the list. Branch and completion filters match the labels recorded by the analyzer. `--condition` keeps calls under a guard whose tested expression mentions the given text, such as a flag key or a predicate name; the innermost such guard defines the group. Each group's `completions` counts distinct call sites for each recorded result-handling label. `--in-loop` and `--awaited` remain shorthands for `--branch loop` and `--completion awaited`. `nextOffset` supplies the next page. Each group returns up to eight paths and eight timing facts and reports omitted counts.
 
 Timing facts identify their owner and how they relate to the group. A `caller` fact belongs to the caller's definition. An `enclosing` fact belongs to a definition whose source span contains the caller. A `supplied` fact has a `suppliedAt` call site on a displayed path. Check how these values are used before inferring a deadline for a specific operation.
 
@@ -33,7 +33,7 @@ TanStack distinguishes complete isomorphic builders' server/client branches and 
 
 ## Invocation and storage
 
-TypeScript and Python calls retain direct await/return/discard/capture syntax and local branch spans. This does not prove eventual promise handling, response criticality, transaction order, or cancellation. Callback conditions exclude guards around their registration.
+TypeScript and Python calls retain direct await/return/discard/capture syntax and local branch spans. TypeScript guards also keep the tested `expression` on one line, shortened when long, and the `references` it reads as written, such as `flags[Keys.Name]`, `Keys.Name`, and `isEnabled`. This does not prove eventual promise handling, response criticality, transaction order, or cancellation. Callback conditions exclude guards around their registration.
 
 The Web platform add-on records standard `AbortSignal.timeout`, timer delays, and supported `Date.now() + duration` constructions. Finite caller-supplied values stay separate, with supplying locations. Dynamic values remain unknown. These facts do not prove that a request uses a signal or stops on expiry. Local methods with matching names are excluded.
 
