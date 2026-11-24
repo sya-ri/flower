@@ -153,12 +153,41 @@ function returnsValue(statement: ts.Statement): boolean {
     const last = statement.statements.at(-1);
     return !!last && returnsValue(last);
   }
+  if (ts.isSwitchStatement(statement)) return switchEnds(statement, returnsValue);
   return (
     ts.isIfStatement(statement) &&
     !!statement.elseStatement &&
     returnsValue(statement.thenStatement) &&
     returnsValue(statement.elseStatement)
   );
+}
+
+/**
+ * A switch with a default clause never completes normally when no break leaves it and each
+ * clause either falls through to the next one or ends the way `ends` accepts.
+ */
+export function switchEnds(
+  statement: ts.SwitchStatement,
+  ends: (statement: ts.Statement) => boolean,
+): boolean {
+  const clauses = statement.caseBlock.clauses;
+  if (!clauses.some(ts.isDefaultClause)) return false;
+  let escapes = false;
+  /**
+   * An unlabeled break outside nested loops and switches, or any labeled break, leaves the switch.
+   */
+  const visit = (node: ts.Node, nested: boolean) => {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return;
+    if (ts.isBreakStatement(node) && (node.label || !nested)) escapes = true;
+    const inner = nested || ts.isIterationStatement(node, false) || ts.isSwitchStatement(node);
+    ts.forEachChild(node, (child) => visit(child, inner));
+  };
+  for (const clause of clauses) for (const item of clause.statements) visit(item, false);
+  if (escapes) return false;
+  return clauses.every((clause, index) => {
+    const last = clause.statements.at(-1);
+    return last ? ends(last) : index < clauses.length - 1;
+  });
 }
 
 /**

@@ -3,6 +3,7 @@ import ts from "typescript";
 import type { GraphNode } from "flower-code-analysis";
 import { walk, expressionLabel, type TypeScriptContext } from "./index.ts";
 import { sourceMutations } from "./mutations.ts";
+import { switchEnds } from "./rules.ts";
 
 /**
  * A literal runtime guard selects a property value without trusting a type assertion.
@@ -93,6 +94,41 @@ export interface ResolutionCycles {
    * Finish a lookup and report whether its result is independent of its active ancestors.
    */
   leave(depth: number): boolean;
+}
+
+/**
+ * Two `this` keywords denote the same object when the same class or function binds both; arrow
+ * functions and instance methods do not bind their own.
+ */
+function sameThis(left: ts.Node, right: ts.Node): boolean {
+  /**
+   * The class or ordinary function that binds `this` at a node.
+   */
+  const scope = (node: ts.Node) =>
+    ts.findAncestor(
+      node.parent,
+      (item) =>
+        ts.isClassLike(item) ||
+        (ts.isFunctionLike(item) && !ts.isArrowFunction(item) && !ts.isClassLike(item.parent)),
+    );
+  return right.kind === ts.SyntaxKind.ThisKeyword && !!scope(left) && scope(left) === scope(right);
+}
+
+/**
+ * The length of a tuple type whose elements are all required, as a spread of it supplies exactly
+ * that many arguments.
+ */
+function tupleLength(type: ts.Type | undefined): number | undefined {
+  if (!type || !(type.flags & ts.TypeFlags.Object)) return;
+  if (!((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference)) return;
+  const target = (type as ts.TypeReference).target as ts.TupleType;
+  if (
+    !(target.objectFlags & ts.ObjectFlags.Tuple) ||
+    target.hasRestElement ||
+    target.minLength !== target.fixedLength
+  )
+    return;
+  return target.fixedLength;
 }
 
 /**
@@ -258,6 +294,7 @@ export function sourceValues(
       if (ts.isParenthesizedExpression(right)) return same(left, right.expression);
       if (ts.isIdentifier(left) && ts.isIdentifier(right))
         return !!c.binding(left) && c.binding(left) === c.binding(right);
+      if (left.kind === ts.SyntaxKind.ThisKeyword) return sameThis(left, right);
       return (
         ts.isPropertyAccessExpression(left) &&
         ts.isPropertyAccessExpression(right) &&
@@ -421,6 +458,7 @@ export function sourceValues(
       right = right.expression;
     if (ts.isIdentifier(left) && ts.isIdentifier(right))
       return !!c.binding(left) && c.binding(left) === c.binding(right);
+    if (left.kind === ts.SyntaxKind.ThisKeyword) return sameThis(left, right);
     return (
       ts.isPropertyAccessExpression(left) &&
       ts.isPropertyAccessExpression(right) &&
@@ -483,6 +521,28 @@ export function sourceValues(
         (sameReference(condition.right, reference) && nullish(condition.left))
       );
     return false;
+  }
+
+  /**
+   * The argument a call supplies to a parameter position, null when it supplies none, or
+   * undefined when a spread of unknown length may supply it.
+   */
+  function argumentAt(
+    call: ts.CallExpression | ts.NewExpression,
+    index: number,
+  ): ts.Expression | null | undefined {
+    let position = 0;
+    for (const argument of call.arguments ?? []) {
+      if (!ts.isSpreadElement(argument)) {
+        if (position === index) return argument;
+        position++;
+        continue;
+      }
+      const length = tupleLength(c.type(argument.expression));
+      if (length === undefined || index < position + length) return;
+      position += length;
+    }
+    return null;
   }
 
   /**
@@ -550,6 +610,7 @@ export function sourceValues(
       (ts.isReturnStatement(node) ||
         ts.isThrowStatement(node) ||
         (ts.isBlock(node) && terminates(node.statements.at(-1))) ||
+        (ts.isSwitchStatement(node) && switchEnds(node, terminates)) ||
         (ts.isIfStatement(node) &&
           terminates(node.thenStatement) &&
           terminates(node.elseStatement)));
@@ -616,13 +677,9 @@ export function sourceValues(
     if (!implementation || !calls?.length || node.dotDotDotToken) return;
     const index = implementation.parameters.indexOf(node);
     const values = calls.map((call) => {
-      if (
-        call.arguments?.some(
-          (argument, position) => position <= index && ts.isSpreadElement(argument),
-        )
-      )
-        return;
-      const supplied = call.arguments?.[index];
+      const argument = argumentAt(call, index);
+      if (argument === undefined) return;
+      const supplied = argument ?? undefined;
       const type = supplied && c.type(supplied);
       const value =
         supplied && !(type && type.flags & ts.TypeFlags.Undefined) ? supplied : node.initializer;
@@ -1102,6 +1159,7 @@ export function sourceValues(
       if (ts.isParenthesizedExpression(left)) return same(left.expression, right);
       if (ts.isIdentifier(left) && ts.isIdentifier(right))
         return !!c.binding(left) && c.binding(left) === c.binding(right);
+      if (left.kind === ts.SyntaxKind.ThisKeyword) return sameThis(left, right);
       return (
         ts.isPropertyAccessExpression(left) &&
         ts.isPropertyAccessExpression(right) &&
@@ -1346,11 +1404,13 @@ export function sourceValues(
             )
           )
             continue;
+          // A call choosing between a library function and a source fallback still calls the
+          // fallback whenever it is chosen.
           const targets = values
             ?.filter((value) => !value.absent)
-            .map((value) => !value.absent && (value.target ?? c.target(value.node)));
-          if (!targets?.length || targets.some((target) => !target || !functions.has(target.id)))
-            continue;
+            .map((value) => value.target ?? c.target(value.node))
+            .filter((target) => !!target && functions.has(target.id));
+          if (!targets?.length) continue;
           for (const target of targets) {
             if (!target) continue;
             const calls = callers.get(target.id) ?? [];
