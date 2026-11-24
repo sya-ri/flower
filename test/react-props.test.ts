@@ -858,3 +858,32 @@ test("calls inside components nothing renders are unreached rather than unresolv
     ],
   );
 });
+
+test("callbacks passed to built-in methods of a supplied value stay calls of the caller", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `export function load(id: string) { return fetch("/items/" + id); }
+export const loadAll = (prefix: string, ids: string[]) =>
+  Promise.all(ids.map((id) => load(prefix + id)));
+export const keep = (ids: string[]) => ids.filter((id) => load(id));
+export function page() { loadAll("a", ["b", "c"]); keep(["d"]); }
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([reactRules])] });
+  for (const [caller, method] of [
+    ["loadAll", "ids.map"],
+    ["keep", "ids.filter"],
+  ]) {
+    const owner = snapshot.nodes.find((node) => node.label === caller)!;
+    const callback = snapshot.nodes.find((node) => node.label === `${method} callback`)!;
+    assert.deepEqual(
+      snapshot.edges
+        .filter((edge) => edge.from === owner.id)
+        .map((edge) => [edge.to === callback.id, edge.kind, edge.evidence]),
+      [[true, "call", "callback-reference"]],
+      caller,
+    );
+    const load = snapshot.nodes.find((node) => node.label === "load")!;
+    assert.ok(trace(snapshot, owner.id, "down").nodes.has(load.id), caller);
+  }
+});
