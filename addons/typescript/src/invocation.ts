@@ -24,6 +24,12 @@ const sourceDepth = 2;
 export type ValueOrigins = (node: ts.Expression) => readonly ts.Node[] | undefined;
 
 /**
+ * Whether a test always holds or always fails, as compiler literal types can prove; absent when the
+ * outcome depends on runtime values.
+ */
+export type ConstantTest = (node: ts.Expression) => boolean | undefined;
+
+/**
  * The argument that chooses whether a call uses one member of an object it receives, as
  * `pick(useMock)({ mock: a(), real: b() })` does with a helper returning `flag ? input.mock :
  * input.real`; absent when the call uses the member unconditionally or the analyzer cannot tell.
@@ -153,7 +159,11 @@ const described = new WeakMap<ts.Node, Partial<InvocationCondition>>();
 function guard(
   condition: ts.Node,
   origins?: ValueOrigins,
-): Pick<InvocationCondition, "expression" | "expressionTruncated" | "references" | "sources"> {
+  constant?: ConstantTest,
+): Pick<
+  InvocationCondition,
+  "expression" | "expressionTruncated" | "references" | "sources" | "constant"
+> {
   const cached = described.get(condition);
   if (cached) return cached;
   const tested: ts.Node[] = [];
@@ -177,8 +187,10 @@ function guard(
   const nodes = referenceNodes(tested);
   const references = texts(nodes);
   const sources = origins ? texts(sourceReferences(nodes, origins), new Set(references)) : [];
+  const fixed = constant && ts.isExpression(condition) ? constant(condition) : undefined;
   const result = {
     expression,
+    ...(fixed !== undefined ? { constant: fixed } : {}),
     ...(first.truncated || second?.truncated ? { expressionTruncated: true } : {}),
     ...(references.length ? { references } : {}),
     ...(sources.length ? { sources } : {}),
@@ -309,6 +321,7 @@ export function invocationEvidence(
   location: (node: ts.Node) => SourceLocation,
   origins?: ValueOrigins,
   selection?: MemberSelection,
+  constant?: ConstantTest,
 ): Invocation | undefined {
   const call = ts.isCallExpression(node) || ts.isNewExpression(node) ? node : argumentOf(node);
   const rendered = ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node);
@@ -368,7 +381,7 @@ export function invocationEvidence(
       }
     }
     if (condition && branch)
-      conditions.push({ ...location(condition), branch, ...guard(condition, origins) });
+      conditions.push({ ...location(condition), branch, ...guard(condition, origins, constant) });
     // An earlier `if (test) return;` lets the rest of the block run only when its test fails.
     if (
       (ts.isBlock(ancestor) ||
@@ -384,7 +397,7 @@ export function invocationEvidence(
           conditions.push({
             ...location(earlier.expression),
             branch: "after-exit",
-            ...guard(earlier.expression, origins),
+            ...guard(earlier.expression, origins, constant),
           });
       }
     }

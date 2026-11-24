@@ -482,3 +482,30 @@ app.get("/idle", function idle(req, res) { res.json({}); });
     ],
   );
 });
+
+test("guards that literal types decide are marked as always true or false", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `type Brand = "one" | "two" | "three";
+function send(path: string) { return path; }
+export function route(brand: Brand, open: boolean) {
+  if (brand === "one" || brand === "two" || brand === "three") send("/known");
+  else send("/never");
+  if (brand === "one") send("/one");
+  if (brand !== "four") send("/always");
+  if (open) send("/open");
+}
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  const send = snapshot.nodes.find((node) => node.label === "send")!;
+  assert.deepEqual(
+    snapshot.edges
+      .filter((edge) => edge.to === send.id)
+      .sort((a, b) => a.line - b.line)
+      .map((edge) =>
+        edge.invocation?.conditions.map((condition) => `${condition.branch}:${condition.constant}`),
+      ),
+    [["then:true"], ["else:true"], ["then:undefined"], ["then:true"], ["then:undefined"]],
+  );
+});

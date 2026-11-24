@@ -1,5 +1,5 @@
 import ts from "typescript";
-import { invocationEvidence, type MemberSelection } from "./invocation.ts";
+import { invocationEvidence, type ConstantTest, type MemberSelection } from "./invocation.ts";
 import { factoryReturns } from "./rules.ts";
 export { invocationEvidence } from "./invocation.ts";
 export { storeContractRules } from "./stores.ts";
@@ -34,6 +34,14 @@ import {
   type LanguageAdapter,
   type SourceFile,
 } from "flower-code-analysis";
+
+/**
+ * Compiler types such as the boolean literals carry their name.
+ */
+interface IntrinsicType extends ts.Type {
+  /** Name of an intrinsic type, such as `true`. */
+  intrinsicName?: string;
+}
 
 /**
  * Framework rules receive compiler symbols but return only portable evidence.
@@ -2430,14 +2438,75 @@ export function createTypeScriptAdapter(
         }
         return chosen.get(member);
       };
+      /**
+       * The literal values a type allows, when it allows only literals.
+       */
+      const literals = (type: ts.Type | undefined): unknown[] | undefined => {
+        if (!type) return;
+        const members = type.isUnion() ? type.types : [type];
+        const values: unknown[] = [];
+        for (const member of members) {
+          if (member.isStringLiteral() || member.isNumberLiteral()) values.push(member.value);
+          else if (member.flags & ts.TypeFlags.BooleanLiteral)
+            values.push((member as IntrinsicType).intrinsicName === "true");
+          else if (member.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))
+            values.push(member.flags & ts.TypeFlags.Null ? null : undefined);
+          else return;
+        }
+        return values;
+      };
+      /**
+       * Tests the compiler's literal types decide, such as `brand === "a" || brand === "b"` when the
+       * brand can only be "a" or "b"; the type of each operand is read where it is narrowed.
+       */
+      const constant: ConstantTest = (node) => {
+        if (ts.isParenthesizedExpression(node)) return constant(node.expression);
+        if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+        if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
+        if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) {
+          const inner = constant(node.operand);
+          return inner === undefined ? undefined : !inner;
+        }
+        if (ts.isBinaryExpression(node)) {
+          const operator = node.operatorToken.kind;
+          if (
+            operator === ts.SyntaxKind.BarBarToken ||
+            operator === ts.SyntaxKind.AmpersandAmpersandToken
+          ) {
+            const left = constant(node.left);
+            const right = constant(node.right);
+            const or = operator === ts.SyntaxKind.BarBarToken;
+            if (left === or || right === or) return or;
+            return left === !or && right === !or ? !or : undefined;
+          }
+          const equal =
+            operator === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+            operator === ts.SyntaxKind.EqualsEqualsToken;
+          const different =
+            operator === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+            operator === ts.SyntaxKind.ExclamationEqualsToken;
+          if (!equal && !different) return;
+          const left = literals(context.type(node.left));
+          const right = literals(context.type(node.right));
+          if (!left || !right || (left.length !== 1 && right.length !== 1)) return;
+          const [single, many] = right.length === 1 ? [right[0], left] : [left[0], right];
+          const same = many.every((value) => value === single);
+          const none = many.every((value) => value !== single);
+          const result = same ? true : none ? false : undefined;
+          return result === undefined ? undefined : equal ? result : !result;
+        }
+        const values = literals(context.type(node));
+        if (values?.length === 1 && typeof values[0] === "boolean") return values[0];
+      };
       for (const [edge, node] of occurrences) {
-        const invocation = invocationEvidence(node, location, origins, selection);
+        const invocation = invocationEvidence(node, location, origins, selection, constant);
         if (invocation) edge.invocation = invocation;
         else delete edge.invocation;
       }
       for (const request of fragment.requests) {
         const call = calls.get(`${request.file}:${request.line}:${request.column}`);
-        if (call) request.invocation = invocationEvidence(call, location, origins, selection);
+        if (call)
+          request.invocation = invocationEvidence(call, location, origins, selection, constant);
       }
       fragment.edges = [...new Map(fragment.edges.map((edge) => [edge.id, edge])).values()];
       return fragment;

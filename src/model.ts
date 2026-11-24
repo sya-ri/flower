@@ -511,6 +511,12 @@ export interface InvocationCondition extends SourceLocation {
   expressionTruncated?: boolean;
 
   /**
+   * The test always holds (true) or always fails (false), as the compiler's literal types prove,
+   * so one of its branches never runs.
+   */
+  constant?: boolean;
+
+  /**
    * Values the expression reads, written as in the source, such as `flags[Key.Name]` or `isEnabled`.
    */
   references?: string[];
@@ -881,6 +887,7 @@ export function parseSnapshot(value: unknown): Snapshot {
                 (condition.expression === undefined || text(condition.expression)) &&
                 (condition.expressionTruncated === undefined ||
                   typeof condition.expressionTruncated === "boolean") &&
+                (condition.constant === undefined || typeof condition.constant === "boolean") &&
                 (condition.references === undefined ||
                   (Array.isArray(condition.references) && condition.references.every(text))) &&
                 (condition.sources === undefined ||
