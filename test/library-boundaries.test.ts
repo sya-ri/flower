@@ -369,3 +369,23 @@ test("a configured store shared by several projects adds no dependency between t
   );
   assert.deepEqual(inspect(snapshot).codeDependencies, []);
 });
+
+test("functions exported under another name record that name", async (t) => {
+  const root = await sourceWorkspace({
+    "lib.ts": `function implementation() { return 1; }
+function other() { return 2; }
+export { implementation as publicName, implementation as alias, other };`,
+    "main.ts": `import { publicName } from "./lib"; export const run = () => publicName();`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  assert.deepEqual(
+    snapshot.nodes
+      .filter((node) => ["implementation", "other"].includes(node.label))
+      .map((node) => [node.label, node.properties?.exportedAs]),
+    [
+      ["implementation", "publicName, alias"],
+      ["other", undefined],
+    ],
+  );
+});

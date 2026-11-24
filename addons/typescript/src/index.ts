@@ -2057,6 +2057,30 @@ export function createTypeScriptAdapter(
         const [first] = producers ?? [];
         return first && producers!.every((module) => module === first) ? first : undefined;
       }
+      // A function exported under another name keeps that name, so a consumer that sees only the
+      // package's exports, as a library boundary does, can be matched with it.
+      for (const file of parsed.values())
+        for (const statement of file.statements) {
+          if (
+            !ts.isExportDeclaration(statement) ||
+            statement.moduleSpecifier ||
+            !statement.exportClause ||
+            !ts.isNamedExports(statement.exportClause)
+          )
+            continue;
+          for (const specifier of statement.exportClause.elements) {
+            if (!specifier.propertyName || specifier.isTypeOnly) continue;
+            const exported = target(specifier.propertyName);
+            if (!exported) continue;
+            const names = new Set(
+              String(exported.properties?.exportedAs ?? "")
+                .split(", ")
+                .filter(Boolean),
+            );
+            names.add(specifier.name.text);
+            exported.properties = { ...exported.properties, exportedAs: [...names].join(", ") };
+          }
+        }
       workspace.onProgress?.("TypeScript: indexing direct calls");
       const flows = sourceValues(
         context,
