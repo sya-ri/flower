@@ -1,6 +1,7 @@
 import ts from "typescript";
 import type { GraphNode } from "flower-code-analysis";
 import { walk, type TypeScriptContext } from "@flower-code-analysis/typescript";
+import { completeFactoryReturns } from "@flower-code-analysis/typescript/rules";
 
 /**
  * A React Router route element, whose path names a screen.
@@ -199,12 +200,17 @@ export function reactNavigation(
 
   /**
    * A static string, reading enum members and constants through their literal types; unknown
-   * template parts become placeholders.
+   * template parts become placeholders. `bound` reads a helper's parameters as one call's
+   * arguments.
    */
-  function text(node: ts.Node): string | undefined {
+  function text(node: ts.Node, bound?: ReadonlyMap<ts.Node, ts.Expression>): string | undefined {
     const type = c.type(node);
     if (type?.isStringLiteral()) return type.value;
-    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) return text(node.expression);
+    const parameter = bound && ts.isIdentifier(node) ? c.binding(node) : undefined;
+    const argument = parameter && bound!.get(parameter);
+    if (argument) return text(argument);
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node))
+      return text(node.expression, bound);
     // The page's own origin keeps a location on the same site, so only its path is read.
     if (
       ts.isPropertyAccessExpression(node) &&
@@ -216,12 +222,12 @@ export function reactNavigation(
       return (
         node.head.text +
         node.templateSpans
-          .map((span) => `${text(span.expression) ?? "{param}"}${span.literal.text}`)
+          .map((span) => `${text(span.expression, bound) ?? "{param}"}${span.literal.text}`)
           .join("")
       );
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-      const left = text(node.left),
-        right = text(node.right);
+      const left = text(node.left, bound),
+        right = text(node.right, bound);
       return left === undefined && right === undefined
         ? undefined
         : `${left ?? "{param}"}${right ?? "{param}"}`;
@@ -250,11 +256,47 @@ export function reactNavigation(
   }
 
   /**
+   * Paths a source helper returns for one call when every return reads a static path from its
+   * arguments, such as a helper that appends a query to the path it receives.
+   */
+  function helperPaths(node: ts.Expression): PathValue[] | undefined {
+    if (!ts.isCallExpression(node) || node.arguments.some(ts.isSpreadElement)) return;
+    const declaration = c.declaration(node.expression);
+    const returns = completeFactoryReturns(declaration);
+    const helper =
+      declaration && ts.isVariableDeclaration(declaration) ? declaration.initializer : declaration;
+    if (!returns || !helper || !ts.isFunctionLike(helper)) return;
+    const bound = new Map<ts.Node, ts.Expression>();
+    for (const [index, parameter] of helper.parameters.entries()) {
+      const argument = node.arguments[index];
+      if (argument) bound.set(parameter, argument);
+    }
+    /**
+     * A conditional return takes either branch.
+     */
+    const branches = (value: ts.Expression): ts.Expression[] =>
+      ts.isParenthesizedExpression(value)
+        ? branches(value.expression)
+        : ts.isConditionalExpression(value)
+          ? [...branches(value.whenTrue), ...branches(value.whenFalse)]
+          : [value];
+    const found: PathValue[] = [];
+    for (const value of returns.flatMap(branches)) {
+      const path = text(value, bound);
+      if (path === undefined || path.startsWith("{param}")) return;
+      if (!found.some((item) => item.text === path)) found.push({ text: path, node });
+    }
+    return found.length ? found : undefined;
+  }
+
+  /**
    * Static paths an expression can take; a location object contributes its pathname.
    */
   function paths(node: ts.Expression): PathValue[] | undefined {
     const direct = text(node);
     if (direct !== undefined) return [{ text: direct, node }];
+    const returned = helperPaths(node);
+    if (returned) return returned;
     const found: PathValue[] = [];
     for (const value of c.values(node) ?? []) {
       if (value.absent) continue;

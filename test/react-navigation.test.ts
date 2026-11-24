@@ -360,3 +360,53 @@ export function App() {
   );
   assert.deepEqual(snapshot.unresolved, []);
 });
+
+test("paths a source helper returns read the arguments of the navigating call", async (t) => {
+  const root = await sourceWorkspace({
+    "app.tsx": `import { Route, Switch, useHistory } from "react-router-dom";
+declare function seen(): boolean;
+const withSource = (id: string, url: string) => {
+  if (!url) return url;
+  if (!seen()) return url;
+  return url.includes("?") ? \`\${url}&from=\${id}\` : \`\${url}?from=\${id}\`;
+};
+const anywhere = (url: string) => (seen() ? url : location.pathname);
+function Item() { return null; }
+function List() {
+  const history = useHistory();
+  const open = (id: string) => history.push(withSource(id, \`/items/\${id}\`));
+  const away = () => history.push(anywhere("/items/1"));
+  return <button onClick={() => { open("1"); away(); }} />;
+}
+export function App() {
+  return (
+    <Switch>
+      <Route path="/items/:id" component={Item} />
+      <Route path="/" component={List} />
+    </Switch>
+  );
+}
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules], [".tsx"])],
+  });
+  /**
+   * Label of a node by identity.
+   */
+  const label = (id: string) => snapshot.nodes.find((node) => node.id === id)?.label;
+  assert.deepEqual(
+    snapshot.edges
+      .filter((edge) => edge.kind === "navigation")
+      .map((edge) => `${label(edge.from)} -> ${label(edge.to)}`),
+    ["open -> /items/:id"],
+  );
+  // A return that reads no static path, such as the current pathname, leaves the location unknown.
+  assert.deepEqual(
+    snapshot.unresolved
+      .filter((item) => item.reason.includes("navigation"))
+      .map((item) => `${item.reason} ${item.expression}`),
+    ['dynamic-navigation anywhere("/items/1")'],
+  );
+});
