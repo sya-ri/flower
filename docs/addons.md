@@ -149,6 +149,8 @@ The HTTP resolver matches `{name+}` against one or more remaining segments and `
 
 Express, Hono, and Next.js answer a HEAD request with the GET route, so their GET routes carry `httpHeadServed: true`. The HTTP resolver links a HEAD request to such a route unless a HEAD route matches.
 
+A `next()` call in an Express handler adds a `handoff` edge to the handler that follows it in each registration chain the handler belongs to. Each route already depends on every handler of its own chain, so a middleware shared by many routes does not make one route depend on another route's handlers.
+
 An Express `res.redirect([status,] location)` with a path or absolute URL becomes a GET request with `relation: "handoff"`: the client moves on to the route it matches instead of the handler depending on it. A boundary request with this relation that no route matches leaves the analyzed system, so it adds no boundary node or unresolved record.
 
 ## Gateway rewrites

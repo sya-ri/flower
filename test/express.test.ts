@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
-import { analyze } from "../src/index.ts";
+import { analyze, trace } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { expressRules } from "../addons/express/src/index.ts";
 import { fetchRules } from "../addons/fetch/src/index.ts";
@@ -369,4 +369,36 @@ app.post("/sessions", function login(req, res) {
     [],
   );
   assert.ok(!snapshot.nodes.some((node) => node.kind === "boundary"));
+});
+
+test("Express next calls in shared middleware hand off to each route's own handlers", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `import express from "express";
+const app = express();
+const audit = (req, res, next) => { req.get("accept"); next(); };
+app.get("/orders", audit, function listOrders(req, res) { res.json(load("orders")); });
+app.get("/users", audit, function listUsers(req, res) { res.json(load("users")); });
+function load(name: string) { return fetch("https://data.example/" + name); }
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([expressRules, fetchRules])],
+  });
+  /** Captured node with this label. */
+  const node = (label: string) => snapshot.nodes.find((item) => item.label === label)!;
+  const next = snapshot.edges.filter((edge) => edge.evidence === "express-next-registration-order");
+  assert.deepEqual(
+    next.map((edge) => [edge.relation, snapshot.nodes.find((item) => item.id === edge.to)!.label]),
+    [
+      ["handoff", "listOrders"],
+      ["handoff", "listUsers"],
+    ],
+  );
+  const reached = trace(snapshot, node("GET /orders").id, "down").nodes;
+  assert.ok(reached.has(node("audit").id));
+  assert.ok(reached.has(node("listOrders").id));
+  assert.ok(!reached.has(node("listUsers").id));
+  const callers = trace(snapshot, node("listUsers").id, "up").nodes;
+  assert.ok(!callers.has(node("GET /orders").id));
 });

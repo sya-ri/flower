@@ -752,9 +752,19 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
       });
       c.addEdge(owner, boundary, node, "library", "inferred", "express-registered-handler-input");
       if (role === "Response" && method === "redirect") redirect(node);
+      // next() passes the request on to whichever handler follows in the chain that ran this one.
+      // Each route already depends on every handler of its own chain, so a middleware shared by
+      // many routes hands off to their handlers instead of depending on all of them.
       if (role === "NextFunction" && !node.arguments.length)
         for (const target of new Set(roots.flatMap((root) => [...(nextHandlers.get(root) ?? [])])))
-          c.addEdge(owner, target, node, "call", "inferred", "express-next-registration-order");
+          c.addEdge(
+            owner,
+            target,
+            node,
+            "call",
+            "inferred",
+            "express-next-registration-order",
+          ).relation = "handoff";
       return true;
     },
   };
