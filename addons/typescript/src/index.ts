@@ -1,6 +1,7 @@
 import ts from "typescript";
 import { invocationEvidence } from "./invocation.ts";
 export { invocationEvidence } from "./invocation.ts";
+export { storeContractRules } from "./stores.ts";
 import { workspaceModules } from "./modules.ts";
 import { libraryBoundary, libraryCallbacks } from "./libraries.ts";
 import { libraryValueTarget } from "./values.ts";
@@ -197,6 +198,12 @@ export interface TypeScriptContext {
    * Resolve callable SDK values while retaining uncertainty for application-supplied callback fields.
    */
   libraryTarget(node: ts.Node): GraphNode | undefined;
+
+  /**
+   * Name the package whose untyped import produced a value, through source functions and
+   * reassignments that all return it.
+   */
+  untypedModule(node: ts.Node): string | undefined;
 
   /**
    * Register a source-derived node with optional framework ownership and runtime overrides.
@@ -1865,6 +1872,7 @@ export function createTypeScriptAdapter(
               libraryTargets.set(node, { generation, result });
           }
         },
+        untypedModule: (node) => missingDependency(node),
         addNode,
         addEdge,
       };

@@ -125,6 +125,22 @@ To model a request through a client SDK, supply an array of contracts to `server
 
 For a captured client, replace `module` with a workspace-relative `file` and name the export from that file. Set `call` to the one-based invocation stage for a curried client. A `pathFrom` pattern such as `*.platforms.{service}.endpoints.{operation}` matches the syntax of the value under `pathProperty`. It replaces `serviceProperty`, identifies the configured deployment and logical operation, and leaves the runtime URL opaque. The pattern is matched through const aliases and destructuring of the configured object. Filling a placeholder with `replace` or `replaceAll`, or appending a sub-path with a template or `+`, keeps the operation. `pathFrom` can also list several patterns, and the first matching pattern applies. A pattern without `{operation}`, such as `*.platforms.{service}.baseUri`, names a service's base URL. The path appended to it becomes the operation, with `{param}` for unknown parts. A spread such as `...(flag && { query })` in the request data leaves the keys it does not declare readable.
 
+## Store contracts
+
+Select `storeContractRules` from the `typescript` add-on to model a storage client whose declarations are missing or do not describe the store behind it, such as a cache or session client. Supply an array of contracts in the rule options file. Each contract names the client's package in `module`, the store node in `store`, and the operation of each client method in `operations`. An operation is `read`, `write`, or `delete`. A `*` in a method name matches any characters, such as `get*`, and an exact name takes precedence over a pattern. The value calling the method can be the imported value, or a value an untyped import creates and source functions or reassignments return. Each matched call becomes an `inferred` edge to the store with `configured-store-contract` evidence. Later applications of a curried method call, such as `client.read(key)(options)`, complete the same operation. `storage` defaults to `key-value`.
+
+```json
+{
+  "/tools/flower/addons/typescript/dist/index.js#storeContractRules": [
+    {
+      "module": "example-cache",
+      "store": "cache",
+      "operations": { "get": "read", "set": "write", "del": "delete", "save*": "write" }
+    }
+  ]
+}
+```
+
 ## API contracts
 
 Select `flower-openapi` with the `.json` extension to read OpenAPI 3 and Swagger 2.0 documents as data. Each declared operation becomes an `api` node with an HTTP `endpoint`, `sourceRole: "contract"`, and `implementationCaptured: false`. The node records declared inputs in `endpoint.inputs`: parameters by location, and request body members whose nested names join property names with dots. Array items are transparent in these names. Local `$ref` pointers, `allOf`, `oneOf`, and `anyOf` are followed; members of alternatives are all listed. YAML documents and external references are not read. Raise `maxFileBytes` for large documents.

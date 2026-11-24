@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import { analyze, trace } from "../src/index.ts";
-import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
+import { createTypeScriptAdapter, storeContractRules } from "../addons/typescript/src/index.ts";
 import { honoRules } from "../addons/hono/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
@@ -287,4 +287,63 @@ import{pause}from'pause';export class Scroll{sync:(x:number)=>void;constructor()
     2,
   );
   assert.ok(snapshot.nodes.some((node) => node.label === "pause::pause returned callable"));
+});
+
+test("configured store contracts turn untyped client calls into store reads and writes", async (t) => {
+  const root = await sourceWorkspace({
+    "package.json": JSON.stringify({
+      name: "application",
+      dependencies: { "example-cache": "1.0.0" },
+    }),
+    "cache.ts": `import createCache from "example-cache";
+let client: ReturnType<typeof createCache>;
+export const cache = () => {
+  if (client === undefined) client = createCache({ host: "localhost" });
+  return client;
+};`,
+    "main.ts": `import { cache } from "./cache";
+import { shared } from "example-cache";
+export async function save(key: string, value: string) { await cache().set(key, value); }
+export async function load(key: string) { const store = cache(); return store.get(key); }
+export function forget(key: string) { shared.del(key); }
+export function expire(key: string) { return cache().ttl(key); }
+export function remember(key: string) { return cache().cacheEntry(key)(60); }`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const contracts = [
+    {
+      module: "example-cache",
+      store: "cache",
+      operations: { get: "read", set: "write", del: "delete", "cache*": "write" },
+    },
+  ];
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([(c) => storeContractRules(c, contracts)])],
+  });
+  const store = snapshot.nodes.find((node) => node.kind === "store")!;
+  assert.equal(store.label, "cache");
+  assert.equal(store.properties?.storage, "key-value");
+  assert.deepEqual(
+    snapshot.edges
+      .filter((edge) => edge.to === store.id)
+      .map((edge) => [snapshot.nodes.find((node) => node.id === edge.from)!.label, edge.kind])
+      .sort(),
+    [
+      ["forget", "delete"],
+      ["load", "read"],
+      ["remember", "write"],
+      ["save", "write"],
+    ],
+  );
+  assert.deepEqual(
+    snapshot.unresolved.map((row) => `${row.expression}:${row.reason}`),
+    ["cache().ttl:missing-dependency-types:example-cache"],
+  );
+  const invalid = [{ module: "example-cache", store: "cache", operations: { get: "scan" } }];
+  await assert.rejects(
+    analyze(root, {
+      adapters: [createTypeScriptAdapter([(c) => storeContractRules(c, invalid)])],
+    }),
+    /Invalid store contract/,
+  );
 });
