@@ -6,6 +6,7 @@ import { reactContexts } from "./contexts.ts";
 import { reactState } from "./state.ts";
 import { reactRef, reactRefs, refCurrentValues } from "./refs.ts";
 import { reactHocs } from "./hocs.ts";
+import { reactLifecycles } from "./lifecycle.ts";
 import { reactNavigation } from "./navigation.ts";
 import { unrenderedComponents } from "./unrendered.ts";
 import {
@@ -23,6 +24,7 @@ import { factoryReturns } from "@flower-code-analysis/typescript/rules";
  */
 export function reactRules(c: TypeScriptContext): TypeScriptRule {
   const hocs = reactHocs(c);
+  const lifecycles = reactLifecycles(c);
   const recognized = new Set<ts.CallExpression>();
   const eventMethods = new Set([
     "preventDefault",
@@ -351,6 +353,7 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
       hocs.prepare();
       props.prepare();
       refs.prepare();
+      lifecycles.prepare();
       for (const file of c.files) {
         let count = 0;
         walk(file, (node) => {

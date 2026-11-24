@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { analyze, trace } from "../src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { reactRules } from "../addons/react/src/index.ts";
+import { jsxRules, jsxExtensions } from "../addons/jsx/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
 test("React hooks retain updater, reducer, effect, and memoized callback paths without executing target code", async (t) => {
@@ -144,4 +145,37 @@ test("custom hooks retain captured useCallback return bodies", async (t) => {
     ),
   );
   assert.equal(snapshot.unresolved.length, 0);
+});
+
+test("class component renders reach their lifecycle methods", async (t) => {
+  const root = await sourceWorkspace({
+    "view.tsx": `import React, { Component } from "react";
+class Base<P> extends Component<P> {}
+function load() { return fetch("https://items.example/list"); }
+function Badge() { return null; }
+export class Items extends Base<{ wide: boolean }> {
+  componentDidMount() { load(); }
+  componentDidUpdate() { load(); }
+  helper() { return 1; }
+  render() { return this.props.wide && <Badge />; }
+}
+export class Plain { componentDidMount() { load(); } render() { return null; } }
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules, jsxRules], jsxExtensions)],
+  });
+  /** Label of a node by identity. */
+  const label = (id: string) => snapshot.nodes.find((node) => node.id === id)?.label;
+  assert.deepEqual(
+    snapshot.edges
+      .filter((edge) => edge.evidence === "react-class-lifecycle")
+      .map((edge) => `${label(edge.from)} ${edge.kind} ${label(edge.to)}`)
+      .sort(),
+    ["render callback componentDidMount", "render callback componentDidUpdate"],
+  );
+  const render = snapshot.nodes.find((node) => node.label === "render" && node.line === 9)!;
+  const load = snapshot.nodes.find((node) => node.label === "load")!;
+  assert.ok(trace(snapshot, render.id, "down").nodes.has(load.id));
 });
