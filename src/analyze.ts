@@ -1,4 +1,4 @@
-import { extname } from "node:path";
+import { extname, posix } from "node:path";
 import { discover, loadConfig, parseConfig, type FlowerConfig } from "./workspace.ts";
 import { executableAddon } from "./addon.ts";
 import { configuredResolvers } from "./addon-runtime.ts";
@@ -168,6 +168,22 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     ...(options.resolvers ?? []),
     ...(await configuredResolvers(config.resolvers ?? [], root, snapshot, requests)),
   ]);
+  // Routes that outside callers request are entry points even without a caller in the sources.
+  for (const node of snapshot.nodes) {
+    if (node.kind !== "api" || !node.endpoint?.path) continue;
+    const route = `${node.endpoint.method ?? ""} ${node.endpoint.path}`.trim();
+    const callers = (config.externalCallers ?? [])
+      .filter((caller) =>
+        caller.routes.some((pattern) =>
+          /^[A-Z]+ /.test(pattern)
+            ? posix.matchesGlob(route, pattern)
+            : posix.matchesGlob(node.endpoint!.path, pattern),
+        ),
+      )
+      .map((caller) => caller.name);
+    if (callers.length)
+      node.properties = { ...node.properties, externalCallers: callers.join(", ") };
+  }
   snapshot.nodes.sort((a, b) => a.id.localeCompare(b.id));
   const owners = new Map(snapshot.projects.map((item) => [item.id, item]));
   const definedLayers = new Set(config.layers?.map((item) => item.id));

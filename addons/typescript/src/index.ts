@@ -1447,7 +1447,8 @@ export function createTypeScriptAdapter(
        */
       const functionOwner = (node: ts.Node): GraphNode | undefined => {
         let cursor: ts.Node | undefined = node.parent;
-        while (cursor) {
+        // A file starts where its first function may start, so it is never an owner itself.
+        while (cursor && !ts.isSourceFile(cursor)) {
           const found = functions.get(key(cursor));
           if (found) return found;
           cursor = cursor.parent;

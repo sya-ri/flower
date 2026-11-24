@@ -6,6 +6,7 @@ import {
   analyze,
   conditions,
   explore,
+  reachability,
   propagateExecutionContexts,
   parseSnapshot,
 } from "../src/index.ts";
@@ -421,6 +422,63 @@ export function load(env: { mocks: { load: boolean } }) {
       [9, "real", ["else:isMocked:env.mocks.load"]],
       [10, "fake", ["then:env.mocks.load:"]],
       [10, "real", ["else:env.mocks.load:"]],
+    ],
+  );
+});
+
+test("routes count as called only from code an entry point or a declared outside caller reaches", async (t) => {
+  const root = await sourceWorkspace({
+    "client/main.ts": `function orders() { return fetch("https://server.example/orders"); }
+export function subscriptions() { return fetch("https://server.example/subscriptions"); }
+orders();
+`,
+    "server/main.ts": `import express from "express";
+const app = express();
+app.get("/orders", function listOrders(req, res) { res.json([]); });
+app.get("/subscriptions", function listSubscriptions(req, res) { res.json([]); });
+app.get("/native/home", function home(req, res) { res.json({}); });
+app.get("/idle", function idle(req, res) { res.json({}); });
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const snapshot = parseSnapshot(
+    JSON.parse(
+      JSON.stringify(
+        await analyze(root, {
+          config: {
+            projects: [
+              { root: "client", runtime: "browser" },
+              { root: "server", runtime: "node" },
+            ],
+            services: [
+              { name: "client", root: "client" },
+              { name: "server", root: "server", addresses: { http: ["https://server.example"] } },
+            ],
+            externalCallers: [{ name: "native app", routes: ["GET /native/**"] }],
+          },
+          adapters: [createTypeScriptAdapter([expressRules, fetchRules])],
+          resolvers: [httpResolver],
+        }),
+      ),
+    ),
+  );
+  assert.equal(
+    snapshot.nodes.find((node) => node.label === "GET /native/home")?.properties?.externalCallers,
+    "native app",
+  );
+  const result = reachability(snapshot);
+  assert.deepEqual(
+    [result.routes.total, result.routes.called, result.routes.external, result.unreachedRequests],
+    [4, 1, 1, 1],
+  );
+  assert.deepEqual(
+    result.routes.uncalled.map((route) => [
+      route.label,
+      route.unreachedRequests.map((request) => request.from.label),
+    ]),
+    [
+      ["GET /idle", []],
+      ["GET /subscriptions", ["subscriptions"]],
     ],
   );
 });

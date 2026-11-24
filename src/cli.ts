@@ -8,6 +8,7 @@ import { parseSnapshot } from "./model.ts";
 import { inspect, trace, unresolvedSummary } from "./graph.ts";
 import { contractCoverage } from "./contracts.ts";
 import { conditions } from "./conditions.ts";
+import { reachability } from "./reachability.ts";
 import { renderReport } from "./report.ts";
 import { checkFreshness } from "./provenance.ts";
 import { investigate } from "./investigate.ts";
@@ -23,6 +24,7 @@ const help = `FLOWer
   flower trace <snapshot.json> <node-id> [--direction up|down|both]
   flower inspect <snapshot.json> [--node node-id | --unresolved | --contracts]
   flower inspect <snapshot.json> --condition text [--path prefix] [--limit 20] [--offset 0]
+  flower inspect <snapshot.json> --reachability
   flower freshness <snapshot.json> [root] [--config flower.config.json]
   flower explore <snapshot.json> [--path prefix] [--branch label] [--condition text]
                  [--completion label] [--limit 20] [--offset 0]
@@ -164,7 +166,16 @@ async function main(args: string[]) {
         : command === "trace"
           ? ["direction"]
           : command === "inspect"
-            ? ["node", "unresolved", "contracts", "condition", "path", "limit", "offset"]
+            ? [
+                "node",
+                "unresolved",
+                "contracts",
+                "condition",
+                "reachability",
+                "path",
+                "limit",
+                "offset",
+              ]
             : command === "investigate"
               ? ["target", "direction", "depth", "max-nodes", "max-edges", "details", "root"]
               : command === "explore"
@@ -314,6 +325,12 @@ async function main(args: string[]) {
   } else {
     if (positionals.length !== 1) throw new Error("inspect accepts one snapshot file");
     const id = flags.get("node");
+    if (flags.has("reachability")) {
+      if (id !== undefined || flags.size > 1)
+        throw new Error("Use --reachability without other inspect options");
+      console.log(JSON.stringify(reachability(snapshot), null, 2));
+      return;
+    }
     if (flags.has("condition")) {
       if (id !== undefined || flags.has("unresolved") || flags.has("contracts"))
         throw new Error("Use --condition without --node, --unresolved, or --contracts");

@@ -174,6 +174,22 @@ export interface FlowerConfig {
   }[];
 
   /**
+   * Callers outside the analyzed sources, such as a native app or a payment provider's callback,
+   * and the routes they request, as `METHOD /path/**` or `/path/**` globs.
+   */
+  externalCallers?: {
+    /**
+     * Name of the outside caller recorded on each route it requests.
+     */
+    name: string;
+
+    /**
+     * Route globs matched against `METHOD path`, or against the path alone when no method is given.
+     */
+    routes: string[];
+  }[];
+
+  /**
    * Configured executable analyzers that run only when explicitly allowed.
    */
   addons?: AddonConfig[];
@@ -251,6 +267,16 @@ export function parseConfig(input: unknown): FlowerConfig {
     (input.includeFiles !== undefined && !strings(input.includeFiles)) ||
     (input.includeTests !== undefined && typeof input.includeTests !== "boolean") ||
     (input.discoverProjects !== undefined && typeof input.discoverProjects !== "boolean") ||
+    (input.externalCallers !== undefined &&
+      (!Array.isArray(input.externalCallers) ||
+        !input.externalCallers.every(
+          (item) =>
+            object(item) &&
+            typeof item.name === "string" &&
+            item.name.length > 0 &&
+            strings(item.routes) &&
+            item.routes.length > 0,
+        ))) ||
     (input.maxFileBytes !== undefined &&
       (!Number.isSafeInteger(input.maxFileBytes) || (input.maxFileBytes as number) <= 0))
   )
