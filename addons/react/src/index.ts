@@ -323,7 +323,11 @@ export function reactRules(c: TypeScriptContext): TypeScriptRule {
       if (ts.isPropertyAccessExpression(node) || ts.isIdentifier(node)) {
         const injected = hocs.resolve(node, props.members);
         if (injected?.length)
-          return injected.map((value) => ({ node, target: value.target, origin: value.origin }));
+          return injected.map((value) =>
+            value.target.properties?.valueAbsent
+              ? { node, absent: true }
+              : { node, target: value.target, origin: value.origin },
+          );
         // Direct prop calls connect through the call hook; other reads receive the supplied values.
         const callee = ts.isCallExpression(node.parent) && node.parent.expression === node;
         const supplied = !callee && props.supplied(node);

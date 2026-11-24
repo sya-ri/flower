@@ -5,6 +5,7 @@ import { assignedValues, completeFactoryReturns } from "@flower-code-analysis/ty
 import {
   bindingSource,
   classComponentTarget,
+  classDefault,
   classPropsOwner,
   instanceOwner,
   type ReactTarget,
@@ -674,6 +675,68 @@ export function reactHocs(c: TypeScriptContext) {
   }
 
   /**
+   * A JSX site sets neither the prop nor a spread that could carry it.
+   */
+  function omits(site: ts.JsxOpeningElement | ts.JsxSelfClosingElement, name: string): boolean {
+    return site.attributes.properties.every(
+      (attribute) => !ts.isJsxSpreadAttribute(attribute) && attribute.name.getText() !== name,
+    );
+  }
+
+  /**
+   * A class's defaultProps or a destructuring default can supply a prop its callers omit.
+   */
+  function defaulted(component: ts.Node, name: string): boolean {
+    if (ts.isClassLike(component)) return classDefault(component, name);
+    const [props] = ts.isFunctionLike(component) ? component.parameters : [];
+    return (
+      !!props &&
+      (!!props.initializer ||
+        (ts.isObjectBindingPattern(props.name) &&
+          props.name.elements.some(
+            (element) =>
+              !!element.initializer && (element.propertyName ?? element.name).getText() === name,
+          )))
+    );
+  }
+
+  /**
+   * A connect state mapper supplies the prop, or may: only a source mapper whose every returned
+   * object leaves the member out is known not to.
+   */
+  function mappedState(
+    wrapper: Injection,
+    name: string,
+    members: (node: ts.Node, path: readonly string[]) => ReactTarget[] | null | undefined,
+  ): boolean {
+    if (!wrapper.state || wrapper.state.kind === ts.SyntaxKind.NullKeyword) return false;
+    const factory = stateMapper(wrapper.state);
+    const objects = factory && completeFactoryReturns(factory);
+    return !objects?.length || objects.some((value) => members(value, [name]) !== null);
+  }
+
+  /**
+   * A mapState function, including a memoized selector whose last argument computes its result.
+   */
+  function stateMapper(node: ts.Expression): ts.SignatureDeclaration | undefined {
+    const direct = mapper(node);
+    if (direct) return direct;
+    let value: ts.Node = c.declaration(node) ?? node;
+    if (ts.isVariableDeclaration(value) && value.initializer) value = value.initializer;
+    if (ts.isExportAssignment(value)) value = value.expression;
+    if (
+      !ts.isCallExpression(value) ||
+      !(
+        api(value.expression, "reselect", "createSelector") ||
+        api(value.expression, "@reduxjs/toolkit", "createSelector")
+      )
+    )
+      return;
+    const result = value.arguments.at(-1);
+    return result && mapper(result);
+  }
+
+  /**
    * A mapDispatch function, including one returned by a source factory call such as `map(action)`.
    */
   function dispatchMapper(node: ts.Expression): ts.SignatureDeclaration | undefined {
@@ -1063,72 +1126,72 @@ export function reactHocs(c: TypeScriptContext) {
             found = true;
             break;
           }
-          if (!wrapper.mapping || wrapper.mapping.kind === ts.SyntaxKind.NullKeyword) continue;
-          const factory = dispatchMapper(wrapper.mapping);
-          const objects = factory ? completeFactoryReturns(factory) : [wrapper.mapping];
-          if (!objects?.length) return;
-          const mapped = objects.map((value) => members(value, path));
-          if (mapped.every((value) => value === null)) continue;
-          if (!mapped.every((value) => value?.length)) return;
-          for (const value of mapped.flatMap((item) => item!))
-            values.push(...(callers ?? [wrapper.origin]).map((origin) => ({ ...value, origin })));
-          found = true;
-          break;
+          if (wrapper.mapping && wrapper.mapping.kind !== ts.SyntaxKind.NullKeyword) {
+            const factory = dispatchMapper(wrapper.mapping);
+            const objects = factory ? completeFactoryReturns(factory) : [wrapper.mapping];
+            if (!objects?.length) return;
+            const mapped = objects.map((value) => members(value, path));
+            if (!mapped.every((value) => value === null)) {
+              if (!mapped.every((value) => value?.length)) return;
+              for (const value of mapped.flatMap((item) => item!))
+                values.push(
+                  ...(callers ?? [wrapper.origin]).map((origin) => ({ ...value, origin })),
+                );
+              found = true;
+              break;
+            }
+          }
+          // Dispatch props override state props, which a source state mapper returns.
+          const state = wrapper.state && stateMapper(wrapper.state);
+          const mapped =
+            state && completeFactoryReturns(state)?.map((value) => members(value, path));
+          if (mapped?.length && mapped.every((value) => value?.length)) {
+            for (const value of mapped.flatMap((item) => item!))
+              values.push(...(callers ?? [wrapper.origin]).map((origin) => ({ ...value, origin })));
+            found = true;
+            break;
+          }
         }
-        // Props the outermost wrapper's JSX callers pass through it to the component.
+        // Props the outermost wrapper's JSX callers pass through it to the component. A caller
+        // that leaves the prop out supplies no value, unless a default or a state mapper could.
         if (!found && callers) {
           const [key, ...rest] = path;
+          const omittable =
+            !rest.length &&
+            !defaulted(property.component, key) &&
+            chain.every((wrapper) => !mappedState(wrapper, key, members));
           const supplied = callers.map((caller) => {
             const value = attribute(caller, key);
-            return value && members(value, rest);
+            if (value) return members(value, rest);
+            return omittable && omits(caller, key) ? null : undefined;
           });
-          if (supplied.every((value) => value?.length)) {
+          if (supplied.every((value) => value === null || value?.length)) {
+            const location = c.location(node);
             for (const [index, caller] of callers.entries())
               values.push(
-                ...supplied[index]!.map((value) => ({ ...value, origin: value.origin ?? caller })),
+                ...(supplied[index]?.map((value) => ({
+                  ...value,
+                  origin: value.origin ?? caller,
+                })) ?? [
+                  {
+                    target: c.addNode("function", `${key} omitted`, node, {
+                      id: `react-hoc-absent:${location.file}:${location.line}:${location.column}`,
+                      properties: {
+                        display: "detail",
+                        sourceRole: "reference",
+                        valueAbsent: true,
+                        valueUndefined: true,
+                        implementationCaptured: false,
+                      },
+                    }),
+                    origin: caller,
+                  },
+                ]),
               );
             found = true;
           }
         }
-        if (!found) {
-          const [member] = path;
-          const optional = ts.isCallExpression(node.parent) && !!node.parent.questionDotToken;
-          const defaults =
-            ts.isClassLike(property.component) &&
-            property.component.members.some(
-              (member) =>
-                member.name && ts.isIdentifier(member.name) && member.name.text === "defaultProps",
-            );
-          if (
-            !optional ||
-            defaults ||
-            tail.length ||
-            path.length !== 1 ||
-            !callers?.length ||
-            chain.some(
-              (wrapper) => wrapper.state && wrapper.state.kind !== ts.SyntaxKind.NullKeyword,
-            ) ||
-            callers.some((caller) =>
-              caller.attributes.properties.some(
-                (attribute) =>
-                  ts.isJsxSpreadAttribute(attribute) || attribute.name.getText() === member,
-              ),
-            )
-          )
-            return;
-          const location = c.location(node);
-          const target = c.addNode("function", `${member} omitted`, node, {
-            id: `react-hoc-absent:${location.file}:${location.line}:${location.column}`,
-            properties: {
-              display: "detail",
-              sourceRole: "reference",
-              valueAbsent: true,
-              valueUndefined: true,
-              implementationCaptured: false,
-            },
-          });
-          values.push(...callers.map((origin) => ({ target, origin })));
-        }
+        if (!found) return;
       }
       return values;
     },

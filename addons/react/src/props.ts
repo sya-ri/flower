@@ -36,6 +36,43 @@ export function classPropsOwner(node: ts.Node): ts.ClassLikeDeclaration | undefi
 }
 
 /**
+ * A statement that always leaves its block.
+ */
+function exits(statement: ts.Statement): boolean {
+  if (
+    ts.isReturnStatement(statement) ||
+    ts.isThrowStatement(statement) ||
+    ts.isBreakStatement(statement) ||
+    ts.isContinueStatement(statement)
+  )
+    return true;
+  const last = ts.isBlock(statement) ? statement.statements.at(-1) : undefined;
+  return !!last && exits(last);
+}
+
+/**
+ * Whether a class component's defaultProps may supply a prop: a static object literal names its
+ * keys, while any other form may supply every prop.
+ */
+export function classDefault(
+  component: ts.ClassLikeDeclaration,
+  name: string | undefined,
+): boolean {
+  const member = component.members.find(
+    (item) => item.name && ts.isIdentifier(item.name) && item.name.text === "defaultProps",
+  );
+  if (!member) return false;
+  const value = ts.isPropertyDeclaration(member) ? member.initializer : undefined;
+  if (name === undefined || !value || !ts.isObjectLiteralExpression(value)) return true;
+  return value.properties.some(
+    (property) =>
+      !property.name ||
+      !(ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name)) ||
+      property.name.text === name,
+  );
+}
+
+/**
  * The declaration a destructured binding reads, with the member path through nested patterns
  * such as `const { props: { onSave } } = this`.
  */
@@ -318,10 +355,7 @@ export function reactProps(
     if (!callers?.length) return;
     const parameter = implementations.get(id)?.parameters[index];
     const component = classComponents.get(id);
-    const classDefaults = component?.members.some(
-      (member) =>
-        member.name && ts.isIdentifier(member.name) && member.name.text === "defaultProps",
-    );
+    const classDefaults = !!component && classDefault(component, key);
     const fallback =
       parameter && ts.isObjectBindingPattern(parameter.name)
         ? parameter.name.elements.find(
@@ -659,11 +693,31 @@ export function reactProps(
       if (ts.isParenthesizedExpression(left)) return same(left.expression, right);
       if (ts.isIdentifier(left) && ts.isIdentifier(right))
         return c.binding(left) === c.binding(right) && !!c.binding(left);
+      if (left.kind === ts.SyntaxKind.ThisKeyword && right.kind === ts.SyntaxKind.ThisKeyword)
+        return !!instanceOwner(left) && instanceOwner(left) === instanceOwner(right);
       return (
         ts.isPropertyAccessExpression(left) &&
         ts.isPropertyAccessExpression(right) &&
         left.name.text === right.name.text &&
         same(left.expression, right.expression)
+      );
+    };
+    /**
+     * True AND conditions and false OR conditions keep each truthiness check they contain.
+     */
+    const present = (condition: ts.Node, truthy: boolean): boolean => {
+      if (ts.isParenthesizedExpression(condition)) return present(condition.expression, truthy);
+      if (
+        ts.isPrefixUnaryExpression(condition) &&
+        condition.operator === ts.SyntaxKind.ExclamationToken
+      )
+        return present(condition.operand, !truthy);
+      if (truthy && same(condition, value)) return true;
+      return (
+        ts.isBinaryExpression(condition) &&
+        ((truthy && condition.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) ||
+          (!truthy && condition.operatorToken.kind === ts.SyntaxKind.BarBarToken)) &&
+        (present(condition.left, truthy) || present(condition.right, truthy))
       );
     };
     let child: ts.Node = call;
@@ -675,14 +729,35 @@ export function reactProps(
       if (
         ts.isIfStatement(parent) &&
         parent.thenStatement === child &&
-        same(parent.expression, value)
+        present(parent.expression, true)
       )
         return true;
       if (
         ts.isBinaryExpression(parent) &&
-        parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
         parent.right === child &&
-        same(parent.left, value)
+        ((parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+          present(parent.left, true)) ||
+          (parent.operatorToken.kind === ts.SyntaxKind.BarBarToken && present(parent.left, false)))
+      )
+        return true;
+      if (
+        ts.isConditionalExpression(parent) &&
+        ((parent.whenTrue === child && present(parent.condition, true)) ||
+          (parent.whenFalse === child && present(parent.condition, false)))
+      )
+        return true;
+      // An earlier `if (!value) return;` leaves the block whenever the value is absent.
+      if (
+        ts.isBlock(parent) &&
+        parent.statements
+          .slice(0, Math.max(parent.statements.indexOf(child as ts.Statement), 0))
+          .some(
+            (statement) =>
+              ts.isIfStatement(statement) &&
+              !statement.elseStatement &&
+              exits(statement.thenStatement) &&
+              present(statement.expression, false),
+          )
       )
         return true;
     }

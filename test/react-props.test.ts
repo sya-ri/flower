@@ -935,3 +935,124 @@ export function Screen() { return <Button onPress={audit} />; }
     evidence("view.tsx").join(),
   );
 });
+
+test("callers that omit an optional prop supply no value to guarded calls in class and wrapped components", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": `import React from "react";
+import { connect } from "react-redux";
+function resize(open: boolean) { return open; }
+type Props = { size?: number; onResize?: (open: boolean) => void };
+class Guarded extends React.Component<Props> {
+  toggle = () => { if (this.props.onResize && this.props.size) this.props.onResize(true); };
+  render() { return <button onClick={this.toggle} />; }
+}
+class Unguarded extends React.Component<Props> {
+  toggle = () => { this.props.onResize(true); };
+  render() { return <button onClick={this.toggle} />; }
+}
+class Mapped extends React.Component<Props> {
+  toggle = () => { if (this.props.onResize) this.props.onResize(true); };
+  render() { return <button onClick={this.toggle} />; }
+}
+const Connected = connect((state: { size: number }) => ({ size: state.size }))(Mapped);
+const withFrame = (Inner) => (props) => <Inner {...props} frame={1} />;
+class Framed extends React.Component<Props> {
+  componentDidMount() { const { onResize } = this.props; if (onResize) onResize(false); }
+  render() { return null; }
+}
+const Outer = withFrame(Framed);
+class Early extends React.Component<Props> {
+  toggle = () => { if (!this.props.onResize) return; this.props.onResize(true); };
+  render() { return <button onClick={this.toggle} />; }
+}
+class Defaults extends React.Component<Props> {
+  static defaultProps = { size: 1 };
+  toggle = () => { if (this.props.onResize) this.props.onResize(true); };
+  render() { return <button onClick={this.toggle} />; }
+}
+class Supplied extends React.Component<Props> {
+  static defaultProps = { onResize: undefined };
+  toggle = () => { if (this.props.onResize) this.props.onResize(true); };
+  render() { return <button onClick={this.toggle} />; }
+}
+export class Screen extends React.Component {
+  handleResize = (open: boolean) => { resize(open); };
+  render() {
+    return (
+      <>
+        <Guarded onResize={this.handleResize} />
+        <Guarded />
+        <Unguarded onResize={this.handleResize} />
+        <Unguarded />
+        <Connected onResize={this.handleResize} />
+        <Connected />
+        <Outer />
+        <Early onResize={this.handleResize} />
+        <Early />
+        <Defaults onResize={this.handleResize} />
+        <Defaults />
+        <Supplied onResize={this.handleResize} />
+        <Supplied />
+      </>
+    );
+  }
+}
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  const lines = snapshot.unresolved.map((item) => item.line);
+  for (const line of [6, 14, 20, 25, 30]) assert.ok(!lines.includes(line), `line ${line}`);
+  // An unguarded call, or a default the class supplies, may still run without a known callback.
+  for (const line of [10, 35]) assert.ok(lines.includes(line), `line ${line}`);
+  const handler = snapshot.nodes.find((node) => node.label === "handleResize")!;
+  for (const line of [6, 14])
+    assert.ok(
+      snapshot.edges.some((edge) => edge.line === line && edge.to === handler.id) ||
+        snapshot.edges.some(
+          (edge) =>
+            edge.line === line &&
+            snapshot.edges.some((next) => next.from === edge.to && next.to === handler.id),
+        ),
+      `line ${line}`,
+    );
+});
+
+test("connect state mappers, including memoized selectors, supply the functions components call", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": `import React from "react";
+import { connect } from "react-redux";
+import { createSelector } from "reselect";
+function describe(label: string) { return label; }
+const popup = (title: string) => (onOpen: () => void) => ({ title: describe(title), onOpen });
+const selector = createSelector([(state: { title: string }) => state.title], (title) => ({
+  popup: popup(title),
+}));
+class Memoized extends React.Component<{ popup: ReturnType<typeof popup> }> {
+  render() { return <h1>{this.props.popup(() => 1).title}</h1>; }
+}
+class Plain extends React.Component<{ popup: ReturnType<typeof popup> }> {
+  render() { const { title } = this.props.popup(() => 2); return <h2>{title}</h2>; }
+}
+const First = connect(selector)(Memoized);
+const Second = connect((state: { title: string }) => ({ popup: popup(state.title) }))(Plain);
+export function Screen() { return <><First /><Second /></>; }
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  assert.deepEqual(
+    snapshot.unresolved.filter((item) => /popup/.test(item.expression)).map((item) => item.line),
+    [],
+  );
+  const screen = snapshot.nodes.find((node) => node.label === "Screen")!;
+  assert.ok(
+    snapshot.nodes.some(
+      (node) => node.label === "describe" && trace(snapshot, screen.id, "down").nodes.has(node.id),
+    ),
+  );
+});
