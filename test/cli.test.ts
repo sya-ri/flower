@@ -263,6 +263,8 @@ test("explore finds loop call sites with bounded source paths and caller-specifi
   const guarded = JSON.parse((await cli("inspect", file, "--condition", "flag")).stdout);
   assert.deepEqual([guarded.format, guarded.total], ["flower-conditions", 0]);
   await assert.rejects(cli("inspect", file, "--limit", "1"), /need --condition/);
+  const reached = JSON.parse((await cli("inspect", file, "--reachability")).stdout);
+  assert.equal(reached.format, "flower-reachability");
 });
 
 test("the same CLI discovers Python tests and explores synchronous call evidence", async (t) => {

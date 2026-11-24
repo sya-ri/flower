@@ -48,6 +48,7 @@ function argumentsFor(args: string[]) {
     "help",
     "unresolved",
     "contracts",
+    "reachability",
     "in-loop",
     "awaited",
     "progress",
