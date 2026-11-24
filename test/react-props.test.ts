@@ -904,3 +904,34 @@ export function Card(props: { wide: boolean }) { return props.wide && <Badge />;
     ["rendered", ["short-circuit-&&"]],
   );
 });
+
+test("values supplied through parameters outside React code keep framework-neutral evidence", async (t) => {
+  const root = await sourceWorkspace({
+    "server.ts": `function audit() { return 1; }
+const wrap = (handler: () => number) => () => handler();
+export const route = wrap(audit);
+`,
+    "view.tsx": `function audit() { return 1; }
+function Button(props: { onPress: () => number }) { props.onPress(); return null; }
+export function Screen() { return <Button onPress={audit} />; }
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules, jsxRules], jsxExtensions)],
+  });
+  /** Evidence names of the callback edges in one file. */
+  const evidence = (file: string) =>
+    [...new Set(snapshot.edges.filter((edge) => edge.file === file).map((edge) => edge.evidence))]
+      .filter((name) => /input|prop/.test(name))
+      .sort();
+  assert.ok(evidence("server.ts").length > 0);
+  assert.ok(
+    evidence("server.ts").every((name) => name.startsWith("source-")),
+    evidence("server.ts").join(),
+  );
+  assert.ok(
+    evidence("view.tsx").every((name) => name.startsWith("react-")),
+    evidence("view.tsx").join(),
+  );
+});

@@ -110,6 +110,35 @@ export function classComponentTarget(
 }
 
 /**
+ * Files that import React or hold JSX, where supplied values are component props.
+ */
+const reactFiles = new WeakMap<ts.SourceFile, boolean>();
+
+/**
+ * Evidence for a value supplied through a parameter: React prop evidence in React code, and a
+ * framework-neutral name elsewhere, such as in server middleware.
+ */
+function inputEvidence(node: ts.Node, evidence: string): string {
+  const file = node.getSourceFile();
+  let react = reactFiles.get(file);
+  if (react === undefined) {
+    react =
+      /\.[cm]?[jt]sx$/.test(file.fileName) ||
+      file.statements.some(
+        (statement) =>
+          ts.isImportDeclaration(statement) &&
+          ts.isStringLiteral(statement.moduleSpecifier) &&
+          /^react(-dom|-native)?(\/|$)/.test(statement.moduleSpecifier.text),
+      );
+    reactFiles.set(file, react);
+  }
+  if (react) return evidence;
+  return evidence === "react-callback-input"
+    ? "source-callback-input"
+    : evidence.replace(/^react-prop-/, "source-input-");
+}
+
+/**
  * Match callback props to captured component usages, retaining uncertainty for opaque overrides.
  */
 export function reactProps(
@@ -745,7 +774,7 @@ export function reactProps(
             occurrence,
             flow.target.properties?.valueAbsent ? "reference" : "callback",
             "inferred",
-            evidence,
+            inputEvidence(call, evidence),
           );
           continue;
         }
@@ -758,7 +787,14 @@ export function reactProps(
             callOwnerId: owner.id,
           },
         });
-        c.addEdge(owner, input, occurrence, "reference", "inferred", "react-callback-input");
+        c.addEdge(
+          owner,
+          input,
+          occurrence,
+          "reference",
+          "inferred",
+          inputEvidence(call, "react-callback-input"),
+        );
         const origin = c.location(flow.origin);
         const binding = c.addNode("function", `${expressionLabel(value)} bound callback`, value, {
           id: `react-binding:${input.id}:${origin.file}:${origin.line}:${origin.column}:${flow.target.id}`,
@@ -778,7 +814,7 @@ export function reactProps(
           flow.origin,
           "reference",
           "inferred",
-          "react-prop-binding",
+          inputEvidence(flow.origin, "react-prop-binding"),
         );
         c.addEdge(
           binding,
@@ -786,7 +822,7 @@ export function reactProps(
           occurrence,
           flow.target.properties?.valueAbsent ? "reference" : "callback",
           "inferred",
-          evidence,
+          inputEvidence(call, evidence),
         );
       }
       return true;
@@ -887,7 +923,7 @@ export function reactProps(
             argument,
             "reference",
             "inferred",
-            "react-prop-argument",
+            inputEvidence(node, "react-prop-argument"),
           );
       }
       return true;
