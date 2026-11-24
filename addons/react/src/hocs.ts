@@ -790,22 +790,25 @@ export function reactHocs(c: TypeScriptContext) {
   function registerRoute(site: ts.JsxOpeningElement | ts.JsxSelfClosingElement) {
     const component = attribute(site, "component");
     if (component) {
-      const wrapped = describe(component);
-      if (!wrapped) return;
-      const earlier = inputs.get(wrapped.component) ?? [];
-      const wrapper = wrapped.chain[0]?.origin;
-      const candidates =
-        wrapper && !callersOf(wrapper, wrapped.component).length
-          ? earlier.filter((chain) => chain[0].origin !== wrapper)
-          : earlier;
-      inputs.set(wrapped.component, [
-        ...candidates,
-        [{ kind: "withRouter", origin: site }, ...wrapped.chain],
-      ]);
-      const target = classComponentTarget(c, wrapped.component) ?? c.target(wrapped.component);
-      if (target) {
-        c.addEdge(c.owner(site), target, site, "reference", "inferred", "react-router-component");
-        routes.set(site, [...(routes.get(site) ?? []), target]);
+      // A route table read in a callback renders each entry's component.
+      const rendered = renderedComponents(component);
+      if (!rendered.length) return;
+      for (const wrapped of rendered) {
+        const earlier = inputs.get(wrapped.component) ?? [];
+        const wrapper = wrapped.chain[0]?.origin;
+        const candidates =
+          wrapper && !callersOf(wrapper, wrapped.component).length
+            ? earlier.filter((chain) => chain[0].origin !== wrapper)
+            : earlier;
+        inputs.set(wrapped.component, [
+          ...candidates,
+          [{ kind: "withRouter", origin: site }, ...wrapped.chain],
+        ]);
+        const target = classComponentTarget(c, wrapped.component) ?? c.target(wrapped.component);
+        if (target) {
+          c.addEdge(c.owner(site), target, site, "reference", "inferred", "react-router-component");
+          routes.set(site, [...(routes.get(site) ?? []), target]);
+        }
       }
       routerInputs(site);
       return;
@@ -864,15 +867,16 @@ export function reactHocs(c: TypeScriptContext) {
       !ts.isObjectBindingPattern(binding.parent)
     )
       return;
-    const container = binding.parent.parent;
+    const owner = binding.parent.parent;
     const key = binding.propertyName ?? binding.name;
-    if (
-      !ts.isVariableDeclaration(container) ||
-      !container.initializer ||
-      (!ts.isIdentifier(key) && !ts.isStringLiteralLike(key))
-    )
-      return;
-    const entries = c.values(container.initializer);
+    // A callback parameter such as `({ component }) => …` receives each entry it is called with.
+    const container = ts.isVariableDeclaration(owner)
+      ? owner.initializer
+      : ts.isParameter(owner)
+        ? owner
+        : undefined;
+    if (!container || (!ts.isIdentifier(key) && !ts.isStringLiteralLike(key))) return;
+    const entries = c.values(container);
     const members = entries?.map((entry) => {
       if (entry.absent || !ts.isObjectLiteralExpression(entry.node)) return;
       const member = entry.node.properties.find(

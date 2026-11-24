@@ -271,10 +271,11 @@ export function reactNavigation(
   }
 
   /**
-   * Route table entries a route path is read from, such as `route.path` or `{ path } = route`.
+   * Route table entries a route path is read from, such as `route.path`, `{ path } = route`, or a
+   * callback parameter `({ path }) => …`.
    */
   function entries(path: ts.Expression): RouteTable | undefined {
-    let container: ts.Expression | undefined;
+    let container: ts.Node | undefined;
     let key: string | undefined;
     if (ts.isPropertyAccessExpression(path)) {
       container = path.expression;
@@ -285,11 +286,14 @@ export function reactNavigation(
         binding &&
         ts.isBindingElement(binding) &&
         !binding.dotDotDotToken &&
-        ts.isObjectBindingPattern(binding.parent) &&
-        ts.isVariableDeclaration(binding.parent.parent) &&
-        binding.parent.parent.initializer
+        ts.isObjectBindingPattern(binding.parent)
       ) {
-        container = binding.parent.parent.initializer;
+        const owner = binding.parent.parent;
+        container = ts.isVariableDeclaration(owner)
+          ? owner.initializer
+          : ts.isParameter(owner)
+            ? owner
+            : undefined;
         key = (binding.propertyName ?? binding.name).getText();
       }
     }
@@ -328,9 +332,12 @@ export function reactNavigation(
       // A route table entry pairs its path with the component listed beside it.
       const table = entries(path);
       if (table) {
+        // The component is read from the same entry, under the key the route's component reads.
+        const rendered = attribute(site, "component");
+        const componentKey = (rendered && entries(rendered)?.key) ?? "component";
         for (const entry of table.objects) {
           const value = property(entry, table.key);
-          const listed = property(entry, "component");
+          const listed = property(entry, componentKey);
           const target = listed && component(listed);
           for (const found of (value && paths(value)) ?? [])
             screen(found, site, target ? [target] : []);

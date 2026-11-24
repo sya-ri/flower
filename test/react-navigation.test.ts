@@ -323,3 +323,40 @@ export function App() {
     ["/orders Orders", "/orders/:id Detail"],
   );
 });
+
+test("route tables read by callback parameters pair each path with the component beside it", async (t) => {
+  const root = await sourceWorkspace({
+    "app.tsx": `import React from "react";
+import { Route, Switch } from "react-router-dom";
+function Home() { return null; }
+function Cart() { return null; }
+function Help() { return null; }
+const routes = [{ path: "/", component: Home }, { path: "/cart", component: Cart }];
+const pages = [{ url: "/help", page: Help }];
+export function App() {
+  return (
+    <Switch>
+      {routes.map(({ path, component }) => <Route key={path} path={path} component={component} />)}
+      {pages.map(({ url, page: View }) => <Route key={url} path={url} component={View} />)}
+    </Switch>
+  );
+}
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules], [".tsx"])],
+  });
+  /**
+   * Label of a node by identity.
+   */
+  const label = (id: string) => snapshot.nodes.find((node) => node.id === id)?.label;
+  assert.deepEqual(
+    snapshot.edges
+      .filter((edge) => edge.evidence === "react-router-screen")
+      .map((edge) => `${label(edge.from)} ${label(edge.to)}`)
+      .sort(),
+    ["/ Home", "/cart Cart", "/help Help"],
+  );
+  assert.deepEqual(snapshot.unresolved, []);
+});
