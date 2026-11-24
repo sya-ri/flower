@@ -276,3 +276,50 @@ export function App() { return <Route path="/coupons" component={Coupons} />; }
     [],
   );
 });
+
+test("route components reach their screens through Redux compose and wrappers that render them without props", async (t) => {
+  const root = await sourceWorkspace({
+    "app.tsx": `import React from "react";
+import { Route } from "react-router-dom";
+import { compose } from "redux";
+import { connect } from "react-redux";
+const frame = (Page: any) => (props: any) => <Page {...props} />;
+const guard = (Page: any, message: string) => (props: any) => <Page {...props} title={message} />;
+function NotFound() { return null; }
+function missing(Page: any, strict: boolean) {
+  const Framed = strict ? frame(Page) : guard(Page, "x");
+  class Missing extends React.Component<{ gone: boolean }> {
+    render() { return this.props.gone ? <NotFound /> : <Framed />; }
+  }
+  return connect((state: any) => ({ gone: state.gone }))(Missing);
+}
+function Orders(props: { title?: string; gone?: boolean }) { return null; }
+const OrdersPage = compose(frame, (Page: any) => guard(Page, "orders"), connect(() => ({})))(Orders);
+function Detail(props: { gone?: boolean }) { return null; }
+const DetailPage = missing(Detail, true);
+export function App() {
+  return (
+    <>
+      <Route path="/orders" component={OrdersPage} />
+      <Route path="/orders/:id" component={DetailPage} />
+    </>
+  );
+}
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules], [".tsx"])],
+  });
+  /**
+   * Label of a node by identity.
+   */
+  const label = (id: string) => snapshot.nodes.find((node) => node.id === id)?.label;
+  assert.deepEqual(
+    snapshot.edges
+      .filter((edge) => edge.evidence === "react-router-screen")
+      .map((edge) => `${label(edge.from)} ${label(edge.to)}`)
+      .sort(),
+    ["/orders Orders", "/orders/:id Detail"],
+  );
+});

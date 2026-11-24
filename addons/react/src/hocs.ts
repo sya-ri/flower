@@ -21,6 +21,12 @@ interface Injection {
   kind: "connect" | "withRouter" | "attributes";
 
   /**
+   * The element does not spread its wrapper's props, so a prop it does not set is not supplied by
+   * any outer wrapper or caller.
+   */
+  closed?: boolean;
+
+  /**
    * Registration retained as the caller that supplied the prop.
    */
   origin: NonNullable<ReactTarget["origin"]>;
@@ -167,27 +173,30 @@ export function reactHocs(c: TypeScriptContext) {
       const described = choices.map((choice) => describe(choice, new Set(seen)));
       const [first] = described;
       if (!first || !described.every((item) => item?.component === first.component)) return;
-      let shared = first.chain.length;
-      for (const { chain } of described as WrappedComponent[])
-        for (let index = 1; index <= shared; index++) {
-          const [mine, theirs] = [chain.at(-index), first.chain.at(-index)];
-          if (!mine || mine.origin !== theirs!.origin || mine.kind !== theirs!.kind) {
-            shared = index - 1;
-            break;
-          }
-        }
-      return { component: first.component, chain: first.chain.slice(first.chain.length - shared) };
+      return {
+        component: first.component,
+        chain: sharedChain(described.map((item) => item!.chain)),
+      };
     }
     if (ts.isCallExpression(node) && node.arguments.length === 1) {
       const wrapper = injection(node.expression, node);
+      // Redux compose applies connectors and source higher-order components that forward their
+      // first input alike, from the outermost to the innermost.
       const compose =
-        ts.isCallExpression(node.expression) && api(node.expression.expression, "redux", "compose")
-          ? node.expression.arguments.map((argument) => injection(argument, node))
+        ts.isCallExpression(node.expression) &&
+        api(node.expression.expression, "redux", "compose") &&
+        !node.expression.arguments.some(ts.isSpreadElement)
+          ? node.expression.arguments.map((argument) => {
+              const injected = injection(argument, node);
+              if (injected) return [injected];
+              const forwarded = forwarding(argument, new Set(seen));
+              return forwarded?.parameter === 0 ? forwarded.chain : undefined;
+            })
           : undefined;
       const chain = wrapper
         ? [wrapper]
         : compose?.length && compose.every((item) => item)
-          ? (compose as Injection[])
+          ? compose.flatMap((item) => item!)
           : undefined;
       const wrapped = chain && describe(node.arguments[0], seen);
       if (wrapped) {
@@ -351,7 +360,26 @@ export function reactHocs(c: TypeScriptContext) {
     const props = componentProps(component);
     if (!ts.isClassLike(component) && !props) return;
     let rendered: Forwarding | undefined;
+    // An input rendered without the component's props, such as `<Page />` or an alias of the
+    // input inside other wrappers, still renders that input with only the props it sets.
+    let closed: Forwarding | undefined;
     walk(component, (node) => {
+      if (
+        !rendered &&
+        !closed &&
+        (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) &&
+        !node.attributes.properties.some(
+          (attribute) =>
+            ts.isJsxSpreadAttribute(attribute) && spreadsProps(attribute, component, props),
+        )
+      ) {
+        const tag = renderedTag(node.tagName, input);
+        if (tag)
+          closed = {
+            parameter: tag.parameter,
+            chain: [{ kind: "attributes", origin: node, closed: true }, ...tag.chain],
+          };
+      }
       if (rendered || !ts.isJsxSpreadAttribute(node) || !spreadsProps(node, component, props))
         return;
       const element = node.parent.parent;
@@ -379,7 +407,69 @@ export function reactHocs(c: TypeScriptContext) {
         ],
       };
     });
-    return rendered;
+    return rendered ?? closed;
+  }
+
+  /**
+   * The factory input a JSX tag renders: the input itself, a const holding it, a wrapper applied to
+   * it, or a conditional whose choices all render it.
+   */
+  function renderedTag(
+    tag: ts.Node,
+    input: (node: ts.Node) => number,
+    seen = new Set<ts.Node>(),
+  ): Forwarding | undefined {
+    if (seen.has(tag)) return;
+    seen.add(tag);
+    while (ts.isParenthesizedExpression(tag) || ts.isAsExpression(tag)) tag = tag.expression;
+    const parameter = input(tag);
+    if (parameter >= 0) return { parameter, chain: [] };
+    if (ts.isConditionalExpression(tag)) {
+      const choices = [tag.whenTrue, tag.whenFalse].map((choice) =>
+        renderedTag(choice, input, seen),
+      );
+      const [first] = choices;
+      if (!first || !choices.every((item) => item?.parameter === first.parameter)) return;
+      return { parameter: first.parameter, chain: sharedChain(choices.map((item) => item!.chain)) };
+    }
+    if (ts.isCallExpression(tag) && tag.arguments.length) {
+      const injected = tag.arguments.length === 1 ? injection(tag.expression, tag) : undefined;
+      const forwarded = injected ? undefined : forwarding(tag.expression);
+      const argument = tag.arguments[injected ? 0 : (forwarded?.parameter ?? -1)];
+      const inner = argument && renderedTag(argument, input, seen);
+      if (inner && (injected || forwarded))
+        return {
+          parameter: inner.parameter,
+          chain: [...(injected ? [injected] : forwarded!.chain), ...inner.chain],
+        };
+      return;
+    }
+    const declaration = ts.isIdentifier(tag) ? c.declaration(tag) : undefined;
+    if (
+      declaration &&
+      ts.isVariableDeclaration(declaration) &&
+      declaration.initializer &&
+      ts.isVariableDeclarationList(declaration.parent) &&
+      declaration.parent.flags & ts.NodeFlags.Const
+    )
+      return renderedTag(declaration.initializer, input, seen);
+  }
+
+  /**
+   * The inner wrappers every chain ends with, which apply whichever choice runs.
+   */
+  function sharedChain(chains: readonly Injection[][]): Injection[] {
+    const [first] = chains;
+    let shared = first.length;
+    for (const chain of chains)
+      for (let index = 1; index <= shared; index++) {
+        const [mine, theirs] = [chain.at(-index), first.at(-index)];
+        if (!mine || mine.origin !== theirs!.origin || mine.kind !== theirs!.kind) {
+          shared = index - 1;
+          break;
+        }
+      }
+    return first.slice(first.length - shared);
   }
 
   /**
@@ -439,7 +529,7 @@ export function reactHocs(c: TypeScriptContext) {
    * compose() with no factory returns its input unchanged.
    */
   function composition(call: ts.CallExpression, seen: Set<ts.Node>): Forwarding | undefined {
-    const order = composer(call.expression);
+    const order = api(call.expression, "redux", "compose") ? "compose" : composer(call.expression);
     if (!order || call.arguments.some(ts.isSpreadElement)) return;
     const parts = call.arguments.map((argument) => forwarding(argument, new Set(seen)));
     if (!parts.every((part) => part?.parameter === 0)) return;
@@ -959,6 +1049,7 @@ export function reactHocs(c: TypeScriptContext) {
               continue;
             const [key, ...rest] = path;
             const value = attribute(wrapper.origin, key);
+            if (!value && wrapper.closed) return;
             if (!value) continue;
             const supplied = members(value, rest);
             if (!supplied?.length) return;
