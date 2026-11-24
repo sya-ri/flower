@@ -402,3 +402,47 @@ function load(name: string) { return fetch("https://data.example/" + name); }
   const callers = trace(snapshot, node("listUsers").id, "up").nodes;
   assert.ok(!callers.has(node("GET /orders").id));
 });
+
+test("Express handlers chosen by a conditional and chained Response calls keep their roles", async (t) => {
+  const root = await sourceWorkspace({
+    "middleware.ts": `export default (strict: boolean) =>
+  strict
+    ? (req, res, next) => { res.setHeader("x-mode", "strict"); next(); }
+    : (req, res, next) => { next(); };
+export const deny = (req, res, next) => (req.get("x-key") ? next() : res.status(403).json({}));
+`,
+    "main.ts": `import express from "express";
+import mode, { deny } from "./middleware";
+const app = express();
+app.get("/items", mode(true), deny, function list(req, res) { res.status(200).type("json").send("[]"); });
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter([expressRules])] });
+  assert.deepEqual(
+    snapshot.unresolved.map((row) => `${row.line}:${row.expression}`),
+    [],
+  );
+  /** Labels of the handlers a next() call in this file and line hands off to. */
+  const following = (file: string, line: number) =>
+    snapshot.edges
+      .filter(
+        (edge) =>
+          edge.evidence === "express-next-registration-order" &&
+          edge.file === file &&
+          edge.line === line,
+      )
+      .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)!.label);
+  assert.deepEqual(following("middleware.ts", 3), ["deny"]);
+  assert.deepEqual(following("middleware.ts", 4), ["deny"]);
+  assert.deepEqual(following("middleware.ts", 5), ["list"]);
+  for (const label of [
+    "express::Response.json",
+    "express::Response.type",
+    "express::Response.send",
+  ])
+    assert.ok(
+      snapshot.nodes.some((node) => node.label === label),
+      label,
+    );
+});

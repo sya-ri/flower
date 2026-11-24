@@ -62,6 +62,29 @@ const runtimeMethods = {
 };
 
 /**
+ * Response methods that return the same Response, so calls can be chained, as in
+ * `res.status(404).json(body)`.
+ */
+const chainedResponseMethods = new Set([
+  "append",
+  "attachment",
+  "clearCookie",
+  "cookie",
+  "format",
+  "header",
+  "json",
+  "jsonp",
+  "links",
+  "location",
+  "send",
+  "sendStatus",
+  "set",
+  "status",
+  "type",
+  "vary",
+]);
+
+/**
  * A route builder retains its registration path while chaining handler methods.
  */
 interface Router {
@@ -207,14 +230,21 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
   }
 
   /**
-   * Retain the registered signature and the source implementation for each local handler.
+   * Retain the registered signatures and the source implementations for each local handler,
+   * including every handler a conditional or a factory may choose.
    */
-  function handlerSignature(
+  function handlerSignatures(
     input: ts.Expression,
     seen = new Set<ts.Node>(),
-  ): ts.SignatureDeclaration | undefined {
-    if (seen.has(input)) return;
+  ): ts.SignatureDeclaration[] {
+    if (seen.has(input)) return [];
     seen.add(input);
+    if (ts.isParenthesizedExpression(input)) return handlerSignatures(input.expression, seen);
+    if (ts.isConditionalExpression(input))
+      return [
+        ...handlerSignatures(input.whenTrue, seen),
+        ...handlerSignatures(input.whenFalse, seen),
+      ];
     const declaration = c.declaration(input) ?? input;
     if (
       ts.isArrowFunction(declaration) ||
@@ -222,16 +252,17 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
       ts.isFunctionDeclaration(declaration) ||
       ts.isMethodDeclaration(declaration)
     )
-      return declaration;
+      return [declaration];
     if (
       (ts.isVariableDeclaration(declaration) || ts.isPropertyAssignment(declaration)) &&
       declaration.initializer
     )
-      return handlerSignature(declaration.initializer, seen);
-    if (ts.isCallExpression(input)) {
-      const returned = completeFactoryReturns(factoryImplementation(input.expression));
-      if (returned?.length === 1) return handlerSignature(returned[0], seen);
-    }
+      return handlerSignatures(declaration.initializer, seen);
+    if (ts.isCallExpression(input))
+      return (completeFactoryReturns(factoryImplementation(input.expression)) ?? []).flatMap(
+        (returned) => handlerSignatures(returned, seen),
+      );
+    return [];
   }
 
   /**
@@ -275,36 +306,56 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
   }
 
   /**
+   * The handler input a receiver holds, including a Response returned by a chained method call.
+   */
+  function receiverRole(receiver: ts.Expression): HandlerInput | undefined {
+    if (ts.isParenthesizedExpression(receiver)) return receiverRole(receiver.expression);
+    if (
+      ts.isCallExpression(receiver) &&
+      ts.isPropertyAccessExpression(receiver.expression) &&
+      chainedResponseMethods.has(receiver.expression.name.text)
+    ) {
+      const chained = receiverRole(receiver.expression.expression);
+      return chained?.role === "Response" ? chained : undefined;
+    }
+    const binding = c.binding(receiver);
+    return binding && forwardedRole(binding);
+  }
+
+  /**
    * A normal next() can continue to the next non-error handler in this registration chain.
    */
   function rememberChain(handlers: readonly ts.Expression[]) {
+    // Each position holds the handlers it may run; a conditional registers either of two.
     const chain = handlers
       .flatMap((entry) => sequence(entry))
-      .map((handler) => {
-        const signature = handler && handlerSignature(handler);
-        const shortened = signature?.parameters.findIndex(
-          (parameter) => parameter.initializer || parameter.dotDotDotToken,
-        );
-        const arity =
-          shortened !== undefined && shortened >= 0 ? shortened : signature?.parameters.length;
-        return { signature, error: arity === 4, target: signature && c.target(signature) };
-      });
-    for (const [index, { signature, error }] of chain.entries()) {
-      if (!signature) continue;
-      const offset = error ? 1 : 0;
-      const [request, response, next] = signature.parameters.slice(offset);
-      if (request) runtimeParameters.set(request, "Request");
-      if (response) runtimeParameters.set(response, "Response");
-      if (!next) continue;
-      runtimeParameters.set(next, "NextFunction");
-      if (offset) continue;
-      const following = chain.slice(index + 1).find((item) => !item.error)?.target;
-      if (following && following.id !== chain[index].target?.id) {
+      .map((handler) =>
+        (handler ? handlerSignatures(handler) : []).map((signature) => {
+          const shortened = signature.parameters.findIndex(
+            (parameter) => parameter.initializer || parameter.dotDotDotToken,
+          );
+          const arity = shortened >= 0 ? shortened : signature.parameters.length;
+          return { signature, error: arity === 4, target: c.target(signature) };
+        }),
+      );
+    for (const [index, alternatives] of chain.entries())
+      for (const { signature, error, target } of alternatives) {
+        const offset = error ? 1 : 0;
+        const [request, response, next] = signature.parameters.slice(offset);
+        if (request) runtimeParameters.set(request, "Request");
+        if (response) runtimeParameters.set(response, "Response");
+        if (!next) continue;
+        runtimeParameters.set(next, "NextFunction");
+        if (offset) continue;
+        const following = chain
+          .slice(index + 1)
+          .find((items) => items.some((item) => !item.error))
+          ?.filter((item) => !item.error && item.target && item.target.id !== target?.id);
+        if (!following?.length) continue;
         const targets = nextHandlers.get(next) ?? new Set();
-        targets.add(following);
+        for (const item of following) targets.add(item.target!);
         nextHandlers.set(next, targets);
       }
-    }
   }
 
   /**
@@ -349,11 +400,11 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
   function passesRoute(handlers: readonly ts.Expression[]): boolean {
     return handlers
       .flatMap((entry) => sequence(entry))
-      .some((handler) => {
-        const signature = handler && handlerSignature(handler);
-        const next = signature?.parameters[2];
-        const body = signature && "body" in signature ? signature.body : undefined;
-        if (!body || !next || signature!.parameters.length > 3) return false;
+      .flatMap((handler) => (handler ? handlerSignatures(handler) : []))
+      .some((signature) => {
+        const next = signature.parameters[2];
+        const body = "body" in signature ? signature.body : undefined;
+        if (!body || !next || signature.parameters.length > 3) return false;
         let found = false;
         walk(body, (node) => {
           if (
@@ -726,8 +777,7 @@ export function expressRules(c: TypeScriptContext): TypeScriptRule {
       )
         return true;
       const receiver = ts.isPropertyAccessExpression(access) ? access.expression : access;
-      const binding = c.binding(receiver);
-      const supplied = binding && forwardedRole(binding);
+      const supplied = receiverRole(receiver);
       if (!supplied) return;
       const { role, roots } = supplied;
       const method = ts.isPropertyAccessExpression(access) ? access.name.text : undefined;
