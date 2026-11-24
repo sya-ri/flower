@@ -1,5 +1,6 @@
 import ts from "typescript";
-import { invocationEvidence } from "./invocation.ts";
+import { invocationEvidence, type MemberSelection } from "./invocation.ts";
+import { factoryReturns } from "./rules.ts";
 export { invocationEvidence } from "./invocation.ts";
 export { storeContractRules } from "./stores.ts";
 import { workspaceModules } from "./modules.ts";
@@ -21,6 +22,7 @@ import {
   edgeId,
   nodeId,
   type GraphEdge,
+  type Invocation,
   type GraphNode,
   type NodeKind,
 } from "flower-code-analysis";
@@ -1293,6 +1295,11 @@ export function createTypeScriptAdapter(
       };
 
       /**
+       * Source occurrences of edges whose invocation evidence is read once value flow is available.
+       */
+      const occurrences = new Map<GraphEdge, ts.Node>();
+
+      /**
        * Retain full call-site ranges so multiple occurrences on the same line stay distinct.
        */
       const addEdge: TypeScriptContext["addEdge"] = (
@@ -1312,14 +1319,12 @@ export function createTypeScriptAdapter(
           evidence,
           protocol: protocol ?? (to.endpoint?.protocol === kind ? kind : undefined),
           executes: evidence === "typescript-symbol" ? true : undefined,
-          invocation:
-            ts.isCallExpression(node) || ts.isNewExpression(node)
-              ? invocationEvidence(node, location)
-              : undefined,
+          invocation: undefined as Invocation | undefined,
           ...location(node),
         };
         const result = { id: edgeId(edge), ...edge };
         fragment.edges.push(result);
+        occurrences.set(result, node);
         return result;
       };
       for (const file of parsed.values())
@@ -1878,6 +1883,106 @@ export function createTypeScriptAdapter(
       };
 
       /**
+       * Members of the object at `index` that the called helper returns under a condition on one of
+       * the call's arguments, such as `pick(flag)({ a, b })` with `(on) => (input) => on ? input.a :
+       * input.b`, mapped to that argument and the branch choosing each member.
+       */
+      function selectedMembers(
+        call: ts.CallExpression,
+        index: number,
+      ): Map<string, ReturnType<MemberSelection>> {
+        const chosen = new Map<string, ReturnType<MemberSelection>>();
+        /**
+         * The source function a callee names.
+         */
+        const implementation = (callee: ts.Expression) => {
+          const found = declaration(callee);
+          const value = found && ts.isVariableDeclaration(found) ? found.initializer : found;
+          return value &&
+            (ts.isArrowFunction(value) ||
+              ts.isFunctionExpression(value) ||
+              ts.isFunctionDeclaration(value))
+            ? value
+            : undefined;
+        };
+        const stages: [ts.SignatureDeclaration, readonly ts.Expression[]][] = [];
+        if (ts.isCallExpression(call.expression)) {
+          const outer = implementation(call.expression.expression);
+          const returned = outer && factoryReturns(outer);
+          const inner = returned?.length === 1 ? returned[0] : undefined;
+          if (!outer || !inner || (!ts.isArrowFunction(inner) && !ts.isFunctionExpression(inner)))
+            return chosen;
+          stages.push([outer, call.expression.arguments], [inner, call.arguments]);
+        } else {
+          const inner = implementation(call.expression);
+          if (!inner) return chosen;
+          stages.push([inner, call.arguments]);
+        }
+        const [inner] = stages.at(-1)!;
+        const input = inner.parameters[index];
+        if (!input || !ts.isIdentifier(input.name)) return chosen;
+        /**
+         * The call-site argument a helper parameter receives.
+         */
+        const supplied = (node: ts.Expression) => {
+          const binding = ts.isIdentifier(node) ? context.binding(node) : undefined;
+          for (const [signature, args] of stages) {
+            const position = signature.parameters.indexOf(binding as ts.ParameterDeclaration);
+            if (position >= 0) return args[position];
+          }
+        };
+        /**
+         * The member name of `input.member`, when the expression reads the object parameter.
+         */
+        const member = (node: ts.Expression) =>
+          ts.isPropertyAccessExpression(node) &&
+          ts.isIdentifier(node.expression) &&
+          context.binding(node.expression) === input
+            ? node.name.text
+            : undefined;
+        for (const value of factoryReturns(inner as ts.Declaration)) {
+          let returned = value;
+          while (ts.isParenthesizedExpression(returned) || ts.isAsExpression(returned))
+            returned = returned.expression;
+          if (!ts.isConditionalExpression(returned)) continue;
+          const test = supplied(returned.condition);
+          if (!test) continue;
+          const yes = member(returned.whenTrue);
+          const no = member(returned.whenFalse);
+          if (yes) chosen.set(yes, { test, branch: "then" });
+          if (no) chosen.set(no, { test, branch: "else" });
+        }
+        return chosen;
+      }
+
+      /**
+       * The values a conditional or logical expression may evaluate to, such as both functions of
+       * `ready ? load : skip` or `custom || fallback`.
+       */
+      function choices(node: ts.Expression): ts.Expression[] {
+        if (
+          ts.isParenthesizedExpression(node) ||
+          ts.isAsExpression(node) ||
+          ts.isNonNullExpression(node)
+        )
+          return choices(node.expression);
+        if (ts.isConditionalExpression(node))
+          return [...choices(node.whenTrue), ...choices(node.whenFalse)];
+        if (
+          ts.isBinaryExpression(node) &&
+          (node.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+            node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
+        )
+          return [...choices(node.left), ...choices(node.right)];
+        if (
+          ts.isBinaryExpression(node) &&
+          node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+        )
+          return choices(node.right);
+        return [node];
+      }
+
+      /**
        * Locate an untyped imported producer without mistaking an application parameter for a package.
        */
       function missingDependency(node: ts.Node, seen = new Set<ts.Node>()): string | undefined {
@@ -2061,11 +2166,13 @@ export function createTypeScriptAdapter(
               called = undefined;
             } else if (called)
               addEdge(owner(node), called, node, "call", "resolved", "typescript-symbol");
-            for (const argument of handled ? [] : (node.arguments ?? [])) {
-              const callback = target(argument);
-              if (callback)
-                addEdge(owner(node), callback, argument, "call", "inferred", "callback-reference");
-            }
+            // A function chosen by a conditional, such as `ready ? load : skip`, may be either.
+            for (const argument of handled ? [] : (node.arguments ?? []))
+              for (const choice of choices(argument)) {
+                const callback = target(choice);
+                if (callback)
+                  addEdge(owner(node), callback, choice, "call", "inferred", "callback-reference");
+              }
             if (!handled && !called) {
               const library =
                 !flows.runtimeMemberWrites(node.expression) && context.dependency(node.expression);
@@ -2258,9 +2365,55 @@ export function createTypeScriptAdapter(
           const span = location(node);
           calls.set(`${span.file}:${span.line}:${span.column}`, node);
         });
+      /**
+       * Values a guard's reference holds, so its conditions can name the flags behind a prop or a
+       * selector's result.
+       */
+      const origins = (node: ts.Expression) => {
+        // A predicate called by the guard is read through the function it names.
+        if (ts.isCallExpression(node.parent) && node.parent.expression === node) {
+          const called = context.declaration(node);
+          const implementation =
+            called && ts.isVariableDeclaration(called) ? called.initializer : called;
+          return implementation && ts.isFunctionLike(implementation) ? [implementation] : undefined;
+        }
+        // A const keeps the expression it was initialized with, even when its inputs are unknown.
+        const binding = ts.isIdentifier(node) ? context.binding(node) : undefined;
+        const initializer =
+          binding &&
+          ts.isVariableDeclaration(binding) &&
+          ts.isVariableDeclarationList(binding.parent) &&
+          binding.parent.flags & ts.NodeFlags.Const
+            ? binding.initializer
+            : undefined;
+        const values = flows
+          .resolve(node)
+          ?.filter((value) => !value.absent && value.node !== node)
+          .map((value) => value.node);
+        return initializer ? [initializer, ...(values ?? [])] : values;
+      };
+      const selections = new Map<ts.CallExpression, Map<string, ReturnType<MemberSelection>>>();
+      /**
+       * Members a helper returns by a condition on one of its arguments, read once per call.
+       */
+      const selection: MemberSelection = (object, member) => {
+        const call = object.parent;
+        if (!ts.isCallExpression(call)) return;
+        let chosen = selections.get(call);
+        if (!chosen) {
+          chosen = selectedMembers(call, call.arguments.indexOf(object));
+          selections.set(call, chosen);
+        }
+        return chosen.get(member);
+      };
+      for (const [edge, node] of occurrences) {
+        const invocation = invocationEvidence(node, location, origins, selection);
+        if (invocation) edge.invocation = invocation;
+        else delete edge.invocation;
+      }
       for (const request of fragment.requests) {
         const call = calls.get(`${request.file}:${request.line}:${request.column}`);
-        if (call) request.invocation = invocationEvidence(call, location);
+        if (call) request.invocation = invocationEvidence(call, location, origins, selection);
       }
       fragment.edges = [...new Map(fragment.edges.map((edge) => [edge.id, edge])).values()];
       return fragment;

@@ -887,3 +887,20 @@ export function page() { loadAll("a", ["b", "c"]); keep(["d"]); }
     assert.ok(trace(snapshot, owner.id, "down").nodes.has(load.id), caller);
   }
 });
+
+test("rendered JSX elements keep the guards around them", async (t) => {
+  const root = await sourceWorkspace({
+    "view.tsx": `function Badge() { return null; }
+export function Card(props: { wide: boolean }) { return props.wide && <Badge />; }
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules, jsxRules], jsxExtensions)],
+  });
+  const badge = snapshot.edges.find((edge) => edge.evidence === "jsx-component-reference")!;
+  assert.deepEqual(
+    [badge.invocation?.completion, badge.invocation?.conditions.map((item) => item.branch)],
+    ["rendered", ["short-circuit-&&"]],
+  );
+});

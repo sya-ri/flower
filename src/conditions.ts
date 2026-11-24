@@ -32,12 +32,14 @@ export interface ConditionOptions {
 const listed = 20;
 
 /**
- * A guard mentions the text in its tested expression or in a value it reads.
+ * A guard mentions the text in its tested expression, in a value it reads, or in a value that
+ * value was computed from.
  */
 export function mentions(guard: InvocationCondition, text: string): boolean {
   return (
     !!guard.expression?.includes(text) ||
-    !!guard.references?.some((reference) => reference.includes(text))
+    !!guard.references?.some((reference) => reference.includes(text)) ||
+    !!guard.sources?.some((source) => source.includes(text))
   );
 }
 

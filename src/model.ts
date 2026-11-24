@@ -495,7 +495,8 @@ export interface ExecutionContext extends SourceLocation {
  */
 export interface InvocationCondition extends SourceLocation {
   /**
-   * Branch alternative such as then, else, loop, or short-circuit-right.
+   * Branch alternative such as then, else, loop, short-circuit-&&, or after-exit for the code after
+   * an earlier `if (test) return;` that runs only when the test fails.
    */
   branch: string;
 
@@ -505,9 +506,35 @@ export interface InvocationCondition extends SourceLocation {
   expression?: string;
 
   /**
+   * The expression was longer than the recorded text, which ends with an ellipsis.
+   */
+  expressionTruncated?: boolean;
+
+  /**
    * Values the expression reads, written as in the source, such as `flags[Key.Name]` or `isEnabled`.
    */
   references?: string[];
+
+  /**
+   * Values the references hold, followed back through a few assignments, props, or the returns of
+   * a predicate, such as the flag a selector reads for a prop the guard tests.
+   */
+  sources?: string[];
+}
+
+/**
+ * Where an effect stands among the yields of its generator.
+ */
+export interface InvocationStep {
+  /**
+   * Zero-based position of the effect's `yield` among the generator's yields in source order.
+   */
+  yield: number;
+
+  /**
+   * Call combining several effects in that one yield, such as `all` or `race`.
+   */
+  combined?: string;
 }
 
 /**
@@ -523,6 +550,11 @@ export interface Invocation {
    * Lexical guards inside the containing function, excluding nested callback registration conditions.
    */
   conditions: InvocationCondition[];
+
+  /**
+   * Position of the effect among its generator's yields, when a `yield` makes the call.
+   */
+  step?: InvocationStep;
 }
 
 /**
@@ -847,9 +879,18 @@ export function parseSnapshot(value: unknown): Snapshot {
                 span(condition) &&
                 text(condition.branch) &&
                 (condition.expression === undefined || text(condition.expression)) &&
+                (condition.expressionTruncated === undefined ||
+                  typeof condition.expressionTruncated === "boolean") &&
                 (condition.references === undefined ||
-                  (Array.isArray(condition.references) && condition.references.every(text))),
-            ))) &&
+                  (Array.isArray(condition.references) && condition.references.every(text))) &&
+                (condition.sources === undefined ||
+                  (Array.isArray(condition.sources) && condition.sources.every(text))),
+            ) &&
+            (item.invocation.step === undefined ||
+              (record(item.invocation.step) &&
+                natural(item.invocation.step.yield) &&
+                (item.invocation.step.combined === undefined ||
+                  text(item.invocation.step.combined)))))) &&
         (item.protocol === undefined || text(item.protocol)) &&
         (item.supplied === undefined || validSuppliedInputs(item.supplied)),
     )

@@ -288,3 +288,139 @@ app.get("/styles", async function styles(req, res) {
   assert.equal(conditions(snapshot, { condition: "Keys.banner" }).total, 1);
   assert.throws(() => conditions(snapshot, { condition: " " }), /nonempty/);
 });
+
+test("invocations record passed functions, early exits, effect order, and the values guards come from", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `import { call, all } from "redux-saga/effects";
+const Keys = { fast: "fast", wide: "wide" } as const;
+function primary() { return 1; }
+function backup() { return 2; }
+function report() {}
+function run(task: () => number) { return task; }
+const select = (flags: Record<string, boolean>) => ({ fastEnabled: !!flags[Keys.fast] });
+const isWide = (flags: Record<string, boolean>) => flags[Keys.wide];
+export function* checkout(flags: Record<string, boolean>, ready: boolean) {
+  if (!ready) {
+    yield call(report);
+    return;
+  }
+  yield all([call(primary), call(backup)]);
+  const view = select(flags);
+  if (view.fastEnabled) yield call(run, primary);
+  if (isWide(flags)) run(ready ? primary : backup);
+}
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  /** Label of a node by identity. */
+  const label = (id: string) => snapshot.nodes.find((node) => node.id === id)?.label;
+  const passed = snapshot.edges
+    .filter((edge) => edge.evidence === "callback-reference")
+    .sort((a, b) => a.line - b.line || (a.column ?? 0) - (b.column ?? 0))
+    .map((edge) => [
+      edge.line,
+      label(edge.to),
+      edge.invocation?.conditions.map(
+        (condition) => `${condition.branch}:${condition.expression}:${condition.sources ?? ""}`,
+      ),
+      edge.invocation?.step && JSON.stringify(edge.invocation.step),
+    ]);
+  assert.deepEqual(passed, [
+    [11, "report", ["then:!ready:"], '{"yield":0}'],
+    [14, "primary", ["after-exit:!ready:"], '{"yield":1,"combined":"all"}'],
+    [14, "backup", ["after-exit:!ready:"], '{"yield":1,"combined":"all"}'],
+    [
+      16,
+      "run",
+      ["after-exit:!ready:", "then:view.fastEnabled:flags[Keys.fast],Keys.fast"],
+      '{"yield":2}',
+    ],
+    [
+      16,
+      "primary",
+      ["after-exit:!ready:", "then:view.fastEnabled:flags[Keys.fast],Keys.fast"],
+      '{"yield":2}',
+    ],
+    [
+      17,
+      "primary",
+      ["after-exit:!ready:", "then:isWide(flags):flags[Keys.wide],Keys.wide", "then:ready:"],
+      undefined,
+    ],
+    [
+      17,
+      "backup",
+      ["after-exit:!ready:", "then:isWide(flags):flags[Keys.wide],Keys.wide", "else:ready:"],
+      undefined,
+    ],
+  ]);
+  const wide = conditions(parseSnapshot(JSON.parse(JSON.stringify(snapshot))), {
+    condition: "Keys.wide",
+  });
+  assert.deepEqual(
+    wide.guards.map((guard) => [guard.line, guard.calls.map((call) => label(call.target.id))]),
+    [[17, ["run", "primary", "backup"]]],
+  );
+});
+
+test("a guard longer than the recorded text says it was shortened", async (t) => {
+  const long = Array.from({ length: 12 }, (_, index) => `flags.optionNumber${index}`).join(" && ");
+  const root = await sourceWorkspace({
+    "main.ts": `function send() {}
+export function run(flags: Record<string, boolean>) { if (${long}) send(); if (flags.short) send(); }`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  const guards = snapshot.edges
+    .filter((edge) => edge.invocation?.conditions.length)
+    .sort((a, b) => (a.column ?? 0) - (b.column ?? 0))
+    .map((edge) => edge.invocation!.conditions[0]);
+  assert.deepEqual(
+    guards.map((guard) => [guard.expression!.length, guard.expressionTruncated]),
+    [
+      [160, true],
+      [11, undefined],
+    ],
+  );
+  assert.ok(guards[0].expression!.endsWith("…"));
+});
+
+test("calls made for a member a helper picks by a flag carry that flag as their guard", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `const pick = (mocked: boolean) => (sources: { mock: number; live: number }) =>
+  mocked ? sources.mock : sources.live;
+const choose = (useCache: boolean, sources: { cached: number; fresh: number }) =>
+  useCache ? sources.cached : sources.fresh;
+function fake() { return 1; }
+function real() { return 2; }
+export function load(env: { mocks: { load: boolean } }) {
+  const isMocked = env.mocks.load;
+  pick(isMocked)({ mock: fake(), live: real() });
+  return choose(env.mocks.load, { cached: fake(), fresh: real() });
+}
+`,
+  });
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const snapshot = await analyze(root, { adapters: [createTypeScriptAdapter()] });
+  /** Label of a node by identity. */
+  const label = (id: string) => snapshot.nodes.find((node) => node.id === id)?.label;
+  assert.deepEqual(
+    snapshot.edges
+      .filter((edge) => ["fake", "real"].includes(label(edge.to)!))
+      .sort((a, b) => a.line - b.line || (a.column ?? 0) - (b.column ?? 0))
+      .map((edge) => [
+        edge.line,
+        label(edge.to),
+        edge.invocation?.conditions.map(
+          (condition) => `${condition.branch}:${condition.expression}:${condition.sources ?? ""}`,
+        ),
+      ]),
+    [
+      [9, "fake", ["then:isMocked:env.mocks.load"]],
+      [9, "real", ["else:isMocked:env.mocks.load"]],
+      [10, "fake", ["then:env.mocks.load:"]],
+      [10, "real", ["else:env.mocks.load:"]],
+    ],
+  );
+});
