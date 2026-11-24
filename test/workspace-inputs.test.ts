@@ -121,3 +121,28 @@ test("a configured source size limit admits large generated inputs and records t
   });
   assert.equal(snapshot.provenance?.selection.maxFileBytes, 4 * 1024 * 1024);
 });
+
+test("discoverProjects false keeps only the configured project roots", async (t) => {
+  const root = await sourceWorkspace({
+    "app/package.json": '{"name":"app"}',
+    "app/main.ts": "export function start() {}",
+    "notes/package.json": '{"name":"notes"}',
+    "notes/build.ts": "export function render() {}",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const adapters = [createTypeScriptAdapter()];
+  const projects = [{ root: "app", runtime: "node" }];
+  const discovered = await analyze(root, { config: { projects }, adapters });
+  assert.deepEqual(discovered.projects.map((project) => project.root).sort(), [
+    ".",
+    "app",
+    "notes",
+  ]);
+  const configured = await analyze(root, {
+    config: { projects, discoverProjects: false },
+    adapters,
+  });
+  assert.deepEqual(configured.projects.map((project) => project.root).sort(), [".", "app"]);
+  assert.equal(configured.nodes.find((node) => node.label === "render")?.projectId, "project:.");
+  assert.throws(() => parseConfig({ discoverProjects: "no" }), /Invalid FLOWer config/);
+});

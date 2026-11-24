@@ -118,6 +118,12 @@ export interface FlowerConfig {
   testPatterns?: string[];
 
   /**
+   * Add the project roots analyzers discover, such as package manifests, to the configured ones.
+   * False keeps only the configured projects; discovered sources still belong to the deepest one.
+   */
+  discoverProjects?: boolean;
+
+  /**
    * Explicit project roots and optional execution metadata.
    */
   projects?: {
@@ -244,6 +250,7 @@ export function parseConfig(input: unknown): FlowerConfig {
     (input.testPatterns !== undefined && !strings(input.testPatterns)) ||
     (input.includeFiles !== undefined && !strings(input.includeFiles)) ||
     (input.includeTests !== undefined && typeof input.includeTests !== "boolean") ||
+    (input.discoverProjects !== undefined && typeof input.discoverProjects !== "boolean") ||
     (input.maxFileBytes !== undefined &&
       (!Number.isSafeInteger(input.maxFileBytes) || (input.maxFileBytes as number) <= 0))
   )

@@ -69,7 +69,9 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     adapters.map((adapter) => adapter.discover?.(root, config.exclude)),
   );
   const scopes = new Map(
-    hints.flatMap((hint) => hint?.projects ?? []).map((project) => [project.root, project]),
+    (config.discoverProjects === false ? [] : hints.flatMap((hint) => hint?.projects ?? [])).map(
+      (project) => [project.root, project],
+    ),
   );
   for (const project of config.projects ?? []) scopes.set(project.root, project);
   const extensions = [...new Set(adapters.flatMap((adapter) => [...adapter.extensions]))].sort();
