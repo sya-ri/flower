@@ -1,0 +1,21 @@
+{
+  "name": "@flower-code-analysis/ktor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FLOWer Ktor routing rules for Kotlin compiler evidence",
+  "files": [
+    "dist",
+    "src"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@flower-code-analysis/kotlin": "workspace:*",
+    "flower-code-analysis": "workspace:*"
+  }
+}

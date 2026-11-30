@@ -8,7 +8,7 @@ See [investigation evidence](docs/investigation.md) for bounded AI input, execut
 
 ## Getting started
 
-The project's `mise.toml` pins Node.js, pnpm, Python, and deployment tooling.
+The project's `mise.toml` pins Node.js, pnpm, Python, the JDK and Kotlin compiler for the Kotlin compiler plugin, and deployment tooling.
 
 ```sh
 mise trust
@@ -50,7 +50,7 @@ Relationships are static dependency candidates. Each retains its source location
 
 ## Development and distribution
 
-Write documentation, JSDoc, and commit messages in English. Use Conventional Commits prefixes. Named functions, module declarations, types, and members require meaningful JSDoc; Python helpers use docstrings. `pnpm run check` runs Oxfmt, Oxlint, JSDoc checks, and TypeScript validation.
+Write documentation, JSDoc, and commit messages in English. Use Conventional Commits prefixes. Named functions, module declarations, types, and members require meaningful JSDoc; Python helpers use docstrings, and the Kotlin compiler plugin uses KDoc. `pnpm run check` runs Oxfmt, Oxlint, JSDoc checks, and TypeScript validation.
 
 ```sh
 mise exec -- pnpm run format

@@ -1,0 +1,610 @@
+import { createHash } from "node:crypto";
+import { posix } from "node:path";
+import {
+  emptyFragment,
+  type AnalysisContext,
+  type AnalysisFragment,
+  type GraphEdge,
+  type GraphNode,
+  type LanguageAdapter,
+  type NodeKind,
+  type SourceFile,
+  type SourceLocation,
+} from "flower-code-analysis";
+import {
+  readEvidence,
+  type EvidenceCall,
+  type EvidenceClass,
+  type EvidenceDeclaration,
+  type EvidenceSpan,
+  type ModuleEvidence,
+} from "./evidence.ts";
+
+export type * from "./evidence.ts";
+
+/**
+ * Where to find compiler evidence and which workspace directory its paths are relative to.
+ */
+export interface KotlinIndex {
+  /**
+   * Workspace-relative directory that the build root corresponds to, such as `.` or `service`.
+   */
+  root: string;
+
+  /**
+   * Directory holding the evidence files written by the compiler plugin.
+   */
+  directory: string;
+}
+
+/**
+ * What rules see of the compiler evidence and the graph under construction.
+ */
+export interface KotlinContext {
+  /**
+   * The analysis request.
+   */
+  workspace: AnalysisContext;
+
+  /**
+   * Captured source files assigned to the adapter, by workspace path.
+   */
+  files: Map<string, SourceFile>;
+
+  /**
+   * Declarations from every module, by signature.
+   */
+  declarations: Map<string, EvidenceDeclaration>;
+
+  /**
+   * Classes from every module, by qualified name.
+   */
+  classes: Map<string, EvidenceClass>;
+
+  /**
+   * Every recorded call, with its workspace path.
+   */
+  calls: EvidenceCall[];
+
+  /**
+   * Lambdas passed to a call, by the call's identity.
+   */
+  lambdas(call: EvidenceCall): EvidenceDeclaration[];
+
+  /**
+   * The call that receives a lambda declaration.
+   */
+  receivingCall(declaration: EvidenceDeclaration): EvidenceCall | undefined;
+
+  /**
+   * Whether a workspace path belongs to the captured sources.
+   */
+  captured(file: string): boolean;
+
+  /**
+   * Make a lambda a graph node of its own, so the calls inside it are not merged into the
+   * enclosing function. Call it from `prepare`.
+   */
+  promote(declaration: EvidenceDeclaration, label: string): void;
+
+  /**
+   * The graph node that owns the calls of a declaration: the nearest enclosing declaration that
+   * is not a merged lambda.
+   */
+  owner(declaration: string): GraphNode | undefined;
+
+  /**
+   * The graph node of a declaration, when it has one.
+   */
+  node(declaration: string): GraphNode | undefined;
+
+  /**
+   * Register a node at a source location of the workspace.
+   */
+  addNode(
+    kind: NodeKind,
+    label: string,
+    location: SourceLocation,
+    overrides?: Partial<GraphNode>,
+  ): GraphNode;
+
+  /**
+   * Register an edge at a source location of the workspace.
+   */
+  addEdge(
+    from: GraphNode,
+    to: GraphNode,
+    location: SourceLocation,
+    kind: string,
+    confidence: GraphEdge["confidence"],
+    evidence: string,
+    extra?: Partial<GraphEdge>,
+  ): GraphEdge;
+
+  /**
+   * Source location of a recorded span, as a workspace path.
+   */
+  location(span: EvidenceSpan): SourceLocation;
+
+  /**
+   * The fragment being built, for diagnostics, requests, and unresolved records.
+   */
+  fragment: AnalysisFragment;
+}
+
+/**
+ * Framework knowledge applied to the compiler evidence.
+ */
+export interface KotlinRule {
+  /**
+   * Rule identity for diagnostics.
+   */
+  id: string;
+
+  /**
+   * Inspect the evidence before nodes exist, such as to promote lambdas.
+   */
+  prepare?(): void;
+
+  /**
+   * Claim a call to add framework evidence; returning true suppresses the default library edge.
+   */
+  call?(call: EvidenceCall, owner: GraphNode): boolean | void;
+
+  /**
+   * Add evidence after every call was visited.
+   */
+  finish?(): void;
+}
+
+/**
+ * Create a rule for one analysis; options come from the rule options file.
+ */
+export type KotlinRuleFactory = (context: KotlinContext, options?: unknown) => KotlinRule;
+
+/**
+ * Packages whose calls are standard platform APIs rather than dependencies.
+ */
+const standardPackages = /^(?:kotlin|kotlinx\.coroutines|java|javax)(?:\.|$)/;
+
+/**
+ * Join a workspace root with a build-relative path.
+ */
+function workspacePath(root: string, file: string): string {
+  return root === "." || root === "" ? file : posix.join(root, file);
+}
+
+/**
+ * Display name of a declaration: its class and name, or its name alone at the top level.
+ */
+function labelOf(declaration: EvidenceDeclaration): string {
+  const owner = declaration.owner?.split(".").at(-1);
+  const name =
+    declaration.kind === "constructor"
+      ? "<init>"
+      : declaration.kind === "getter"
+        ? `${declaration.name} (get)`
+        : declaration.kind === "setter"
+          ? `${declaration.name} (set)`
+          : declaration.name;
+  return owner ? `${owner}.${name}` : name;
+}
+
+/**
+ * Read Kotlin through evidence the Kotlin compiler recorded while the target's own build
+ * compiled it. FLOWer never runs the build; the evidence must come from the same sources.
+ */
+export function createKotlinAdapter(
+  indexes: readonly KotlinIndex[],
+  rules: readonly ((context: KotlinContext) => KotlinRule)[] = [],
+  extensions: readonly string[] = [".kt", ".kts"],
+): LanguageAdapter {
+  return {
+    id: "kotlin",
+    extensions,
+
+    /**
+     * Report Gradle source sets and build output that analysis should skip.
+     */
+    async discover() {
+      return {
+        exclude: ["**/build/**", "**/.gradle/**", "**/.kotlin/**"],
+        testPatterns: ["**/src/test/**", "**/src/*Test/**"],
+      };
+    },
+
+    /**
+     * Turn compiler evidence into graph nodes and edges for the captured sources.
+     */
+    async analyze(workspace) {
+      const fragment = emptyFragment();
+      const files = new Map(workspace.files.map((file) => [file.path, file]));
+      const modules: {
+        /** Workspace directory the evidence paths are relative to. */
+        root: string;
+        /** One module's evidence. */
+        evidence: ModuleEvidence;
+      }[] = [];
+      for (const index of indexes) {
+        const read = await readEvidence(index.directory);
+        if (!read.length)
+          fragment.diagnostics.push({
+            code: "KOTLIN_EVIDENCE_MISSING",
+            message: `No Kotlin compiler evidence in ${index.directory}`,
+          });
+        for (const { evidence } of read) modules.push({ root: index.root, evidence });
+      }
+
+      // Rewrite recorded paths to workspace paths and check that the sources match.
+      const digests = new Map<string, string>();
+      const stale = new Set<string>();
+      for (const { root, evidence } of modules) {
+        /**
+         * Rewrite a recorded build-relative path to a workspace path.
+         */
+        const map = (span: { /** Recorded path. */ file: string }) => {
+          if (!posix.isAbsolute(span.file)) span.file = workspacePath(root, span.file);
+        };
+        for (const file of evidence.files) {
+          const path = posix.isAbsolute(file.path) ? file.path : workspacePath(root, file.path);
+          digests.set(path, file.sha256);
+          const source = files.get(path);
+          if (source && createHash("sha256").update(source.text).digest("hex") !== file.sha256)
+            stale.add(path);
+        }
+        evidence.classes.forEach(map);
+        evidence.declarations.forEach(map);
+        for (const call of evidence.calls) {
+          map(call);
+          if (call.targetFile && !posix.isAbsolute(call.targetFile))
+            call.targetFile = workspacePath(root, call.targetFile);
+        }
+      }
+      for (const path of stale)
+        fragment.diagnostics.push({
+          code: "KOTLIN_EVIDENCE_STALE",
+          message: "The source differs from the compiled file; its evidence is ignored",
+          file: path,
+        });
+      for (const file of workspace.files)
+        if (/\.kts?$/.test(file.path) && !digests.has(file.path))
+          fragment.diagnostics.push({
+            code: "KOTLIN_EVIDENCE_MISSING",
+            message: "No compiler evidence covers this file",
+            file: file.path,
+          });
+
+      /**
+       * Whether a file is captured and covered by current evidence.
+       */
+      const usable = (file: string) => files.has(file) && digests.has(file) && !stale.has(file);
+      const declarations = new Map<string, EvidenceDeclaration>();
+      const classes = new Map<string, EvidenceClass>();
+      const calls: EvidenceCall[] = [];
+      const lambdas = new Map<EvidenceCall, EvidenceDeclaration[]>();
+      const receiving = new Map<EvidenceDeclaration, EvidenceCall>();
+      for (const { evidence } of modules) {
+        const local = new Map<number, EvidenceCall>();
+        for (const item of evidence.classes) if (!classes.has(item.id)) classes.set(item.id, item);
+        for (const item of evidence.declarations)
+          if (!declarations.has(item.id)) declarations.set(item.id, item);
+        for (const call of evidence.calls) {
+          local.set(call.id, call);
+          calls.push(call);
+        }
+        for (const item of evidence.declarations) {
+          if (item.call === undefined) continue;
+          const call = local.get(item.call);
+          if (!call) continue;
+          receiving.set(item, call);
+          lambdas.set(call, [...(lambdas.get(call) ?? []), item]);
+        }
+      }
+
+      const nodes = new Map<string, GraphNode>();
+      const byDeclaration = new Map<string, GraphNode>();
+      const promoted = new Map<EvidenceDeclaration, string>();
+      const edgeIds = new Set<string>();
+      /**
+       * Source project owning a workspace file.
+       */
+      const projectOf = (file: string) =>
+        workspace.projects.find((project) => project.id === files.get(file)?.projectId);
+
+      /**
+       * Portable location of a recorded span.
+       */
+      const location = (span: EvidenceSpan): SourceLocation => ({
+        file: span.file,
+        line: span.line ?? 1,
+        ...(span.column ? { column: span.column } : {}),
+        ...(span.endLine ? { endLine: span.endLine } : {}),
+        ...(span.endColumn ? { endColumn: span.endColumn } : {}),
+      });
+
+      const context: KotlinContext = {
+        workspace,
+        files,
+        declarations,
+        classes,
+        calls,
+        fragment,
+        /**
+         * Lambdas passed to a call.
+         */
+        lambdas: (call) => lambdas.get(call) ?? [],
+        receivingCall: (declaration) => receiving.get(declaration),
+        captured: usable,
+        /**
+         * Give a lambda a node of its own.
+         */
+        promote(declaration, label) {
+          promoted.set(declaration, label);
+        },
+        /**
+         * Nearest enclosing declaration with a node.
+         */
+        owner(id) {
+          let current = declarations.get(id);
+          const seen = new Set<string>();
+          while (current && !seen.has(current.id)) {
+            seen.add(current.id);
+            const node = byDeclaration.get(current.id);
+            if (node) return node;
+            if (!current.parent) return undefined;
+            current = declarations.get(current.parent);
+          }
+          return undefined;
+        },
+        node: (id) => byDeclaration.get(id),
+        location,
+        /**
+         * Register a node once by identity.
+         */
+        addNode(kind, label, at, overrides = {}) {
+          const source = files.get(at.file);
+          const project = projectOf(at.file);
+          const id = overrides.id ?? `${kind}:${at.file}:${at.line}:${label}#${at.column ?? 1}`;
+          const existing = nodes.get(id);
+          if (existing) return existing;
+          const node: GraphNode = {
+            id,
+            kind,
+            label,
+            language: "kotlin",
+            projectId: source?.projectId ?? workspace.projects[0]?.id ?? "default",
+            serviceId: source?.serviceId ?? workspace.services[0]?.id ?? "default",
+            runtime: project?.runtime ?? "jvm",
+            layer: project?.layer ?? "unknown",
+            ...at,
+            ...overrides,
+          };
+          if (node.runtime === "unknown") node.runtime = "jvm";
+          nodes.set(id, node);
+          fragment.nodes.push(node);
+          return node;
+        },
+        /**
+         * Register an edge once by identity.
+         */
+        addEdge(from, to, at, kind, confidence, evidence, extra = {}) {
+          const edge: GraphEdge = {
+            id: `${from.id}>${to.id}:${at.file}:${at.line}:${at.column ?? 0}:${kind}`,
+            from: from.id,
+            to: to.id,
+            kind,
+            confidence,
+            evidence,
+            ...at,
+            ...extra,
+          };
+          if (!edgeIds.has(edge.id)) {
+            edgeIds.add(edge.id);
+            fragment.edges.push(edge);
+          }
+          return edge;
+        },
+      };
+
+      const active = rules.map((factory) => factory(context));
+      for (const rule of active) rule.prepare?.();
+
+      // Declarations with their own node: named functions and accessors with bodies, promoted
+      // lambdas, and initializers that call something.
+      const callers = new Set(calls.map((call) => call.from));
+      for (const declaration of declarations.values()) {
+        if (!usable(declaration.file)) continue;
+        const label =
+          declaration.kind === "lambda" ? promoted.get(declaration) : labelOf(declaration);
+        if (label === undefined) continue;
+        if (declaration.kind === "initializer" && !callers.has(declaration.id)) continue;
+        if (declaration.kind === "constructor" && !callers.has(declaration.id)) continue;
+        const entry =
+          declaration.kind === "function" &&
+          declaration.name === "main" &&
+          !declaration.owner &&
+          !declaration.parent;
+        const node = context.addNode(
+          entry ? "entrypoint" : "function",
+          label,
+          location(declaration),
+          {
+            properties: {
+              kotlinSignature: declaration.id,
+              ...(declaration.abstract ? { abstract: true } : {}),
+            },
+          },
+        );
+        byDeclaration.set(declaration.id, node);
+        if (declaration.kind !== "lambda") fragment.analyzedFiles.push(declaration.file);
+      }
+      // Files without executable declarations still count as read.
+      for (const file of files.keys()) if (usable(file)) fragment.analyzedFiles.push(file);
+      fragment.analyzedFiles = [...new Set(fragment.analyzedFiles)];
+
+      // An overridden declaration dispatches to each override the sources declare.
+      for (const declaration of declarations.values()) {
+        const node = byDeclaration.get(declaration.id);
+        if (!node) continue;
+        for (const overridden of declaration.overrides ?? []) {
+          const base = byDeclaration.get(overridden);
+          if (base)
+            context.addEdge(
+              base,
+              node,
+              location(declaration),
+              "dispatch",
+              "inferred",
+              "kotlin-override",
+            );
+        }
+      }
+
+      const libraries = new Map<string, GraphNode>();
+      const initializers = new Map<string, EvidenceDeclaration>();
+      for (const declaration of declarations.values())
+        if (declaration.kind === "initializer" && declaration.property)
+          initializers.set(declaration.property, declaration);
+
+      for (const call of calls) {
+        if (!usable(call.file)) continue;
+        const owner = context.owner(call.from);
+        if (!owner) continue;
+        if (active.some((rule) => rule.call?.(call, owner) === true)) continue;
+        const at = location(call);
+        const target = byDeclaration.get(call.target);
+        if (target && target !== owner) {
+          const kind = call.kind === "reference" ? "reference" : "call";
+          context.addEdge(
+            owner,
+            target,
+            at,
+            kind,
+            "resolved",
+            "kotlin-compiler",
+            kind === "call" ? { executes: true } : {},
+          );
+          continue;
+        }
+        if (target) continue;
+        if (call.kind === "get" || call.kind === "field") {
+          // Reading a property runs its initializer the first time, when it has one with calls.
+          const initializer = call.property && initializers.get(call.property);
+          const node = initializer && byDeclaration.get(initializer.id);
+          if (node && node !== owner)
+            context.addEdge(
+              owner,
+              node,
+              at,
+              "reference",
+              "resolved",
+              "kotlin-property-initializer",
+            );
+          if (!call.external) continue;
+        }
+        // Declarations without a node of their own, such as generated code, plain constructors,
+        // and default accessors, add no edge.
+        if (declarations.has(call.target) || !call.external) continue;
+        if (call.kind === "field") continue;
+        const packageName = call.package ?? "";
+        const member = call.owner
+          ? `${call.owner.slice(packageName.length ? packageName.length + 1 : 0)}.${call.name.split(".").at(-1)}`
+          : call.name.slice(packageName.length ? packageName.length + 1 : 0);
+        if (standardPackages.test(packageName) || standardPackages.test(call.owner ?? "")) {
+          (fragment.callBoundaries ??= []).push({
+            from: owner.id,
+            kind: "standard-api",
+            target: `${packageName}::${member}`,
+            evidence: "kotlin-compiler-standard-library",
+            ...at,
+          });
+          continue;
+        }
+        if (call.kind === "get" || call.kind === "set") continue;
+        const key = `${owner.projectId}:${packageName}:${member}`;
+        let library = libraries.get(key);
+        if (!library) {
+          library = context.addNode("external", `${packageName}::${member}`, at, {
+            id: `library:${key}`,
+            runtime: "library",
+            layer: "library",
+            properties: {
+              sourceRole: "reference",
+              libraryModule: packageName,
+              libraryExport: member,
+              implementationCaptured: false,
+            },
+          });
+          libraries.set(key, library);
+        }
+        context.addEdge(owner, library, at, "library", "resolved", "kotlin-compiler");
+      }
+      for (const rule of active) rule.finish?.();
+      return fragment;
+    },
+  };
+}
+
+/**
+ * One configured library whose calls reach a system outside the analyzed workspace.
+ */
+export interface LibraryContract {
+  /**
+   * Qualified package prefix of the client classes; `{name}` captures one package segment, as in
+   * `com.example.sdk.services.{name}`.
+   */
+  package: string;
+
+  /**
+   * Node kind of the destination: an external system or a store.
+   */
+  kind?: "external" | "store";
+
+  /**
+   * Destination label; `{name}` repeats the captured segment.
+   */
+  label: string;
+}
+
+/**
+ * Connect calls on configured client libraries to the systems they reach, such as a cloud
+ * service SDK. Supply the contracts as this rule's options.
+ */
+export function libraryContractRules(context: KotlinContext, options?: unknown): KotlinRule {
+  const contracts = (Array.isArray(options) ? options : []) as LibraryContract[];
+  const patterns = contracts.map((contract) => ({
+    contract,
+    pattern: new RegExp(
+      `^${contract.package
+        .split("{name}")
+        .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+        .join("([^.]+)")}(?:\\.|$)`,
+    ),
+  }));
+  return {
+    id: "library-contracts",
+    /**
+     * Replace the library edge of a matching call with an edge to the configured destination.
+     */
+    call(call, owner) {
+      if (!call.external) return;
+      const subject = call.owner ?? call.name;
+      for (const { contract, pattern } of patterns) {
+        const match = pattern.exec(subject);
+        if (!match) continue;
+        const label = contract.label.replaceAll("{name}", match[1] ?? "");
+        const kind = contract.kind ?? "external";
+        const at = context.location(call);
+        const target = context.addNode(kind, label, at, {
+          id: `${kind}:kotlin-contract:${label}`,
+          runtime: kind === "store" ? "storage" : "external",
+          layer: kind === "store" ? "data" : "external",
+          properties: { sourceRole: "reference", implementationCaptured: false },
+        });
+        const operation = call.name.split(".").at(-1)!;
+        context.addEdge(owner, target, at, operation, "inferred", "configured-library-contract");
+        return true;
+      }
+    },
+  };
+}

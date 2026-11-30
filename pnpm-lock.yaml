@@ -356,6 +356,30 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
+  addons/komapper:
+    dependencies:
+      '@flower-code-analysis/kotlin':
+        specifier: workspace:*
+        version: link:../kotlin
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
+  addons/kotlin:
+    dependencies:
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
+  addons/ktor:
+    dependencies:
+      '@flower-code-analysis/kotlin':
+        specifier: workspace:*
+        version: link:../kotlin
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
   addons/milkdown:
     dependencies:
       '@flower-code-analysis/npm-types':
@@ -508,6 +532,18 @@ importers:
       '@flower-code-analysis/python':
         specifier: workspace:*
         version: link:../python
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
+  addons/sqldelight:
+    dependencies:
+      '@flower-code-analysis/kotlin':
+        specifier: workspace:*
+        version: link:../kotlin
+      '@flower-code-analysis/sql':
+        specifier: workspace:*
+        version: link:../sql
       flower-code-analysis:
         specifier: workspace:*
         version: link:../..

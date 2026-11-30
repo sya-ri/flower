@@ -187,15 +187,51 @@ Pass `--rewrite-config rewrites.json` to `flower-http`, or pass the rewrites arr
 
 Enable `--suffix-match` or the fourth argument of `createHttpResolver` to inspect candidate links when a prefix or a requested segment is unknown, including segments left unresolved after a gateway rewrite. The resolver requires compatible verbs and at least two matching literal path segments. It retains every compatible route as a `candidate` edge and keeps the original request gap, with a separate reason when more than one route matches.
 
+## Kotlin compiler evidence
+
+FLOWer reads Kotlin through evidence the Kotlin compiler records while the target's own build compiles it, as the Python add-on reads Python through Python's own parser. The compiler resolves calls, overloads, extension functions, inferred types, and interface implementations, so the add-on does not reimplement Kotlin's resolution. FLOWer never runs the build.
+
+Build the compiler plugin with the same Kotlin version as the target, then compile the target with the plugin applied. `mise.toml` pins the version used for this checkout.
+
+```sh
+mise exec -- sh addons/kotlin/plugin/build.sh
+./gradlew -I /path/to/flower/addons/kotlin/gradle/flower.init.gradle.kts \
+  -Pflower.plugin=/path/to/flower/addons/kotlin/plugin/build/flower-kotlin-plugin.jar \
+  -Pflower.output=/path/to/evidence :app:compileKotlin --rerun-tasks
+```
+
+The init script adds the plugin to every Kotlin compile task. Each module writes one evidence file with its source digests, classes and their annotations, declarations, and calls. A call records its resolved target, static argument types, constant arguments such as a route path built from `const val`s, and the lambdas it receives. Generated sources, such as KSP or SQLDelight output, are compiled too, so calls into them stay resolved even though the files are not captured.
+
+Select `flower-kotlin --index <workspace root>=<evidence directory>`. The workspace root is the directory that the build root corresponds to, such as `.` or `service`. A captured file whose digest differs from the compiled one reports `KOTLIN_EVIDENCE_STALE`, and its evidence is ignored; a captured file without evidence reports `KOTLIN_EVIDENCE_MISSING`.
+
+Named functions, constructors and accessors with bodies, and property initializers that call something become nodes. Calls inside a lambda belong to the enclosing declaration unless a rule promotes the lambda. A call to an overridden declaration reaches each override through an inferred `dispatch` edge. Calls into `kotlin`, `kotlinx.coroutines`, `java`, and `javax` are standard API boundaries; other dependency calls reach library nodes.
+
+Rules use `--rules module#export` and `--rule-options`, as for the TypeScript adapter. `--extension .sq` assigns additional files to the adapter.
+
+- `ktorRules` from `@flower-code-analysis/ktor` turns Ktor routing into `api` nodes. Paths accumulate through nested `route` lambdas and through calls to functions that register routes, so `route("/a") { items() }` prefixes the routes that `fun Route.items()` registers. Each handler lambda gets its own node. Plugins installed with `Route.install` reach the routes around which they are installed, including through a function that receives the routes as a lambda; `Application.install` reaches every route. Routes outside every `routing { }` keep `prefixKnown: false`.
+- `sqldelightRules` from `@flower-code-analysis/sqldelight` connects calls to a generated `<File>Queries` method to the labeled statement of `<File>.sq` and its tables. Select the `.sq` extension so the files are captured; the package comes from the path below `sqldelight/`.
+- `komapperRules` from `@flower-code-analysis/komapper` connects Komapper calls whose arguments have an entity's metamodel type `_Entity` to the table named by `@KomapperTable`. `{ "database": "name" }` names the database of the store nodes.
+- `libraryContractRules` from `@flower-code-analysis/kotlin` turns calls on configured client packages into external systems or stores. A `{name}` placeholder captures one package segment.
+
+```json
+{
+  "/tools/flower/addons/kotlin/dist/index.js#libraryContractRules": [
+    { "package": "com.example.sdk.services.{name}", "label": "SDK {name}" }
+  ]
+}
+```
+
 ## Available packages
 
 | Package         | Evidence                                                                                                                          |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `typescript`    | TypeScript / JavaScript functions, methods, import references, function callbacks, syntax metrics, and package scopes             |
 | `python`        | Python AST symbols, source scopes, and syntax metrics                                                                             |
+| `kotlin`        | Kotlin declarations, resolved calls, overrides, and library boundaries from compiler evidence                                     |
 | `jsx`           | JSX / TSX component and callback references                                                                                       |
 | `react`         | Imported React hooks, immutable state setters, reducers, effects, returned callback references, and React Router screens          |
 | `fastapi`       | FastAPI routers, route prefixes, handlers, and injected dependencies                                                              |
+| `ktor`          | Ktor routes, nested route prefixes, route functions, and installed plugins from Kotlin evidence                                   |
 | `sqlmodel`      | SQLModel table declarations and model reads / writes                                                                              |
 | `sqlalchemy`    | SQLAlchemy table declarations and query model references                                                                          |
 | `python-http`   | httpx / requests clients and HTTP operations                                                                                      |
@@ -218,6 +254,8 @@ Enable `--suffix-match` or the fourth argument of `createHttpResolver` to inspec
 | `cloudflare`    | Caller-scoped service bindings, WorkerEntrypoint methods, and Durable Object stub calls                                           |
 | `drizzle`       | Drizzle schemas and resolved or inferred table references                                                                         |
 | `sql`           | Table references in literal SQL passed to TypeScript query functions                                                              |
+| `sqldelight`    | SQLDelight generated query calls, labeled `.sq` statements, and their tables                                                      |
+| `komapper`      | Komapper queries reaching the tables of their entity metamodels                                                                   |
 | `discord`       | Registered REST transports and API defaults from selected @discordjs/rest declarations                                            |
 | `workbox`       | Same-origin navigation Request inputs registered with NavigationRoute                                                             |
 | `http`          | HTTP request matching by configured service, method, address, and route parameters                                                |

@@ -1,0 +1,25 @@
+{
+  "name": "@flower-code-analysis/kotlin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FLOWer Kotlin add-on reading compiler-resolved evidence",
+  "bin": {
+    "flower-kotlin": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "src",
+    "plugin",
+    "gradle"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "flower-code-analysis": "workspace:*"
+  }
+}

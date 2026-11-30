@@ -18,3 +18,4 @@ prototype/
 **/dist/
 **/node_modules/
 .cloudflare/
+addons/kotlin/plugin/build/

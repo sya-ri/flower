@@ -19,6 +19,7 @@
       "@flower-code-analysis/typescript/evaluation": ["./addons/typescript/src/evaluation.ts"],
       "@flower-code-analysis/typescript/references": ["./addons/typescript/src/references.ts"],
       "@flower-code-analysis/fetch/request": ["./addons/fetch/src/request.ts"],
+      "@flower-code-analysis/sql/parser": ["./addons/sql/src/parser.ts"],
       "@flower-code-analysis/*": ["./addons/*/src/index.ts"]
     }
   },

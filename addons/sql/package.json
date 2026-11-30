@@ -15,6 +15,10 @@
     ".": {
       "types": "./dist/types/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./parser": {
+      "types": "./dist/types/parser.d.ts",
+      "import": "./dist/parser.js"
     }
   },
   "dependencies": {
