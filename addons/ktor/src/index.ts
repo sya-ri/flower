@@ -184,9 +184,10 @@ export function ktorRules(c: KotlinContext): KotlinRule {
     prepare() {
       for (const call of [...applicationInstalls, ...[...installs.values()].flat()]) {
         const configure = c.lambdas(call).find((lambda) => lambda.parameter === "configure");
-        const plugin = call.arguments?.find((item) => item.name === "plugin")?.type ?? "";
+        const argument = call.arguments?.find((item) => item.name === "plugin");
+        // The value a plugin is read from names it better than its type, such as `ApplicationPlugin`.
         const name =
-          plugin
+          (argument?.references?.[0] ?? argument?.type ?? "plugin")
             .replace(/\.Companion$/, "")
             .split(".")
             .at(-1) ?? "plugin";
