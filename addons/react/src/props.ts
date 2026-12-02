@@ -214,6 +214,19 @@ export function reactProps(
         : undefined;
 
   /**
+   * The member names a computed key can select, when the compiler proves each is a literal.
+   */
+  const literalKeys = (node: ts.Expression): string[] | undefined => {
+    if (ts.isStringLiteralLike(node) || ts.isNumericLiteral(node)) return [node.text];
+    const type = c.type(node);
+    const members = type?.isUnion() ? type.types : type ? [type] : [];
+    const keys = members.map((member) =>
+      member.isStringLiteral() || member.isNumberLiteral() ? String(member.value) : undefined,
+    );
+    return keys.length && keys.every((key) => key !== undefined) ? (keys as string[]) : undefined;
+  };
+
+  /**
    * Omitted values are references, not invented callback implementations or executed operations.
    */
   function absent(node: ts.Node, path: readonly string[] = [], missing = false): ReactTarget {
@@ -243,7 +256,7 @@ export function reactProps(
     seen: Set<string>,
     fallback?: ts.Node,
   ): ReactTarget[] | undefined {
-    const identity = `field:${c.location(node).file}:${node.getStart()}:${JSON.stringify(tail)}`;
+    const identity = `field:${c.location(node).file}:${node.getStart()}:${node.end}:${node.kind}:${JSON.stringify(tail)}`;
     if (seen.has(identity)) return;
     const visited = new Set([...seen, identity]);
     if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node))
@@ -448,7 +461,8 @@ export function reactProps(
     seen: Set<string>,
   ): ReactTarget[] | null | undefined {
     const [key, ...tail] = path;
-    const identity = `object:${c.location(node).file}:${node.getStart()}:${JSON.stringify(path)}`;
+    // A wrapper such as `{ … } as const` starts where its operand starts, so the span and kind identify it.
+    const identity = `object:${c.location(node).file}:${node.getStart()}:${node.end}:${node.kind}:${JSON.stringify(path)}`;
     if (seen.has(identity)) return;
     const visited = new Set([...seen, identity]);
     const supplied = injectedProps(node, path);
@@ -641,6 +655,12 @@ export function reactProps(
     if (library) return [{ target: library }];
     if (ts.isPropertyAccessExpression(node))
       return object(node.expression, [node.name.text], visited) ?? undefined;
+    if (ts.isElementAccessExpression(node)) {
+      // A key whose type is a union of literals selects one of those members.
+      const keys = literalKeys(node.argumentExpression);
+      const found = keys?.map((key) => object(node.expression, [key], visited));
+      return found?.every((item) => item) ? found.flatMap((item) => item ?? []) : undefined;
+    }
     const declaration = c.binding(node);
     if (
       declaration &&

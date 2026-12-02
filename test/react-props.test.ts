@@ -1056,3 +1056,34 @@ export function Screen() { return <><First /><Second /></>; }
     ),
   );
 });
+
+test("a callback prop read from a constant object by a literal-union key reaches each candidate", async (t) => {
+  const root = await sourceWorkspace({
+    "main.tsx": [
+      "type Kind='image'|'video';",
+      "function sendImage(){return 1}function sendVideo(){return 2}function sendOther(){return 3}",
+      "const SEND_BY_KIND={image:sendImage,video:sendVideo,other:sendOther} as const;",
+      "function Picker({onSend}:{onSend:()=>number}){return <button onClick={()=>onSend()}/>}",
+      "function Field({kind}:{kind:Kind}){return <Picker onSend={SEND_BY_KIND[kind]}/>}",
+      "function Other({onSend}:{onSend:()=>number}){return <button onClick={()=>onSend()}/>}",
+      "function Wide({kind}:{kind:string}){return <Other onSend={(SEND_BY_KIND as Record<string,()=>number>)[kind]}/>}",
+      "export function Screen(){return <><Field kind='image'/><Wide kind='x'/></>}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([jsxRules, reactRules], jsxExtensions)],
+  });
+  const field = snapshot.nodes.find((node) => node.label === "Field")!;
+  const path = trace(snapshot, field.id, "down");
+  const reached = snapshot.nodes
+    .filter((node) => node.label.startsWith("send") && path.nodes.has(node.id))
+    .map((node) => node.label)
+    .sort();
+  assert.deepEqual(reached, ["sendImage", "sendVideo"]);
+  // A key the compiler cannot narrow to literals stays unresolved.
+  assert.deepEqual(
+    snapshot.unresolved.map((item) => item.expression),
+    ["onSend"],
+  );
+});
