@@ -1,5 +1,5 @@
 import ts from "typescript";
-import { nodeId } from "flower-code-analysis";
+import { nodeId, type GraphNode } from "flower-code-analysis";
 import type { TypeScriptContext, TypeScriptRule } from "@flower-code-analysis/typescript";
 import { connectHandlers } from "@flower-code-analysis/typescript/rules";
 import { callbackInputs } from "@flower-code-analysis/typescript/callbacks";
@@ -21,6 +21,19 @@ const routeFile = /^route\.[cm]?[jt]sx?$/;
  * See https://nextjs.org/docs/app/api-reference/file-conventions/error.
  */
 const errorFile = /^(?:global-)?error\.[cm]?[jt]sx?$/;
+
+/**
+ * Page modules whose default export renders the screen for their route segment.
+ * See https://nextjs.org/docs/app/api-reference/file-conventions/page.
+ */
+const pageFile = /^page\.[cm]?[jt]sx?$/;
+
+/**
+ * Modules whose default export wraps every page below their route segment.
+ * See https://nextjs.org/docs/app/api-reference/file-conventions/layout and
+ * https://nextjs.org/docs/app/api-reference/file-conventions/template.
+ */
+const wrapperFile = /^(?:layout|template)\.[cm]?[jt]sx?$/;
 
 /**
  * Directories whose modules the framework loads by file convention.
@@ -54,7 +67,8 @@ export function appRoutePath(segments: readonly string[]): string | undefined {
 }
 
 /**
- * Next.js App Router route handlers become HTTP endpoints connected to their implementations.
+ * Next.js App Router route handlers become HTTP endpoints, and pages become screens, each
+ * connected to their implementations.
  */
 export function nextRules(c: TypeScriptContext): TypeScriptRule {
   const inputs = callbackInputs(c);
@@ -106,7 +120,9 @@ export function nextRules(c: TypeScriptContext): TypeScriptRule {
   /**
    * The default-exported component of a module, as a declaration or an exported expression.
    */
-  const defaultExport = (file: ts.SourceFile): ts.Node | undefined => {
+  const defaultExport = (
+    file: ts.SourceFile,
+  ): ts.Expression | ts.FunctionDeclaration | undefined => {
     for (const statement of file.statements) {
       if (ts.isExportAssignment(statement) && !statement.isExportEquals)
         return statement.expression;
@@ -119,6 +135,22 @@ export function nextRules(c: TypeScriptContext): TypeScriptRule {
         return statement;
     }
     return undefined;
+  };
+
+  /**
+   * Connect an entry to the component a module exports by default.
+   */
+  const connectDefaultExport = (
+    entry: GraphNode,
+    component: ts.Expression | ts.FunctionDeclaration,
+    evidence: string,
+  ) => {
+    if (!ts.isFunctionDeclaration(component)) {
+      connectHandlers(c, entry, [component], evidence);
+      return;
+    }
+    const target = c.target(component);
+    if (target) c.addEdge(entry, target, component, "call", "resolved", evidence);
   };
 
   /**
@@ -157,6 +189,32 @@ export function nextRules(c: TypeScriptContext): TypeScriptRule {
      * Register route handlers before ordinary call traversal resolves requests to them.
      */
     prepare() {
+      // Layouts and templates by the route segment directory that holds them.
+      const wrappers = new Map<string, (ts.Expression | ts.FunctionDeclaration)[]>();
+      for (const file of c.files) {
+        const segments = appSegments(file);
+        const component =
+          segments && wrapperFile.test(segments.at(-1) ?? "") && defaultExport(file);
+        if (!component) continue;
+        const directory = segments.slice(0, -1).join("/");
+        wrappers.set(directory, [...(wrappers.get(directory) ?? []), component]);
+      }
+      for (const file of c.files) {
+        const segments = appSegments(file);
+        const page = segments && pageFile.test(segments.at(-1) ?? "") && defaultExport(file);
+        const path = page && appRoutePath(segments.slice(0, -1));
+        if (!page || !path) continue;
+        const screen = c.addNode("screen", path, page, {
+          runtime: "browser-ssr",
+          layer: "client",
+          properties: { framework: "nextjs" },
+        });
+        connectDefaultExport(screen, page, "nextjs-page");
+        // The page renders inside the layout and template of its own segment and of every parent.
+        for (let depth = 0; depth < segments.length; depth++)
+          for (const wrapper of wrappers.get(segments.slice(0, depth).join("/")) ?? [])
+            connectDefaultExport(screen, wrapper, "nextjs-layout");
+      }
       for (const file of c.files) {
         const segments = appSegments(file);
         const boundary = segments && errorFile.test(segments.at(-1) ?? "") && defaultExport(file);

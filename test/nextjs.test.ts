@@ -109,3 +109,46 @@ test("components in modules that are neither entries nor imported are unreached"
     ],
   );
 });
+
+test("App Router pages become screens that render their own layouts and templates", async (t) => {
+  const root = await sourceWorkspace({
+    "src/app/layout.tsx":
+      "export default function Root({children}:{children:unknown}){return children}",
+    "src/app/(admin)/layout.tsx":
+      "const Admin=({children}:{children:unknown})=>children;export default Admin;",
+    "src/app/(admin)/items/template.tsx":
+      "export default function Frame({children}:{children:unknown}){return children}",
+    "src/app/(admin)/items/[id]/page.tsx":
+      "import {load} from '../../../../client';export default async function Item({params}:{params:{id:string}}){return load(params.id)}",
+    "src/app/page.tsx": "export default function Home(){return null}",
+    "src/app/_parts/page.tsx": "export default function Hidden(){return null}",
+    "src/client.ts": "export function load(id:string){return fetch(`/api/items/${id}`)}",
+    "src/app/api/items/[id]/route.ts": "export async function GET(){return new Response(null)}",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([fetchRules, nextRules], [".ts", ".tsx"])],
+    resolvers: [httpResolver],
+  });
+  const screens = snapshot.nodes.filter((node) => node.kind === "screen");
+  assert.deepEqual(screens.map((node) => node.label).sort(), ["/", "/items/{id}"]);
+  /**
+   * Labels of the components a screen renders.
+   */
+  const rendered = (path: string) => {
+    const screen = screens.find((node) => node.label === path)!;
+    return snapshot.edges
+      .filter((edge) => edge.from === screen.id)
+      .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)!.label)
+      .sort();
+  };
+  assert.deepEqual(rendered("/"), ["Home", "Root"]);
+  assert.deepEqual(rendered("/items/{id}"), ["Admin", "Frame", "Item", "Root"]);
+  // The screen reaches the endpoint its page requests.
+  const reached = new Set([screens.find((node) => node.label === "/items/{id}")!.id]);
+  for (const id of reached)
+    for (const edge of snapshot.edges) if (edge.from === id) reached.add(edge.to);
+  assert.ok(
+    snapshot.nodes.some((node) => reached.has(node.id) && node.label === "GET /api/items/{id}"),
+  );
+});
