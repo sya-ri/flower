@@ -13,6 +13,8 @@ test("SQL scopes distinguish CTE aliases, literal text, upserts, and write desti
     sqlReferences("SELECT setval('sequence', COALESCE((SELECT MAX(id) FROM records), 1), false)"),
     [{ name: "records", operation: "read" }],
   );
+  // The placeholder that constants are selected from is not a table.
+  assert.deepEqual(sqlReferences("SELECT SYSDATE FROM dual JOIN DUAL d ON 1 = 1"), []);
   const sql = `/* FROM hidden */ WITH selected AS (SELECT id FROM source WHERE note='JOIN secret')
  INSERT INTO destination(id) SELECT id FROM selected JOIN lookup ON selected.id=lookup.id
  ON CONFLICT(id) DO UPDATE SET id=excluded.id RETURNING id;

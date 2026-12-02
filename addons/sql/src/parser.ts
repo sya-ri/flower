@@ -196,7 +196,8 @@ export function sqlReferences(sql: string): SqlReference[] {
       const table = name(target, end);
       if (!table) continue;
       if (tokens[table.next]?.text === "(" && operation === "read") continue;
-      if (!aliases.has(table.value.toLowerCase()))
+      // `DUAL` is the one-row placeholder that Oracle and MySQL select constants from, not a table.
+      if (!aliases.has(table.value.toLowerCase()) && table.value.toUpperCase() !== "DUAL")
         references.set(`${operation}:${table.value}`, { name: table.value, operation });
     }
   }
