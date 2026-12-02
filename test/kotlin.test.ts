@@ -653,5 +653,10 @@ test("The compiler plugin records resolved calls, lambdas, and constant argument
     (declaration) => declaration.id === "example.MemoryStore.read(kotlin.String)",
   )!;
   assert.deepEqual(override.overrides, ["example.Store.read(kotlin.String)"]);
+  assert.equal(override.visibility, "public");
+  assert.equal(
+    module.declarations.find((declaration) => declaration.id === "example.Paths.id.<init>")?.value,
+    "id",
+  );
   assert.equal(module.files[0].path, "src/App.kt");
 });

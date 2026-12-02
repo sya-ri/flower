@@ -204,7 +204,7 @@ mise exec -- sh addons/kotlin/plugin/build.sh
   -Pflower.output=/path/to/evidence :app:compileKotlin --rerun-tasks
 ```
 
-The init script adds the plugin to every Kotlin compile task. Each module writes one evidence file with its source digests, classes and their annotations, declarations, and calls. A call records its resolved target, static argument types, constant arguments such as a route path built from `const val`s, and the lambdas it receives. Generated sources, such as KSP or SQLDelight output, are compiled too, so calls into them stay resolved even though the files are not captured.
+The init script adds the plugin to every Kotlin compile task. Each module writes one evidence file with its source digests, classes and their annotations, declarations, and calls. Declarations record their visibility, and property initializers their value when it is a constant. A call records its resolved target, static argument types, constant arguments such as a route path built from `const val`s, and the lambdas it receives. Generated sources, such as KSP or SQLDelight output, are compiled too, so calls into them stay resolved even though the files are not captured.
 
 Select `flower-kotlin --index <workspace root>=<evidence directory>`. The workspace root is the directory that the build root corresponds to, such as `.` or `service`. A captured file whose digest differs from the compiled one reports `KOTLIN_EVIDENCE_STALE`, and its evidence is ignored; a captured file without evidence reports `KOTLIN_EVIDENCE_MISSING`.
 
@@ -225,44 +225,71 @@ Rules use `--rules module#export` and `--rule-options`, as for the TypeScript ad
 }
 ```
 
+## Dart analyzer evidence
+
+FLOWer reads Dart through evidence the Dart analyzer records with the project's own package configuration, as the Kotlin add-on reads compiler evidence. The analyzer resolves calls, extension methods, constructors, tear-offs, overrides, and constant values, so the add-on does not reimplement Dart's resolution. FLOWer never runs the project.
+
+Run `flutter pub get` or `dart pub get` in the project first, then record with the same SDK. `--include` limits recording to directories below the root; generated files there, such as `*.g.dart`, are recorded even when the project's analysis options exclude them from linting.
+
+```sh
+cd /path/to/flower/addons/dart/recorder && dart pub get
+dart run bin/record.dart --root /path/to/app --out /path/to/evidence.json --include lib
+```
+
+Select `flower-dart --index <workspace root>=<evidence file or directory>`. As for Kotlin, a captured file whose digest differs reports `DART_EVIDENCE_STALE` and is ignored, and a captured file without evidence reports `DART_EVIDENCE_MISSING`.
+
+Functions, methods, constructors, and accessors become nodes, and so do variable initializers that call something. A top-level `main` is an entry point. Calls inside a closure belong to the enclosing declaration unless a rule promotes the closure. A member reaches each override through an inferred `dispatch` edge. Reading a variable reaches its initializer. Constructing a source class reaches the members of the class and its source superclasses that override a library's member, such as a widget's `build` or a provider's `create`, because the library calls them. Calls into `dart:` libraries are standard API boundaries; other package calls reach library nodes.
+
+- `gqlRules` from `@flower-code-analysis/gql` turns constant `DocumentNode` values built from the `gql` AST, as graphql_codegen and ferry generate them, into nodes named after their operations. Each root field an operation selects becomes a `graphql` request whose method is the operation type and whose address is the field name; aliases do not change it.
+
+## GraphQL
+
+`flower-graphql` from `@flower-code-analysis/graphql` resolves `graphql` requests to endpoints with the same operation type and root field. Servers declare such an endpoint as an `api` node whose `endpoint` is `{ protocol: "graphql", method: "query", path: "field" }`.
+
+- `graphqlKotlinRules` from `@flower-code-analysis/graphql-kotlin` turns every function of a graphql-kotlin `Query`, `Mutation`, or `Subscription` implementation into such an endpoint, renamed by `@GraphQLName` and skipped with `@GraphQLIgnore`. The schema generator calls the functions of the types a field returns as field resolvers, so the endpoint also reaches the public functions of every source type reachable through return types. Only public functions are fields. A `getValueFromDataLoader`, `getValuesFromDataLoader`, or `getDataLoader` call with a constant name reaches the `getDataLoader` of each `KotlinDataLoader` whose `dataLoaderName` is that constant.
+
 ## Available packages
 
-| Package         | Evidence                                                                                                                          |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `typescript`    | TypeScript / JavaScript functions, methods, import references, function callbacks, syntax metrics, and package scopes             |
-| `python`        | Python AST symbols, source scopes, and syntax metrics                                                                             |
-| `kotlin`        | Kotlin declarations, resolved calls, overrides, and library boundaries from compiler evidence                                     |
-| `jsx`           | JSX / TSX component and callback references                                                                                       |
-| `react`         | Imported React hooks, immutable state setters, reducers, effects, returned callback references, and React Router screens          |
-| `fastapi`       | FastAPI routers, route prefixes, handlers, and injected dependencies                                                              |
-| `ktor`          | Ktor routes, nested route prefixes, route functions, and installed plugins from Kotlin evidence                                   |
-| `sqlmodel`      | SQLModel table declarations and model reads / writes                                                                              |
-| `sqlalchemy`    | SQLAlchemy table declarations and query model references                                                                          |
-| `python-http`   | httpx / requests clients and HTTP operations                                                                                      |
-| `python-sql`    | Table references in literal SQL passed to Python query functions                                                                  |
-| `hono`          | Hono routes, middleware, router factories, and typed RPC                                                                          |
-| `express`       | Express routes and middleware                                                                                                     |
-| `tanstack`      | TanStack Router screens, loaders, and server handlers                                                                             |
-| `react-query`   | TanStack Query and Mutation callback registrations and option factories                                                           |
-| `redux-saga`    | Worker sagas taken for literal action types and the dispatched actions that run them                                              |
-| `hey-api`       | Declared operations in clients generated by Hey API                                                                               |
-| `openapi-fetch` | openapi-fetch client requests and the parameter and body members they supply                                                      |
-| `zustand`       | Store state creator inputs and store API operations                                                                               |
-| `nextjs`        | Next.js App Router route handlers, page screens, and request interception                                                         |
-| `openapi`       | OpenAPI and Swagger JSON operations as contract endpoints with declared inputs                                                    |
-| `fetch`         | Platform fetch, Request / URL constructors, immutable aliases, clones, and static method overrides                                |
-| `axios`         | Axios request aliases, callable instances, static defaults, and source URL builders                                               |
-| `web-platform`  | Optional compiler declarations and explicit standard API boundaries for Fetch values, streams, encoding, crypto, and cancellation |
-| `node`          | Optional Node.js and Undici declarations, standard API boundaries, and typed request / response methods                           |
-| `npm-types`     | Selected installed dependency declarations, package versions, and typed method boundaries                                         |
-| `cloudflare`    | Caller-scoped service bindings, WorkerEntrypoint methods, and Durable Object stub calls                                           |
-| `drizzle`       | Drizzle schemas and resolved or inferred table references                                                                         |
-| `sql`           | Table references in literal SQL passed to TypeScript query functions                                                              |
-| `sqldelight`    | SQLDelight generated query calls, labeled `.sq` statements, and their tables                                                      |
-| `komapper`      | Komapper queries reaching the tables of their entity metamodels                                                                   |
-| `discord`       | Registered REST transports and API defaults from selected @discordjs/rest declarations                                            |
-| `workbox`       | Same-origin navigation Request inputs registered with NavigationRoute                                                             |
-| `http`          | HTTP request matching by configured service, method, address, and route parameters                                                |
+| Package          | Evidence                                                                                                                          |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `typescript`     | TypeScript / JavaScript functions, methods, import references, function callbacks, syntax metrics, and package scopes             |
+| `python`         | Python AST symbols, source scopes, and syntax metrics                                                                             |
+| `kotlin`         | Kotlin declarations, resolved calls, overrides, and library boundaries from compiler evidence                                     |
+| `dart`           | Dart declarations, resolved calls, overrides, framework callbacks, and library boundaries from analyzer evidence                  |
+| `jsx`            | JSX / TSX component and callback references                                                                                       |
+| `react`          | Imported React hooks, immutable state setters, reducers, effects, returned callback references, and React Router screens          |
+| `fastapi`        | FastAPI routers, route prefixes, handlers, and injected dependencies                                                              |
+| `ktor`           | Ktor routes, nested route prefixes, route functions, and installed plugins from Kotlin evidence                                   |
+| `graphql-kotlin` | graphql-kotlin root fields and the field resolvers of the types they return, from Kotlin evidence                                 |
+| `gql`            | Operations of constant Dart gql documents and the root fields they request                                                        |
+| `sqlmodel`       | SQLModel table declarations and model reads / writes                                                                              |
+| `sqlalchemy`     | SQLAlchemy table declarations and query model references                                                                          |
+| `python-http`    | httpx / requests clients and HTTP operations                                                                                      |
+| `python-sql`     | Table references in literal SQL passed to Python query functions                                                                  |
+| `hono`           | Hono routes, middleware, router factories, and typed RPC                                                                          |
+| `express`        | Express routes and middleware                                                                                                     |
+| `tanstack`       | TanStack Router screens, loaders, and server handlers                                                                             |
+| `react-query`    | TanStack Query and Mutation callback registrations and option factories                                                           |
+| `redux-saga`     | Worker sagas taken for literal action types and the dispatched actions that run them                                              |
+| `hey-api`        | Declared operations in clients generated by Hey API                                                                               |
+| `openapi-fetch`  | openapi-fetch client requests and the parameter and body members they supply                                                      |
+| `zustand`        | Store state creator inputs and store API operations                                                                               |
+| `nextjs`         | Next.js App Router route handlers, page screens, and request interception                                                         |
+| `openapi`        | OpenAPI and Swagger JSON operations as contract endpoints with declared inputs                                                    |
+| `fetch`          | Platform fetch, Request / URL constructors, immutable aliases, clones, and static method overrides                                |
+| `axios`          | Axios request aliases, callable instances, static defaults, and source URL builders                                               |
+| `web-platform`   | Optional compiler declarations and explicit standard API boundaries for Fetch values, streams, encoding, crypto, and cancellation |
+| `node`           | Optional Node.js and Undici declarations, standard API boundaries, and typed request / response methods                           |
+| `npm-types`      | Selected installed dependency declarations, package versions, and typed method boundaries                                         |
+| `cloudflare`     | Caller-scoped service bindings, WorkerEntrypoint methods, and Durable Object stub calls                                           |
+| `drizzle`        | Drizzle schemas and resolved or inferred table references                                                                         |
+| `sql`            | Table references in literal SQL passed to TypeScript query functions                                                              |
+| `sqldelight`     | SQLDelight generated query calls, labeled `.sq` statements, and their tables                                                      |
+| `komapper`       | Komapper queries reaching the tables of their entity metamodels                                                                   |
+| `discord`        | Registered REST transports and API defaults from selected @discordjs/rest declarations                                            |
+| `workbox`        | Same-origin navigation Request inputs registered with NavigationRoute                                                             |
+| `http`           | HTTP request matching by configured service, method, address, and route parameters                                                |
+| `graphql`        | GraphQL request matching by operation type and root field                                                                         |
 
 Select a Python interpreter that supports the target's syntax. The `python` add-on uses the interpreter on PATH or `FLOWER_PYTHON` and runs it with isolated `-I -S` options.
 

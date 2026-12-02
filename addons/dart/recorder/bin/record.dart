@@ -1,0 +1,471 @@
+// Records the declarations and calls the Dart analyzer resolves for a project, as JSON evidence
+// that the FLOWer Dart add-on reads. It analyzes the sources with the project's own package
+// configuration and never runs the project's code or build.
+//
+// Usage: dart run bin/record.dart --root <project root> --out <evidence.json> [--include <dir>]...
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:analyzer/dart/analysis/analysis_context.dart';
+import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
+import 'package:analyzer/dart/analysis/results.dart';
+import 'package:analyzer/dart/ast/ast.dart';
+import 'package:analyzer/dart/ast/visitor.dart';
+import 'package:analyzer/dart/constant/value.dart';
+import 'package:analyzer/dart/element/element.dart';
+import 'package:analyzer/dart/element/type.dart';
+import 'package:crypto/crypto.dart';
+
+/// Nesting limit for rendered constant values, which keeps recursive structures finite.
+const constantDepth = 40;
+
+Future<void> main(List<String> args) async {
+  String? root;
+  String? out;
+  final includes = <String>[];
+  for (var index = 0; index < args.length; index++) {
+    final value = index + 1 < args.length ? args[index + 1] : null;
+    switch (args[index]) {
+      case '--root':
+        root = value;
+        index++;
+      case '--out':
+        out = value;
+        index++;
+      case '--include':
+        if (value != null) includes.add(value);
+        index++;
+      default:
+        stderr.writeln('Unknown argument: ${args[index]}');
+        exit(64);
+    }
+  }
+  if (root == null || out == null) {
+    stderr.writeln(
+      'Usage: record.dart --root <project root> --out <evidence.json> [--include <dir>]...',
+    );
+    exit(64);
+  }
+  final base = Directory(root).absolute.path;
+  final included = [
+    for (final path in includes.isEmpty ? ['.'] : includes)
+      Directory('$base/$path').absolute.uri.normalizePath().toFilePath().replaceFirst(RegExp(r'/$'), ''),
+  ];
+  final collection = AnalysisContextCollection(includedPaths: included);
+  final recorder = Recorder(base);
+  // Every Dart file below the included directories, including generated code that the project's
+  // analysis options exclude from linting: it still runs and holds framework wiring.
+  final files = <String>{
+    for (final directory in included)
+      for (final entity in Directory(directory).listSync(recursive: true, followLinks: false))
+        if (entity is File &&
+            entity.path.endsWith('.dart') &&
+            !entity.path.contains('/.dart_tool/') &&
+            !entity.path.contains('/build/'))
+          entity.absolute.uri.normalizePath().toFilePath(),
+  }.toList()
+    ..sort();
+  for (final path in files) {
+    final context = collection.contexts
+        .where((context) => path.startsWith('${context.contextRoot.root.path}/'))
+        .fold<AnalysisContext?>(
+          null,
+          (best, context) => best == null ||
+                  context.contextRoot.root.path.length > best.contextRoot.root.path.length
+              ? context
+              : best,
+        );
+    if (context == null) continue;
+    final result = await context.currentSession.getResolvedUnit(path);
+    if (result is ResolvedUnitResult) recorder.record(result);
+  }
+  await File(out).writeAsString(jsonEncode(recorder.toJson()));
+}
+
+/// Collects evidence across every resolved file of one run.
+class Recorder {
+  Recorder(this.base);
+
+  /// Absolute project root that recorded paths are relative to.
+  final String base;
+  final files = <Map<String, Object?>>[];
+  final classes = <Map<String, Object?>>[];
+  final declarations = <Map<String, Object?>>[];
+  final calls = <Map<String, Object?>>[];
+
+  /// Paths of the files being recorded, so calls into them are not external.
+  final recorded = <String>{};
+
+  void record(ResolvedUnitResult result) {
+    final path = result.path;
+    recorded.add(path);
+    files.add({
+      'path': relative(path),
+      'sha256': sha256.convert(File(path).readAsBytesSync()).toString(),
+      'library': result.libraryElement.uri.toString(),
+    });
+    result.unit.accept(_Visitor(this, result));
+  }
+
+  /// A path relative to the project root, or absolute when it lies outside.
+  String relative(String path) => path.startsWith('$base/') ? path.substring(base.length + 1) : path;
+
+  Map<String, Object?> toJson() => {
+        'schema': 'flower-dart/1',
+        'files': files,
+        'classes': classes,
+        'declarations': declarations,
+        // Calls into files outside this run are external.
+        'calls': [
+          for (final call in calls)
+            {
+              ...call,
+              if (!recorded.contains(call.remove('targetPath'))) 'external': true,
+            },
+        ],
+      };
+}
+
+/// Identity of an element shared by its declaration and every call to it.
+String? identity(Element? element) {
+  if (element == null) return null;
+  var current = element.baseElement;
+  if (current is PropertyAccessorElement && current.isOriginVariable) {
+    // A field or top-level variable without explicit accessors is identified by the variable.
+    final variable = current.variable;
+    final owner = identity(variable.enclosingElement);
+    return '${current is SetterElement ? 'set' : 'get'}:${owner ?? ''}.${variable.name ?? ''}';
+  }
+  final library = current.library?.uri.toString() ?? '';
+  final name = current.name ?? '';
+  final enclosing = current.enclosingElement;
+  final prefix = switch (current) {
+    ConstructorElement() => 'new:',
+    GetterElement() => 'get:',
+    SetterElement() => 'set:',
+    _ => '',
+  };
+  if (current is LibraryElement) return library;
+  if (enclosing is InstanceElement) return '$prefix${identity(enclosing)}.$name';
+  if (enclosing is ExecutableElement || current is LocalFunctionElement) {
+    // Local declarations are told apart by where they start.
+    return '${identity(enclosing)}@${current.firstFragment.offset}';
+  }
+  return '$prefix$library#$name';
+}
+
+class _Visitor extends GeneralizingAstVisitor<void> {
+  _Visitor(this.recorder, this.result);
+
+  final Recorder recorder;
+  final ResolvedUnitResult result;
+
+  /// Identities of the enclosing declarations, innermost last.
+  final stack = <String>[];
+
+  /// Arguments of the call being visited, by expression, so closures know their receiving call.
+  final receivers = <Expression, (int, String)>{};
+
+  Map<String, Object?> span(AstNode node, [int? offset]) {
+    final start = result.lineInfo.getLocation(offset ?? node.offset);
+    final end = result.lineInfo.getLocation(node.end);
+    return {
+      'file': recorder.relative(result.path),
+      'line': start.lineNumber,
+      'column': start.columnNumber,
+      'endLine': end.lineNumber,
+      'endColumn': end.columnNumber,
+    };
+  }
+
+  /// Enter a declaration while visiting its children.
+  void enter(String id, AstNode node) {
+    stack.add(id);
+    node.visitChildren(this);
+    stack.removeLast();
+  }
+
+  @override
+  void visitNode(AstNode node) {
+    switch (node) {
+      case Annotation():
+        // Annotations are recorded on their declarations, not as calls.
+        return;
+      case FunctionExpression() when node.parent is! FunctionDeclaration:
+        final element = node.declaredFragment?.element;
+        final id = element == null ? null : '${stack.lastOrNull ?? ''}@${node.offset}';
+        if (id == null) break;
+        final receiver = receivers[node];
+        recorder.declarations.add({
+          'id': id,
+          'name': '<closure>',
+          'kind': 'closure',
+          if (stack.isNotEmpty) 'parent': stack.last,
+          if (receiver != null) 'call': receiver.$1,
+          if (receiver != null) 'parameter': receiver.$2,
+          ...span(node),
+        });
+        return enter(id, node);
+      case Declaration():
+        if (declaration(node) case final id?) return enter(id, node);
+      case MethodInvocation():
+        call(node, node.methodName.element, 'call', node.argumentList, node.methodName.offset);
+      case FunctionExpressionInvocation():
+        call(node, node.element, 'call', node.argumentList);
+      case InstanceCreationExpression():
+        call(node, node.constructorName.element, 'constructor', node.argumentList);
+      case SuperConstructorInvocation():
+        call(node, node.element, 'constructor', node.argumentList);
+      case RedirectingConstructorInvocation():
+        call(node, node.element, 'constructor', node.argumentList);
+      case SimpleIdentifier():
+        reference(node);
+      default:
+    }
+    node.visitChildren(this);
+  }
+
+  /// Record a declaration with an executable body and return its identity.
+  String? declaration(Declaration node) {
+    final fragment = node.declaredFragment;
+    final element = fragment?.element;
+    if (element == null) return null;
+    switch (element) {
+      case InterfaceElement() || ExtensionElement() || ExtensionTypeElement():
+        recordClass(node, element as InstanceElement);
+        return null;
+      case LocalVariableElement():
+        return null;
+      case TopLevelVariableElement() || FieldElement():
+        final variable = element as PropertyInducingElement;
+        if (node is! VariableDeclaration || node.initializer == null) return null;
+        final id = 'init:${identity(variable.enclosingElement) ?? ''}.${variable.name ?? ''}';
+        final constant = variable.isConst ? render(variable.computeConstantValue(), 0) : null;
+        recorder.declarations.add({
+          'id': id,
+          'name': variable.name ?? '',
+          'kind': 'initializer',
+          if (variable.enclosingElement is InstanceElement)
+            'owner': identity(variable.enclosingElement),
+          'property': identity(variable.getter),
+          if (variable.isStatic || variable is TopLevelVariableElement) 'static': true,
+          if (constant != null) 'constant': constant,
+          'returns': type(variable.type),
+          'annotations': annotations(variable),
+          ...span(node, fragment!.nameOffset ?? node.offset),
+        });
+        return id;
+      case ExecutableElement():
+        final id = identity(element);
+        if (id == null) return null;
+        final enclosing = element.enclosingElement;
+        recorder.declarations.add({
+          'id': id,
+          'name': element.name ?? '',
+          'kind': switch (element) {
+            ConstructorElement() => 'constructor',
+            GetterElement() => 'getter',
+            SetterElement() => 'setter',
+            MethodElement() => 'method',
+            _ => 'function',
+          },
+          if (enclosing is InstanceElement) 'owner': identity(enclosing),
+          if (enclosing is ExecutableElement || element is LocalFunctionElement)
+            'parent': stack.lastOrNull,
+          if (element.isAbstract) 'abstract': true,
+          if (element.isStatic) 'static': true,
+          if (element is ConstructorElement && element.isFactory) 'factory': true,
+          'overrides': overrides(element),
+          'returns': type(element.returnType),
+          'annotations': annotations(element),
+          ...span(node, fragment!.nameOffset ?? node.offset),
+        });
+        return id;
+      default:
+        return null;
+    }
+  }
+
+  void recordClass(Declaration node, InstanceElement element) {
+    recorder.classes.add({
+      'id': identity(element),
+      'name': element.name ?? '',
+      'kind': switch (element) {
+        MixinElement() => 'mixin',
+        EnumElement() => 'enum',
+        ClassElement() => element.isAbstract ? 'abstract class' : 'class',
+        ExtensionElement() => 'extension',
+        ExtensionTypeElement() => 'extension type',
+        _ => 'class',
+      },
+      'supertypes': [
+        if (element is InterfaceElement)
+          for (final supertype in element.allSupertypes) identity(supertype.element),
+        if (element is ExtensionElement && element.extendedType is InterfaceType)
+          identity((element.extendedType as InterfaceType).element),
+      ],
+      'annotations': annotations(element),
+      ...span(node, element.firstFragment.nameOffset ?? node.offset),
+    });
+  }
+
+  /// Members of supertypes that an instance member overrides.
+  List<String> overrides(ExecutableElement element) {
+    final enclosing = element.enclosingElement;
+    final name = element.name;
+    if (enclosing is! InterfaceElement || name == null || element.isStatic) return const [];
+    if (element is ConstructorElement) return const [];
+    return [
+      for (final supertype in enclosing.allSupertypes)
+        if (switch (element) {
+          GetterElement() => supertype.getGetter(name),
+          SetterElement() => supertype.getSetter(name),
+          _ => supertype.getMethod(name),
+        }
+            case final overridden?)
+          if (identity(overridden) case final id?) id,
+    ];
+  }
+
+  /// A static type with the identities of the classes it mentions.
+  Map<String, Object?> type(DartType type) {
+    final mentioned = <String>{};
+    void visit(DartType type) {
+      if (type is InterfaceType) {
+        if (identity(type.element) case final id?) mentioned.add(id);
+        type.typeArguments.forEach(visit);
+      } else if (type is FunctionType) {
+        visit(type.returnType);
+      }
+    }
+
+    visit(type);
+    return {'display': type.getDisplayString(), 'mentions': mentioned.toList()};
+  }
+
+  List<Map<String, Object?>> annotations(Element element) => [
+        for (final annotation in element.metadata.annotations)
+          {
+            'type': switch (annotation.element) {
+              ConstructorElement(:final enclosingElement) => identity(enclosingElement),
+              GetterElement(:final returnType) when returnType is InterfaceType =>
+                identity(returnType.element),
+              final other => identity(other),
+            },
+            if (render(annotation.computeConstantValue(), 0) case final value?) 'value': value,
+          },
+      ];
+
+  void call(AstNode node, Element? target, String kind, ArgumentList? arguments, [int? offset]) {
+    final id = identity(target);
+    if (id == null || stack.isEmpty) return;
+    final index = recorder.calls.length;
+    final location = target?.baseElement.firstFragment.libraryFragment;
+    final enclosing = target?.enclosingElement;
+    recorder.calls.add({
+      'id': index,
+      'from': stack.last,
+      'target': id,
+      'name': target?.name ?? '',
+      if (enclosing is InstanceElement) 'owner': identity(enclosing),
+      'library': target?.library?.uri.toString(),
+      'kind': kind,
+      'targetPath': location?.source.fullName,
+      if (location != null && recorder.relative(location.source.fullName) != location.source.fullName)
+        'targetFile': recorder.relative(location.source.fullName),
+      if (node is Expression && node.staticType != null) 'type': type(node.staticType!),
+      'arguments': [
+        for (final (position, argument) in (arguments?.arguments ?? const <Argument>[]).indexed)
+          this.argument(argument, position, index),
+      ],
+      ...span(node, offset),
+    });
+  }
+
+  /// One argument: its parameter, static type, literal value, and what it references.
+  Map<String, Object?> argument(Argument argument, int position, int call) {
+    final expression = argument.argumentExpression;
+    final name = argument is NamedArgument ? argument.name.lexeme : '$position';
+    if (expression is FunctionExpression) receivers[expression] = (call, name);
+    final value = switch (expression) {
+      SimpleStringLiteral(:final value) => value,
+      IntegerLiteral(:final value) => value,
+      BooleanLiteral(:final value) => value,
+      _ => null,
+    };
+    final referenced = switch (expression) {
+      Identifier(:final element) => identity(element),
+      PropertyAccess(:final propertyName) => identity(propertyName.element),
+      _ => null,
+    };
+    return {
+      'name': name,
+      if (expression.staticType != null) 'type': expression.staticType!.getDisplayString(),
+      if (value != null) 'value': value,
+      if (expression is FunctionExpression) 'closure': true,
+      if (referenced != null) 'references': [referenced],
+    };
+  }
+
+  /// A read of a getter or variable, or a tear-off of a function, that is not itself a call.
+  void reference(SimpleIdentifier node) {
+    final parent = node.parent;
+    if (parent is MethodInvocation && parent.methodName == node) return;
+    if (parent is ConstructorName || parent is NamedType || parent is Label) return;
+    if (node.inDeclarationContext()) return;
+    final element = node.element;
+    switch (element) {
+      case GetterElement():
+        call(node, element, 'get', null);
+      case SetterElement():
+        call(node, element, 'set', null);
+      case TopLevelFunctionElement() || MethodElement() || LocalFunctionElement():
+        if (parent is FunctionExpressionInvocation && parent.function == node) return;
+        call(node, element, 'reference', null);
+      default:
+    }
+  }
+}
+
+/// Render a constant value as JSON: literals as themselves, objects as their type and fields.
+Object? render(DartObject? object, int depth) {
+  if (object == null || object.isNull || depth > constantDepth) return null;
+  if (object.toStringValue() case final value?) return value;
+  if (object.toBoolValue() case final value?) return value;
+  if (object.toIntValue() case final value?) return value;
+  // JSON has no infinities or NaN.
+  if (object.toDoubleValue() case final value?) return value.isFinite ? value : value.toString();
+  if (object.toListValue() case final values?) {
+    return [for (final value in values) render(value, depth + 1)];
+  }
+  if (object.toSetValue() case final values?) {
+    return [for (final value in values) render(value, depth + 1)];
+  }
+  if (object.toMapValue() case final entries?) {
+    return {
+      'entries': [
+        for (final MapEntry(:key, :value) in entries.entries)
+          [render(key, depth + 1), render(value, depth + 1)],
+      ],
+    };
+  }
+  final type = object.type;
+  if (type is! InterfaceType) return null;
+  final element = type.element;
+  if (element is EnumElement) {
+    return {'type': identity(element), 'enum': object.variable?.name};
+  }
+  final fields = <String, Object?>{};
+  // Inherited fields hang off the object's superclass part.
+  for (DartObject? part = object; part != null; part = part.getField('(super)')) {
+    final declaring = part.type;
+    if (declaring is! InterfaceType) break;
+    for (final field in declaring.element.fields) {
+      final name = field.name;
+      if (field.isStatic || name == null || fields.containsKey(name)) continue;
+      final value = part.getField(name);
+      if (value != null) fields[name] = render(value, depth + 1);
+    }
+  }
+  return {'type': identity(element), 'fields': fields};
+}

@@ -6,6 +6,7 @@ import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.ir.declarations.IrDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
+import org.jetbrains.kotlin.ir.declarations.IrDeclarationWithVisibility
 import org.jetbrains.kotlin.ir.declarations.IrField
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrFunction
@@ -177,6 +178,7 @@ class EvidenceRecorder(
                     "kind" to "initializer",
                     "owner" to owner,
                     "property" to property?.let(::propertyId),
+                    "value" to constant(initializer.expression),
                     "file" to path,
                     *span(declaration).toTypedArray(),
                 )
@@ -226,6 +228,7 @@ class EvidenceRecorder(
                             ?.type
                             ?.let(::render),
                     "abstract" to ((declaration as? IrSimpleFunction)?.body == null && declaration !is IrConstructor),
+                    "visibility" to (declaration as? IrDeclarationWithVisibility)?.visibility?.name,
                     "overrides" to
                         (declaration as? IrSimpleFunction)
                             ?.overriddenSymbols

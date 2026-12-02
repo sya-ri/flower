@@ -19,3 +19,4 @@ prototype/
 **/node_modules/
 .cloudflare/
 addons/kotlin/plugin/build/
+addons/dart/recorder/.dart_tool/

@@ -112,6 +112,14 @@ export interface EvidenceDeclaration extends EvidenceSpan {
    */
   abstract?: boolean;
   /**
+   * Declared visibility, such as `public` or `private`.
+   */
+  visibility?: string;
+  /**
+   * Compile-time value of a property initializer, when it is a constant.
+   */
+  value?: unknown;
+  /**
    * Signatures of the declarations this function overrides.
    */
   overrides?: string[];

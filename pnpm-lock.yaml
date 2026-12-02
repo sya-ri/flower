@@ -248,6 +248,12 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
+  addons/dart:
+    dependencies:
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
   addons/discord:
     dependencies:
       '@flower-code-analysis/fetch':
@@ -310,6 +316,30 @@ importers:
       typescript:
         specifier: 5.9.3
         version: 5.9.3
+
+  addons/gql:
+    dependencies:
+      '@flower-code-analysis/dart':
+        specifier: workspace:*
+        version: link:../dart
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
+  addons/graphql:
+    dependencies:
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
+  addons/graphql-kotlin:
+    dependencies:
+      '@flower-code-analysis/kotlin':
+        specifier: workspace:*
+        version: link:../kotlin
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
 
   addons/hey-api:
     dependencies:
