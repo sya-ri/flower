@@ -7,6 +7,52 @@ import { walk, type TypeScriptContext } from "./index.ts";
 const assignments = new WeakMap<ts.VariableDeclaration, ts.Expression[] | undefined>();
 
 /**
+ * Identifiers and property accesses of each file by name, in source order, so a binding or field
+ * looks at the occurrences of its own name instead of walking the file again.
+ */
+const occurrences = new WeakMap<
+  ts.SourceFile,
+  {
+    /** Identifiers by their text. */
+    identifiers: Map<string, ts.Identifier[]>;
+    /** Property accesses by their member name. */
+    accesses: Map<string, ts.PropertyAccessExpression[]>;
+  }
+>();
+
+/**
+ * The indexed occurrences of a file, built on first use.
+ */
+function occurrencesOf(file: ts.SourceFile) {
+  let found = occurrences.get(file);
+  if (found) return found;
+  found = { identifiers: new Map(), accesses: new Map() };
+  const { identifiers, accesses } = found;
+  walk(file, (node) => {
+    if (ts.isIdentifier(node)) {
+      const list = identifiers.get(node.text);
+      if (list) list.push(node);
+      else identifiers.set(node.text, [node]);
+    } else if (ts.isPropertyAccessExpression(node)) {
+      const list = accesses.get(node.name.text);
+      if (list) list.push(node);
+      else accesses.set(node.name.text, [node]);
+    }
+  });
+  occurrences.set(file, found);
+  return found;
+}
+
+/**
+ * Whether a node lies inside another, or is it.
+ */
+function within(node: ts.Node, scope: ts.Node): boolean {
+  for (let current: ts.Node | undefined = node; current; current = current.parent)
+    if (current === scope) return true;
+  return false;
+}
+
+/**
  * Values a mutable binding can hold, or undefined when an update is not a plain assignment.
  */
 export function assignedValues(
@@ -21,10 +67,12 @@ export function assignedValues(
         ? [binding.initializer]
         : []
       : undefined;
-  if (values)
-    walk(scope!, (node) => {
-      if (!values || !ts.isIdentifier(node) || node === binding.name) return;
-      if (c.binding(node) !== binding) return;
+  if (values && ts.isIdentifier(binding.name))
+    for (const node of occurrencesOf(binding.getSourceFile()).identifiers.get(binding.name.text) ??
+      []) {
+      if (!values) break;
+      if (node === binding.name || !within(node, scope!)) continue;
+      if (c.binding(node) !== binding) continue;
       const parent = node.parent;
       if (
         ts.isBinaryExpression(parent) &&
@@ -38,7 +86,7 @@ export function assignedValues(
         )
           values.push(parent.right);
       } else if (written(node)) values = undefined;
-    });
+    }
   assignments.set(binding, values);
   return values;
 }
@@ -97,10 +145,10 @@ export function fieldValues(field: ts.PropertyDeclaration): ts.Expression[] | un
         : []
       : undefined;
   const name = ts.isIdentifier(field.name) ? field.name.text : undefined;
-  if (values)
-    walk(field.getSourceFile(), (node) => {
-      if (!values || !ts.isPropertyAccessExpression(node) || node.name.text !== name) return;
-      if (!written(node)) return;
+  if (values && name)
+    for (const node of occurrencesOf(field.getSourceFile()).accesses.get(name) ?? []) {
+      if (!values) break;
+      if (!written(node)) continue;
       const container =
         node.expression.kind === ts.SyntaxKind.ThisKeyword
           ? ts.findAncestor(node, (item) => ts.isClassLike(item))
@@ -109,7 +157,7 @@ export function fieldValues(field: ts.PropertyDeclaration): ts.Expression[] | un
       const base = container?.heritageClauses
         ?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)
         ?.types[0]?.expression.getText();
-      if (container && container !== owner && (!base || base !== owner.name?.getText())) return;
+      if (container && container !== owner && (!base || base !== owner.name?.getText())) continue;
       const own = container === owner;
       const parent = node.parent;
       if (
@@ -120,7 +168,7 @@ export function fieldValues(field: ts.PropertyDeclaration): ts.Expression[] | un
       )
         values.push(parent.right);
       else values = undefined;
-    });
+    }
   fields.set(field, values);
   return values;
 }

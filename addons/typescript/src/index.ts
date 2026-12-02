@@ -646,14 +646,25 @@ export function createTypeScriptAdapter(
       }
       const libraryRoot = dirname(ts.getDefaultLibFilePath(defaults));
 
+      // Whether each compiler file is a standard library, by file name.
+      const standardLibraries = new Map<string, boolean>();
       /**
        * Only compiler-supplied libraries augment captured inputs; dependency bodies stay excluded.
        */
       const standardLibrary = (filename: string) => {
-        if (declarations.has(resolve(filename))) return true;
-        const path = relative(libraryRoot, filename);
-        return !isAbsolute(path) && !path.startsWith("..") && filename.endsWith(".d.ts");
+        // Value flow asks for the same few files very often, and path arithmetic dominates then.
+        let standard = standardLibraries.get(filename);
+        if (standard === undefined) {
+          const path = relative(libraryRoot, filename);
+          standard =
+            declarations.has(resolve(filename)) ||
+            (!isAbsolute(path) && !path.startsWith("..") && filename.endsWith(".d.ts"));
+          standardLibraries.set(filename, standard);
+        }
+        return standard;
       };
+      // Declaration providers by compiler file name, for the same reason.
+      const providers = new Map<string, TypeScriptDeclarations | undefined>();
       const programs = new Map<string, ts.Program>();
       const declarationSyntax = new Map<string, ts.SourceFile>();
       for (const inputs of scopes.values()) {
@@ -1059,12 +1070,32 @@ export function createTypeScriptAdapter(
         return original;
       };
 
+      // Declarations of nodes the compiler alone resolves, which do not change during analysis.
+      const resolvedDeclarations = new WeakMap<ts.Node, ts.Declaration | undefined>();
+      // Lexical bindings by node, for the same reason.
+      const bindings = new WeakMap<ts.Node, ts.Declaration | undefined>();
+
       /**
        * Resolve imports, destructured namespace members, and default exports without alias cycles.
        */
       const declaration = (
         node: ts.Node,
         seen = new Set<ts.Node>(),
+      ): ts.Declaration | undefined => {
+        // A property access may fall back to inferred types, which value flow refines.
+        const stable = seen.size === 0 && !ts.isPropertyAccessExpression(node);
+        if (stable && resolvedDeclarations.has(node)) return resolvedDeclarations.get(node);
+        const result = resolveDeclaration(node, seen);
+        if (stable) resolvedDeclarations.set(node, result);
+        return result;
+      };
+
+      /**
+       * Resolve the declaration of a node; see {@link declaration}.
+       */
+      const resolveDeclaration = (
+        node: ts.Node,
+        seen: Set<ts.Node>,
       ): ts.Declaration | undefined => {
         if (seen.has(node)) return;
         const checker = checkers.get(node.getSourceFile());
@@ -1657,6 +1688,8 @@ export function createTypeScriptAdapter(
          * Value-flow rules need lexical binding identity independently of the symbol's declared type.
          */
         binding(node) {
+          // The compiler's symbols do not change during analysis, so each node is resolved once.
+          if (bindings.has(node)) return bindings.get(node);
           const checker = checkers.get(node.getSourceFile());
           let symbol = checker?.getSymbolAtLocation(node);
           if (symbol?.valueDeclaration && ts.isShorthandPropertyAssignment(symbol.valueDeclaration))
@@ -1664,7 +1697,9 @@ export function createTypeScriptAdapter(
           if (symbol && symbol.flags & ts.SymbolFlags.Alias)
             symbol = checker!.getAliasedSymbol(symbol);
           const declaration = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
-          return declaration && canonical(declaration);
+          const found = declaration && canonical(declaration);
+          bindings.set(node, found);
+          return found;
         },
         /**
          * Type inspection stays within the owning file's existing compiler program.
@@ -1743,7 +1778,8 @@ export function createTypeScriptAdapter(
         declarationProvider(node) {
           const filename = node.getSourceFile()?.fileName;
           if (!filename) return;
-          return (
+          if (providers.has(filename)) return providers.get(filename);
+          const provider =
             declarations.get(resolve(filename)) ??
             (standardLibrary(filename)
               ? {
@@ -1752,8 +1788,9 @@ export function createTypeScriptAdapter(
                   files: [basename(filename)],
                   standard: true,
                 }
-              : undefined)
-          );
+              : undefined);
+          providers.set(filename, provider);
+          return provider;
         },
         /**
          * Module exports use the captured compiler graph and preserve workspace source ownership.
