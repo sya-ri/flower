@@ -548,6 +548,68 @@ test("SQLDelight queries reach the tables of their labeled statements, and Komap
   assert.ok(!snapshot.nodes.some((node) => node.label.includes("QueryDsl")));
 });
 
+test("Komapper SQL templates given as constants reach the tables their SQL uses", async (t) => {
+  const sources = {
+    "src/main/kotlin/OrderTemplate.kt":
+      'package example.order\nconst val TOTALS = "SELECT PLAN_CODE, SUM(AMOUNT) FROM ORDER_TBL JOIN PLANS USING (PLAN_CODE)"\nfun totals() = QueryDsl.fromTemplate(TOTALS)\n',
+  };
+  const root = await sourceWorkspace(sources);
+  const module = evidence(
+    sources,
+    [
+      {
+        id: "example.order.totals()",
+        name: "totals",
+        kind: "function",
+        file: "src/main/kotlin/OrderTemplate.kt",
+        line: 3,
+      },
+    ],
+    [
+      {
+        from: "example.order.totals()",
+        target: "org.komapper.core.dsl.QueryDsl.fromTemplate(kotlin.String)",
+        name: "org.komapper.core.dsl.QueryDsl.fromTemplate",
+        owner: "org.komapper.core.dsl.QueryDsl",
+        package: "org.komapper.core.dsl",
+        kind: "call",
+        external: true,
+        arguments: [
+          {
+            name: "sql",
+            kind: "Regular",
+            type: "kotlin.String",
+            value: "SELECT PLAN_CODE, SUM(AMOUNT) FROM ORDER_TBL JOIN PLANS USING (PLAN_CODE)",
+          },
+        ],
+        file: "src/main/kotlin/OrderTemplate.kt",
+        line: 3,
+      },
+    ],
+  );
+  const directory = await writeEvidence(root, module);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createKotlinAdapter(
+        [{ root: ".", directory }],
+        [(c) => komapperRules(c, { database: "mirror" })],
+      ),
+    ],
+    resolvers: [],
+  });
+  const totals = snapshot.nodes.find((node) => node.label === "totals")!;
+  const tables = snapshot.edges
+    .filter((edge) => edge.from === totals.id && edge.evidence === "komapper-template")
+    .map((edge) => `${edge.kind} ${snapshot.nodes.find((node) => node.id === edge.to)!.label}`)
+    .sort();
+  assert.deepEqual(tables, ["read ORDER_TBL", "read PLANS"]);
+  assert.ok(!snapshot.nodes.some((node) => node.label.includes("fromTemplate")));
+});
+
 test("Configured library contracts turn SDK calls into external systems", async (t) => {
   const sources = {
     "src/Storage.kt": "package example\nfun upload(client: StorageClient) { client.putObject() }\n",
@@ -649,6 +711,11 @@ test("The compiler plugin records resolved calls, lambdas, and constant argument
   assert.equal(lambda.parameter, "build");
   const read = module.calls.find((call) => call.name === "example.Store.read")!;
   assert.equal(read.from, lambda.id);
+  // The receiver passes the enclosing function's parameter on unchanged.
+  assert.equal(
+    read.arguments?.find((argument) => argument.kind === "DispatchReceiver")?.parameter,
+    "store",
+  );
   const override = module.declarations.find(
     (declaration) => declaration.id === "example.MemoryStore.read(kotlin.String)",
   )!;

@@ -49,7 +49,10 @@ Future<void> main(List<String> args) async {
   final base = Directory(root).absolute.path;
   final included = [
     for (final path in includes.isEmpty ? ['.'] : includes)
-      Directory('$base/$path').absolute.uri.normalizePath().toFilePath().replaceFirst(RegExp(r'/$'), ''),
+      Directory('$base/$path').absolute.uri
+          .normalizePath()
+          .toFilePath()
+          .replaceFirst(RegExp(r'/$'), ''),
   ];
   final collection = AnalysisContextCollection(includedPaths: included);
   final recorder = Recorder(base);
@@ -57,21 +60,26 @@ Future<void> main(List<String> args) async {
   // analysis options exclude from linting: it still runs and holds framework wiring.
   final files = <String>{
     for (final directory in included)
-      for (final entity in Directory(directory).listSync(recursive: true, followLinks: false))
+      for (final entity in Directory(
+        directory,
+      ).listSync(recursive: true, followLinks: false))
         if (entity is File &&
             entity.path.endsWith('.dart') &&
             !entity.path.contains('/.dart_tool/') &&
             !entity.path.contains('/build/'))
           entity.absolute.uri.normalizePath().toFilePath(),
-  }.toList()
-    ..sort();
+  }.toList()..sort();
   for (final path in files) {
     final context = collection.contexts
-        .where((context) => path.startsWith('${context.contextRoot.root.path}/'))
+        .where(
+          (context) => path.startsWith('${context.contextRoot.root.path}/'),
+        )
         .fold<AnalysisContext?>(
           null,
-          (best, context) => best == null ||
-                  context.contextRoot.root.path.length > best.contextRoot.root.path.length
+          (best, context) =>
+              best == null ||
+                  context.contextRoot.root.path.length >
+                      best.contextRoot.root.path.length
               ? context
               : best,
         );
@@ -104,26 +112,30 @@ class Recorder {
       'sha256': sha256.convert(File(path).readAsBytesSync()).toString(),
       'library': result.libraryElement.uri.toString(),
     });
-    result.unit.accept(_Visitor(this, result));
+    final visitor = _Visitor(this, result);
+    result.unit.accept(visitor);
+    visitor.resolveArguments();
   }
 
   /// A path relative to the project root, or absolute when it lies outside.
-  String relative(String path) => path.startsWith('$base/') ? path.substring(base.length + 1) : path;
+  String relative(String path) =>
+      path.startsWith('$base/') ? path.substring(base.length + 1) : path;
 
   Map<String, Object?> toJson() => {
-        'schema': 'flower-dart/1',
-        'files': files,
-        'classes': classes,
-        'declarations': declarations,
-        // Calls into files outside this run are external.
-        'calls': [
-          for (final call in calls)
-            {
-              ...call,
-              if (!recorded.contains(call.remove('targetPath'))) 'external': true,
-            },
-        ],
-      };
+    'schema': 'flower-dart/1',
+    'files': files,
+    'classes': classes,
+    'declarations': declarations,
+    // Calls into files outside this run are external.
+    'calls': [
+      for (final call in calls)
+        {
+          for (final MapEntry(:key, :value) in call.entries)
+            if (key != 'targetPath') key: value,
+          if (!recorded.contains(call['targetPath'])) 'external': true,
+        },
+    ],
+  };
 }
 
 /// Identity of an element shared by its declaration and every call to it.
@@ -146,7 +158,8 @@ String? identity(Element? element) {
     _ => '',
   };
   if (current is LibraryElement) return library;
-  if (enclosing is InstanceElement) return '$prefix${identity(enclosing)}.$name';
+  if (enclosing is InstanceElement)
+    return '$prefix${identity(enclosing)}.$name';
   if (enclosing is ExecutableElement || current is LocalFunctionElement) {
     // Local declarations are told apart by where they start.
     return '${identity(enclosing)}@${current.firstFragment.offset}';
@@ -165,6 +178,21 @@ class _Visitor extends GeneralizingAstVisitor<void> {
 
   /// Arguments of the call being visited, by expression, so closures know their receiving call.
   final receivers = <Expression, (int, String)>{};
+
+  /// Initializers of final local variables, so an argument reading one stands for its value.
+  final localInitializers = <Element, Expression>{};
+
+  /// Calls by the expression recorded for them, and arguments waiting for the calls they hold.
+  final callsByNode = <AstNode, int>{};
+  final pendingArguments = <(Map<String, Object?>, AstNode)>[];
+
+  /// Point arguments that are calls at those calls, once the unit's calls are recorded.
+  void resolveArguments() {
+    for (final (argument, node) in pendingArguments) {
+      if (callsByNode[node] case final index?) argument['call'] = index;
+    }
+    pendingArguments.clear();
+  }
 
   Map<String, Object?> span(AstNode node, [int? offset]) {
     final start = result.lineInfo.getLocation(offset ?? node.offset);
@@ -193,7 +221,9 @@ class _Visitor extends GeneralizingAstVisitor<void> {
         return;
       case FunctionExpression() when node.parent is! FunctionDeclaration:
         final element = node.declaredFragment?.element;
-        final id = element == null ? null : '${stack.lastOrNull ?? ''}@${node.offset}';
+        final id = element == null
+            ? null
+            : '${stack.lastOrNull ?? ''}@${node.offset}';
         if (id == null) break;
         final receiver = receivers[node];
         recorder.declarations.add({
@@ -206,14 +236,28 @@ class _Visitor extends GeneralizingAstVisitor<void> {
           ...span(node),
         });
         return enter(id, node);
+      case VariableDeclaration(:final initializer?, :final declaredFragment?)
+          when declaredFragment.element is LocalVariableElement && node.isFinal:
+        localInitializers[declaredFragment.element] = initializer;
       case Declaration():
         if (declaration(node) case final id?) return enter(id, node);
       case MethodInvocation():
-        call(node, node.methodName.element, 'call', node.argumentList, node.methodName.offset);
+        call(
+          node,
+          node.methodName.element,
+          'call',
+          node.argumentList,
+          node.methodName.offset,
+        );
       case FunctionExpressionInvocation():
         call(node, node.element, 'call', node.argumentList);
       case InstanceCreationExpression():
-        call(node, node.constructorName.element, 'constructor', node.argumentList);
+        call(
+          node,
+          node.constructorName.element,
+          'constructor',
+          node.argumentList,
+        );
       case SuperConstructorInvocation():
         call(node, node.element, 'constructor', node.argumentList);
       case RedirectingConstructorInvocation():
@@ -238,9 +282,13 @@ class _Visitor extends GeneralizingAstVisitor<void> {
         return null;
       case TopLevelVariableElement() || FieldElement():
         final variable = element as PropertyInducingElement;
-        if (node is! VariableDeclaration || node.initializer == null) return null;
-        final id = 'init:${identity(variable.enclosingElement) ?? ''}.${variable.name ?? ''}';
-        final constant = variable.isConst ? render(variable.computeConstantValue(), 0) : null;
+        if (node is! VariableDeclaration || node.initializer == null)
+          return null;
+        final id =
+            'init:${identity(variable.enclosingElement) ?? ''}.${variable.name ?? ''}';
+        final constant = variable.isConst
+            ? render(variable.computeConstantValue(), 0)
+            : null;
         recorder.declarations.add({
           'id': id,
           'name': variable.name ?? '',
@@ -248,7 +296,8 @@ class _Visitor extends GeneralizingAstVisitor<void> {
           if (variable.enclosingElement is InstanceElement)
             'owner': identity(variable.enclosingElement),
           'property': identity(variable.getter),
-          if (variable.isStatic || variable is TopLevelVariableElement) 'static': true,
+          if (variable.isStatic || variable is TopLevelVariableElement)
+            'static': true,
           if (constant != null) 'constant': constant,
           'returns': type(variable.type),
           'annotations': annotations(variable),
@@ -274,7 +323,8 @@ class _Visitor extends GeneralizingAstVisitor<void> {
             'parent': stack.lastOrNull,
           if (element.isAbstract) 'abstract': true,
           if (element.isStatic) 'static': true,
-          if (element is ConstructorElement && element.isFactory) 'factory': true,
+          if (element is ConstructorElement && element.isFactory)
+            'factory': true,
           'overrides': overrides(element),
           'returns': type(element.returnType),
           'annotations': annotations(element),
@@ -300,8 +350,10 @@ class _Visitor extends GeneralizingAstVisitor<void> {
       },
       'supertypes': [
         if (element is InterfaceElement)
-          for (final supertype in element.allSupertypes) identity(supertype.element),
-        if (element is ExtensionElement && element.extendedType is InterfaceType)
+          for (final supertype in element.allSupertypes)
+            identity(supertype.element),
+        if (element is ExtensionElement &&
+            element.extendedType is InterfaceType)
           identity((element.extendedType as InterfaceType).element),
       ],
       'annotations': annotations(element),
@@ -313,15 +365,16 @@ class _Visitor extends GeneralizingAstVisitor<void> {
   List<String> overrides(ExecutableElement element) {
     final enclosing = element.enclosingElement;
     final name = element.name;
-    if (enclosing is! InterfaceElement || name == null || element.isStatic) return const [];
+    if (enclosing is! InterfaceElement || name == null || element.isStatic)
+      return const [];
     if (element is ConstructorElement) return const [];
     return [
       for (final supertype in enclosing.allSupertypes)
         if (switch (element) {
-          GetterElement() => supertype.getGetter(name),
-          SetterElement() => supertype.getSetter(name),
-          _ => supertype.getMethod(name),
-        }
+              GetterElement() => supertype.getGetter(name),
+              SetterElement() => supertype.getSetter(name),
+              _ => supertype.getMethod(name),
+            }
             case final overridden?)
           if (identity(overridden) case final id?) id,
     ];
@@ -344,22 +397,32 @@ class _Visitor extends GeneralizingAstVisitor<void> {
   }
 
   List<Map<String, Object?>> annotations(Element element) => [
-        for (final annotation in element.metadata.annotations)
-          {
-            'type': switch (annotation.element) {
-              ConstructorElement(:final enclosingElement) => identity(enclosingElement),
-              GetterElement(:final returnType) when returnType is InterfaceType =>
-                identity(returnType.element),
-              final other => identity(other),
-            },
-            if (render(annotation.computeConstantValue(), 0) case final value?) 'value': value,
-          },
-      ];
+    for (final annotation in element.metadata.annotations)
+      {
+        'type': switch (annotation.element) {
+          ConstructorElement(:final enclosingElement) => identity(
+            enclosingElement,
+          ),
+          GetterElement(:final returnType) when returnType is InterfaceType =>
+            identity(returnType.element),
+          final other => identity(other),
+        },
+        if (render(annotation.computeConstantValue(), 0) case final value?)
+          'value': value,
+      },
+  ];
 
-  void call(AstNode node, Element? target, String kind, ArgumentList? arguments, [int? offset]) {
+  void call(
+    AstNode node,
+    Element? target,
+    String kind,
+    ArgumentList? arguments, [
+    int? offset,
+  ]) {
     final id = identity(target);
     if (id == null || stack.isEmpty) return;
     final index = recorder.calls.length;
+    callsByNode[node] = index;
     final location = target?.baseElement.firstFragment.libraryFragment;
     final enclosing = target?.enclosingElement;
     recorder.calls.add({
@@ -371,21 +434,34 @@ class _Visitor extends GeneralizingAstVisitor<void> {
       'library': target?.library?.uri.toString(),
       'kind': kind,
       'targetPath': location?.source.fullName,
-      if (location != null && recorder.relative(location.source.fullName) != location.source.fullName)
+      if (location != null &&
+          recorder.relative(location.source.fullName) !=
+              location.source.fullName)
         'targetFile': recorder.relative(location.source.fullName),
-      if (node is Expression && node.staticType != null) 'type': type(node.staticType!),
+      if (node is Expression && node.staticType != null)
+        'type': type(node.staticType!),
       'arguments': [
-        for (final (position, argument) in (arguments?.arguments ?? const <Argument>[]).indexed)
+        for (final (position, argument)
+            in (arguments?.arguments ?? const <Argument>[]).indexed)
           this.argument(argument, position, index),
       ],
       ...span(node, offset),
     });
   }
 
-  /// One argument: its parameter, static type, literal value, and what it references.
+  /// One argument: its parameter, static type, literal value, string template, the enclosing
+  /// function's parameter it passes on, the call it is, and what it references.
   Map<String, Object?> argument(Argument argument, int position, int call) {
-    final expression = argument.argumentExpression;
-    final name = argument is NamedArgument ? argument.name.lexeme : '$position';
+    final written = argument.argumentExpression;
+    // A final local variable stands for the value it was initialized with.
+    final expression = switch (written) {
+      SimpleIdentifier(:final element?) =>
+        localInitializers[element] ?? written,
+      _ => written,
+    };
+    final name =
+        argument.correspondingParameter?.name ??
+        (argument is NamedArgument ? argument.name.lexeme : '$position');
     if (expression is FunctionExpression) receivers[expression] = (call, name);
     final value = switch (expression) {
       SimpleStringLiteral(:final value) => value,
@@ -398,20 +474,56 @@ class _Visitor extends GeneralizingAstVisitor<void> {
       PropertyAccess(:final propertyName) => identity(propertyName.element),
       _ => null,
     };
-    return {
+    final recorded = {
       'name': name,
-      if (expression.staticType != null) 'type': expression.staticType!.getDisplayString(),
+      if (expression.staticType != null)
+        'type': expression.staticType!.getDisplayString(),
       if (value != null) 'value': value,
+      if (template(expression) case final parts?) 'template': parts,
+      if (parameterOf(expression) case final parameter?) 'parameter': parameter,
       if (expression is FunctionExpression) 'closure': true,
       if (referenced != null) 'references': [referenced],
     };
+    if (expression is InvocationExpression ||
+        expression is InstanceCreationExpression) {
+      pendingArguments.add((recorded, expression));
+    }
+    return recorded;
+  }
+
+  /// The parameter of the enclosing function that an expression reads unchanged.
+  String? parameterOf(Expression expression) => switch (expression) {
+    SimpleIdentifier(:final element) when element is FormalParameterElement =>
+      element.name,
+    _ => null,
+  };
+
+  /// The parts of a string interpolation: literal text, a parameter of the enclosing function, or
+  /// any other expression as a dynamic part.
+  List<Map<String, Object?>>? template(Expression expression) {
+    if (expression is! StringInterpolation) return null;
+    return [
+      for (final element in expression.elements)
+        // Interpolations hold empty text between adjacent expressions and at their ends.
+        if (element is! InterpolationString || element.value.isNotEmpty)
+          switch (element) {
+            InterpolationString(:final value) => {'text': value},
+            InterpolationExpression(:final expression) => switch (parameterOf(
+              expression,
+            )) {
+              final parameter? => {'parameter': parameter},
+              null => {'dynamic': true},
+            },
+          },
+    ];
   }
 
   /// A read of a getter or variable, or a tear-off of a function, that is not itself a call.
   void reference(SimpleIdentifier node) {
     final parent = node.parent;
     if (parent is MethodInvocation && parent.methodName == node) return;
-    if (parent is ConstructorName || parent is NamedType || parent is Label) return;
+    if (parent is ConstructorName || parent is NamedType || parent is Label)
+      return;
     if (node.inDeclarationContext()) return;
     final element = node.element;
     switch (element) {
@@ -419,8 +531,11 @@ class _Visitor extends GeneralizingAstVisitor<void> {
         call(node, element, 'get', null);
       case SetterElement():
         call(node, element, 'set', null);
-      case TopLevelFunctionElement() || MethodElement() || LocalFunctionElement():
-        if (parent is FunctionExpressionInvocation && parent.function == node) return;
+      case TopLevelFunctionElement() ||
+          MethodElement() ||
+          LocalFunctionElement():
+        if (parent is FunctionExpressionInvocation && parent.function == node)
+          return;
         call(node, element, 'reference', null);
       default:
     }
@@ -434,7 +549,8 @@ Object? render(DartObject? object, int depth) {
   if (object.toBoolValue() case final value?) return value;
   if (object.toIntValue() case final value?) return value;
   // JSON has no infinities or NaN.
-  if (object.toDoubleValue() case final value?) return value.isFinite ? value : value.toString();
+  if (object.toDoubleValue() case final value?)
+    return value.isFinite ? value : value.toString();
   if (object.toListValue() case final values?) {
     return [for (final value in values) render(value, depth + 1)];
   }
@@ -457,7 +573,11 @@ Object? render(DartObject? object, int depth) {
   }
   final fields = <String, Object?>{};
   // Inherited fields hang off the object's superclass part.
-  for (DartObject? part = object; part != null; part = part.getField('(super)')) {
+  for (
+    DartObject? part = object;
+    part != null;
+    part = part.getField('(super)')
+  ) {
     final declaring = part.type;
     if (declaring is! InterfaceType) break;
     for (final field in declaring.element.fields) {

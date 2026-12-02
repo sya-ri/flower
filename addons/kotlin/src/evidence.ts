@@ -161,6 +161,10 @@ export interface EvidenceArgument {
    * Properties or enum entries the argument reads directly.
    */
   references?: string[];
+  /**
+   * Parameter of the calling function that the argument passes on unchanged.
+   */
+  parameter?: string;
 }
 
 /**

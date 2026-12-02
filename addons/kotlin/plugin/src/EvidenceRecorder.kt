@@ -15,6 +15,7 @@ import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrTypeParameter
+import org.jetbrains.kotlin.ir.declarations.IrValueParameter
 import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrClassReference
 import org.jetbrains.kotlin.ir.expressions.IrConst
@@ -24,6 +25,7 @@ import org.jetbrains.kotlin.ir.expressions.IrFunctionExpression
 import org.jetbrains.kotlin.ir.expressions.IrFunctionReference
 import org.jetbrains.kotlin.ir.expressions.IrGetEnumValue
 import org.jetbrains.kotlin.ir.expressions.IrGetField
+import org.jetbrains.kotlin.ir.expressions.IrGetValue
 import org.jetbrains.kotlin.ir.expressions.IrMemberAccessExpression
 import org.jetbrains.kotlin.ir.expressions.IrPropertyReference
 import org.jetbrains.kotlin.ir.expressions.IrRichFunctionReference
@@ -343,6 +345,7 @@ class EvidenceRecorder(
                         "value" to constant(argument),
                         "lambda" to (lambda != null),
                         "references" to referenced(argument),
+                        "parameter" to parameterOf(argument),
                     )
                 }
             calls +=
@@ -406,6 +409,14 @@ class EvidenceRecorder(
             is IrTypeOperatorCall -> referenced(argument.argument)
             else -> emptyList()
         }
+
+    /**
+     * Name of the enclosing function's parameter that an argument passes on unchanged.
+     */
+    private fun parameterOf(expression: IrExpression): String? {
+        val parameter = (expression as? IrGetValue)?.symbol?.owner as? IrValueParameter ?: return null
+        return parameter.name.asString().takeIf { parameter.kind == IrParameterKind.Regular }
+    }
 
     /**
      * Compile-time string value of an expression, following string templates and `const val`s.

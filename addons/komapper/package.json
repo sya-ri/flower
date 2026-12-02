@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@flower-code-analysis/kotlin": "workspace:*",
+    "@flower-code-analysis/sql": "workspace:*",
     "flower-code-analysis": "workspace:*"
   }
 }

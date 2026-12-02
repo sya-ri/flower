@@ -181,7 +181,7 @@ export interface DartDeclaration extends DartSpan {
  */
 export interface DartArgument {
   /**
-   * Parameter name, or the position of a positional argument.
+   * Name of the parameter receiving the argument, or the position when it is unknown.
    */
   name: string;
   /**
@@ -200,6 +200,32 @@ export interface DartArgument {
    * Identities the argument reads directly, such as a variable or a static getter.
    */
   references?: string[];
+  /**
+   * Parts of a string interpolation: literal text, a parameter of the calling function, or a
+   * dynamic part.
+   */
+  template?: (
+    | {
+        /** Literal text. */
+        text: string;
+      }
+    | {
+        /** Parameter of the calling function. */
+        parameter: string;
+      }
+    | {
+        /** Any other expression. */
+        dynamic: true;
+      }
+  )[];
+  /**
+   * Parameter of the calling function that the argument passes on unchanged.
+   */
+  parameter?: string;
+  /**
+   * Position of the recorded call the argument is, in the same evidence file.
+   */
+  call?: number;
 }
 
 /**

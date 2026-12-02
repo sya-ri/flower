@@ -1,5 +1,10 @@
 import type { GraphNode } from "flower-code-analysis";
-import type { EvidenceDeclaration, KotlinContext, KotlinRule } from "@flower-code-analysis/kotlin";
+import type {
+  EvidenceCall,
+  EvidenceDeclaration,
+  KotlinContext,
+  KotlinRule,
+} from "@flower-code-analysis/kotlin";
 
 /**
  * graphql-kotlin interfaces whose implementations contribute root fields, by operation type.
@@ -39,7 +44,8 @@ const dataLoaderLookups = new Set([
  * root field, which becomes an endpoint with protocol `graphql`. The schema generator also calls
  * the functions of the types a field returns as field resolvers, so the endpoint reaches them.
  * Loading through a DataLoader by a constant name reaches the `getDataLoader` of the
- * `KotlinDataLoader` whose `dataLoaderName` is that constant.
+ * `KotlinDataLoader` whose `dataLoaderName` is that constant. When a helper passes its own
+ * parameter on as the name, each call of the helper with a constant reaches that loader.
  */
 export function graphqlKotlinRules(context: KotlinContext): KotlinRule {
   /**
@@ -55,6 +61,26 @@ export function graphqlKotlinRules(context: KotlinContext): KotlinRule {
   };
   // `getDataLoader` of each DataLoader implementation, by its constant `dataLoaderName`.
   const dataLoaders = new Map<string, string[]>();
+  // Lookups whose name is a parameter of the function making them, with that parameter.
+  const forwarded: [EvidenceCall, string][] = [];
+
+  /**
+   * Connect a caller to the loaders registered under a name.
+   */
+  const load = (owner: GraphNode, name: string, call: EvidenceCall) => {
+    for (const id of dataLoaders.get(name) ?? []) {
+      const loader = context.node(id);
+      if (loader && loader !== owner)
+        context.addEdge(
+          owner,
+          loader,
+          context.location(call),
+          "call",
+          "inferred",
+          "graphql-kotlin-dataloader",
+        );
+    }
+  };
   return {
     id: "graphql-kotlin",
 
@@ -88,28 +114,31 @@ export function graphqlKotlinRules(context: KotlinContext): KotlinRule {
      */
     call(call, owner) {
       if (!dataLoaderLookups.has(call.name)) return;
-      const name = call.arguments?.find(
-        (argument) => argument.kind === "Regular" && argument.type === "kotlin.String",
-      )?.value;
-      if (typeof name !== "string") return;
-      for (const id of dataLoaders.get(name) ?? []) {
-        const loader = context.node(id);
-        if (loader && loader !== owner)
-          context.addEdge(
-            owner,
-            loader,
-            context.location(call),
-            "call",
-            "inferred",
-            "graphql-kotlin-dataloader",
-          );
-      }
+      const argument = call.arguments?.find(
+        (item) => item.kind === "Regular" && item.type === "kotlin.String",
+      );
+      if (typeof argument?.value === "string") load(owner, argument.value, call);
+      else if (argument?.parameter) forwarded.push([call, argument.parameter]);
     },
 
     /**
-     * Add an endpoint for every root field once every declaration has its node.
+     * Add an endpoint for every root field once every declaration has its node, and connect
+     * the callers of helpers that forward a loader name.
      */
     finish() {
+      for (const [lookup, parameter] of forwarded) {
+        // The helper is the function around the lookup, outside any lambdas.
+        let helper = context.declarations.get(lookup.from);
+        while (helper?.kind === "lambda" && helper.parent)
+          helper = context.declarations.get(helper.parent);
+        if (!helper) continue;
+        for (const call of context.calls) {
+          if (call.target !== helper.id || !context.captured(call.file)) continue;
+          const name = call.arguments?.find((item) => item.name === parameter)?.value;
+          const owner = context.owner(call.from);
+          if (owner && typeof name === "string") load(owner, name, call);
+        }
+      }
       const members = new Map<string, EvidenceDeclaration[]>();
       for (const declaration of context.declarations.values())
         if (declaration.owner)

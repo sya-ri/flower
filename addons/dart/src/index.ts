@@ -12,6 +12,7 @@ import {
 } from "flower-code-analysis";
 import {
   readEvidence,
+  type DartArgument,
   type DartCall,
   type DartClass,
   type DartDeclaration,
@@ -64,6 +65,11 @@ export interface DartContext {
    * Closures passed to a call.
    */
   closures(call: DartCall): DartDeclaration[];
+
+  /**
+   * The recorded call that an argument of a call is, such as `Uri.parse(…)` given to a request.
+   */
+  argumentCall(call: DartCall, argument: DartArgument): DartCall | undefined;
 
   /**
    * Whether a workspace path belongs to the captured sources.
@@ -280,6 +286,8 @@ export function createDartAdapter(
       const classes = new Map<string, DartClass>();
       const calls: DartCall[] = [];
       const closures = new Map<DartCall, DartDeclaration[]>();
+      // Calls of the same evidence file, by their position, for each call.
+      const siblings = new Map<DartCall, Map<number, DartCall>>();
       for (const { evidence } of recorded) {
         const local = new Map<number, DartCall>();
         for (const item of evidence.classes) if (!classes.has(item.id)) classes.set(item.id, item);
@@ -287,6 +295,7 @@ export function createDartAdapter(
           if (!declarations.has(item.id)) declarations.set(item.id, item);
         for (const call of evidence.calls) {
           local.set(call.id, call);
+          siblings.set(call, local);
           calls.push(call);
         }
         for (const item of evidence.declarations) {
@@ -323,6 +332,8 @@ export function createDartAdapter(
         calls,
         fragment,
         closures: (call) => closures.get(call) ?? [],
+        argumentCall: (call, argument) =>
+          argument.call === undefined ? undefined : siblings.get(call)?.get(argument.call),
         captured: usable,
         /**
          * Give a declaration a node of its own.

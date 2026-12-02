@@ -200,6 +200,15 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
+  addons/auto-route:
+    dependencies:
+      '@flower-code-analysis/dart':
+        specifier: workspace:*
+        version: link:../dart
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
   addons/axios:
     dependencies:
       '@flower-code-analysis/fetch':
@@ -250,6 +259,15 @@ importers:
 
   addons/dart:
     dependencies:
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
+  addons/dart-http:
+    dependencies:
+      '@flower-code-analysis/dart':
+        specifier: workspace:*
+        version: link:../dart
       flower-code-analysis:
         specifier: workspace:*
         version: link:../..
@@ -391,6 +409,9 @@ importers:
       '@flower-code-analysis/kotlin':
         specifier: workspace:*
         version: link:../kotlin
+      '@flower-code-analysis/sql':
+        specifier: workspace:*
+        version: link:../sql
       flower-code-analysis:
         specifier: workspace:*
         version: link:../..

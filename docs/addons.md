@@ -214,7 +214,7 @@ Rules use `--rules module#export` and `--rule-options`, as for the TypeScript ad
 
 - `ktorRules` from `@flower-code-analysis/ktor` turns Ktor routing into `api` nodes. Paths accumulate through nested `route` lambdas and through calls to functions that register routes, so `route("/a") { items() }` prefixes the routes that `fun Route.items()` registers. Each handler lambda gets its own node. Plugins installed with `Route.install` reach the routes around which they are installed, including through a function that receives the routes as a lambda; `Application.install` reaches every route. Routes outside every `routing { }` keep `prefixKnown: false`.
 - `sqldelightRules` from `@flower-code-analysis/sqldelight` connects calls to a generated `<File>Queries` method to the labeled statement of `<File>.sq` and its tables. Select the `.sq` extension so the files are captured; the package comes from the path below `sqldelight/`.
-- `komapperRules` from `@flower-code-analysis/komapper` connects Komapper calls whose arguments have an entity's metamodel type `_Entity` to the table named by `@KomapperTable`. `{ "database": "name" }` names the database of the store nodes.
+- `komapperRules` from `@flower-code-analysis/komapper` connects Komapper calls whose arguments have an entity's metamodel type `_Entity` to the table named by `@KomapperTable`. A SQL template given to `fromTemplate` or `executeTemplate` as a constant reaches the tables its SQL reads and writes. `{ "database": "name" }` names the database of the store nodes. A project whose templates are loaded at run time can supply their SQL with a rule of its own that sets the argument's `value` in `prepare`.
 - `libraryContractRules` from `@flower-code-analysis/kotlin` turns calls on configured client packages into external systems or stores. A `{name}` placeholder captures one package segment.
 
 ```json
@@ -238,8 +238,12 @@ dart run bin/record.dart --root /path/to/app --out /path/to/evidence.json --incl
 
 Select `flower-dart --index <workspace root>=<evidence file or directory>`. As for Kotlin, a captured file whose digest differs reports `DART_EVIDENCE_STALE` and is ignored, and a captured file without evidence reports `DART_EVIDENCE_MISSING`.
 
+An argument records the parameter it is passed to, its literal value, the parts of a string interpolation, the parameter of the calling function it passes on, and the recorded call it is; an argument reading a final local variable stands for the variable's initializer.
+
 Functions, methods, constructors, and accessors become nodes, and so do variable initializers that call something. A top-level `main` is an entry point. Calls inside a closure belong to the enclosing declaration unless a rule promotes the closure. A member reaches each override through an inferred `dispatch` edge. Reading a variable reaches its initializer. Constructing a source class reaches the members of the class and its source superclasses that override a library's member, such as a widget's `build` or a provider's `create`, because the library calls them. Calls into `dart:` libraries are standard API boundaries; other package calls reach library nodes.
 
+- `autoRouteRules` from `@flower-code-analysis/auto-route` turns auto_route route configurations into `screen` nodes. A route written inside its parent's `children` extends the parent's path, `:name` parameters become `{name}`, and each screen renders the page its generated route's `page` builds.
+- `dartHttpRules` from `@flower-code-analysis/dart-http` turns `package:http` requests into HTTP requests. The URL is read from a literal, an interpolation, a final local variable, or `Uri.parse` of one, also inside a source helper that returns a `Uri`; a helper's parameters take the values its callers pass. Other interpolated parts are unknown segments, and an address whose origin is unknown starts with `{origin}`, which the HTTP resolver matches with `--suffix-match`.
 - `gqlRules` from `@flower-code-analysis/gql` turns constant `DocumentNode` values built from the `gql` AST, as graphql_codegen and ferry generate them, into nodes named after their operations. Each root field an operation selects becomes a `graphql` request whose method is the operation type and whose address is the field name; aliases do not change it.
 
 ## GraphQL
@@ -262,6 +266,8 @@ Functions, methods, constructors, and accessors become nodes, and so do variable
 | `ktor`           | Ktor routes, nested route prefixes, route functions, and installed plugins from Kotlin evidence                                   |
 | `graphql-kotlin` | graphql-kotlin root fields and the field resolvers of the types they return, from Kotlin evidence                                 |
 | `gql`            | Operations of constant Dart gql documents and the root fields they request                                                        |
+| `auto-route`     | auto_route screens with nested paths and the pages they render                                                                    |
+| `dart-http`      | package:http requests and the URLs built through `Uri.parse` and source helpers                                                   |
 | `sqlmodel`       | SQLModel table declarations and model reads / writes                                                                              |
 | `sqlalchemy`     | SQLAlchemy table declarations and query model references                                                                          |
 | `python-http`    | httpx / requests clients and HTTP operations                                                                                      |
@@ -285,7 +291,7 @@ Functions, methods, constructors, and accessors become nodes, and so do variable
 | `drizzle`        | Drizzle schemas and resolved or inferred table references                                                                         |
 | `sql`            | Table references in literal SQL passed to TypeScript query functions                                                              |
 | `sqldelight`     | SQLDelight generated query calls, labeled `.sq` statements, and their tables                                                      |
-| `komapper`       | Komapper queries reaching the tables of their entity metamodels                                                                   |
+| `komapper`       | Komapper queries reaching the tables of their entity metamodels and constant SQL templates                                        |
 | `discord`        | Registered REST transports and API defaults from selected @discordjs/rest declarations                                            |
 | `workbox`        | Same-origin navigation Request inputs registered with NavigationRoute                                                             |
 | `http`           | HTTP request matching by configured service, method, address, and route parameters                                                |

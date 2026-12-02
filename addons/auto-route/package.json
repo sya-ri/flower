@@ -1,0 +1,21 @@
+{
+  "name": "@flower-code-analysis/auto-route",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FLOWer auto_route screen rules for Dart analyzer evidence",
+  "files": [
+    "dist",
+    "src"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@flower-code-analysis/dart": "workspace:*",
+    "flower-code-analysis": "workspace:*"
+  }
+}

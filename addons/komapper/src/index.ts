@@ -1,4 +1,5 @@
 import type { EvidenceCall, KotlinContext, KotlinRule } from "@flower-code-analysis/kotlin";
+import { sqlReferences } from "@flower-code-analysis/sql/parser";
 
 /**
  * Query builder methods that write their entity's table.
@@ -6,9 +7,17 @@ import type { EvidenceCall, KotlinContext, KotlinRule } from "@flower-code-analy
 const writes = /^(?:insert|update|delete|upsert|merge)/;
 
 /**
+ * Komapper calls that run a SQL template given as their argument.
+ */
+const templateCalls = /\.(?:fromTemplate|executeTemplate)$/;
+
+/**
  * Connect Komapper queries to the tables of their entities. An argument whose static type is an
  * entity's generated metamodel `_Entity` identifies the table named by `@KomapperTable`, or the
  * entity class name without one. Options may name the database, as in `{ "database": "orders" }`.
+ *
+ * A SQL template given to `fromTemplate` or `executeTemplate` as a constant reaches the tables its
+ * SQL reads and writes.
  */
 export function komapperRules(c: KotlinContext, options?: unknown): KotlinRule {
   const database =
@@ -18,6 +27,17 @@ export function komapperRules(c: KotlinContext, options?: unknown): KotlinRule {
     typeof options.database === "string"
       ? options.database
       : undefined) ?? "komapper";
+
+  /**
+   * The store node of a table.
+   */
+  const table = (name: string, at: ReturnType<KotlinContext["location"]>) =>
+    c.addNode("store", name, at, {
+      id: `store:komapper:${database}:${name}`,
+      runtime: "database",
+      layer: "data",
+      properties: { storage: "table", database, sourceRole: "reference" },
+    });
   const entities = new Map<
     string,
     {
@@ -62,6 +82,24 @@ export function komapperRules(c: KotlinContext, options?: unknown): KotlinRule {
           : undefined;
       }
       const method = call.name.split(".").at(-1)!;
+      if (templateCalls.test(call.name)) {
+        const references = (call.arguments ?? []).flatMap((argument) =>
+          argument.kind === "Regular" && typeof argument.value === "string"
+            ? sqlReferences(argument.value)
+            : [],
+        );
+        const at = c.location(call);
+        for (const reference of references)
+          c.addEdge(
+            owner,
+            table(reference.name, at),
+            at,
+            reference.operation,
+            "resolved",
+            "komapper-template",
+          );
+        if (references.length) return true;
+      }
       let matched = false;
       for (const argument of call.arguments ?? []) {
         if (argument.kind !== "Regular") continue;
@@ -69,16 +107,9 @@ export function komapperRules(c: KotlinContext, options?: unknown): KotlinRule {
         if (!entity) continue;
         matched = true;
         const at = c.location(call);
-        const store = c.addNode(
-          "store",
+        const store = table(
           entity.table,
           c.captured(entity.file) ? { file: entity.file, line: entity.line } : at,
-          {
-            id: `store:komapper:${database}:${entity.table}`,
-            runtime: "database",
-            layer: "data",
-            properties: { storage: "table", database, sourceRole: "reference" },
-          },
         );
         c.addEdge(
           owner,
