@@ -277,6 +277,8 @@ export function connectHandlers(
         const factory = c.target(handler.expression);
         if (factory)
           c.addEdge(entry, factory, handler, "registration", "inferred", `${evidence}-factory`);
+        // The values the factory receives configure this entry's handler.
+        c.adopt(handler, entry);
       }
       if (entry.kind === "api") {
         target.layer = "service";
@@ -304,6 +306,7 @@ export function connectHandlers(
         "inferred",
         `${evidence}-factory`,
       );
+      c.adopt(handler, entry);
       const returned = factoryReturns(factoryDeclaration(c, handler.expression));
       if (!returned.length)
         c.fragment.unresolved.push({

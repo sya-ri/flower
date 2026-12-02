@@ -36,6 +36,15 @@ const pageFile = /^page\.[cm]?[jt]sx?$/;
 const wrapperFile = /^(?:layout|template)\.[cm]?[jt]sx?$/;
 
 /**
+ * Request interception modules and the export the framework runs before matching routes.
+ * See https://nextjs.org/docs/app/api-reference/file-conventions/proxy.
+ */
+const interceptors = new Map([
+  ["proxy", /^proxy\.[cm]?[jt]s$/],
+  ["middleware", /^middleware\.[cm]?[jt]s$/],
+]);
+
+/**
  * Directories whose modules the framework loads by file convention.
  * See https://nextjs.org/docs/app/getting-started/project-structure.
  */
@@ -138,7 +147,7 @@ export function nextRules(c: TypeScriptContext): TypeScriptRule {
   };
 
   /**
-   * Connect an entry to the component a module exports by default.
+   * Connect an entry to a function a module exports, such as its default-exported component.
    */
   const connectDefaultExport = (
     entry: GraphNode,
@@ -154,9 +163,9 @@ export function nextRules(c: TypeScriptContext): TypeScriptRule {
   };
 
   /**
-   * Exported handler names and the expressions or declarations implementing them.
+   * Exported names and the expressions or declarations implementing them.
    */
-  const handlers = (file: ts.SourceFile): [string, ts.Node, ts.Expression][] => {
+  const exports = (file: ts.SourceFile): [string, ts.Node, ts.Expression][] => {
     const found: [string, ts.Node, ts.Expression][] = [];
     for (const statement of file.statements) {
       const exported = ts.canHaveModifiers(statement)
@@ -179,7 +188,31 @@ export function nextRules(c: TypeScriptContext): TypeScriptRule {
         for (const element of statement.exportClause.elements)
           found.push([element.name.text, element, element.propertyName ?? element.name]);
     }
-    return found.filter(([name]) => methods.has(name));
+    return found;
+  };
+
+  /**
+   * Exported route handler names and the expressions or declarations implementing them.
+   */
+  const handlers = (file: ts.SourceFile): [string, ts.Node, ts.Expression][] =>
+    exports(file).filter(([name]) => methods.has(name));
+
+  /**
+   * The function a request interception module at the project root or directly under `src` runs.
+   */
+  const interceptor = (file: ts.SourceFile): ts.Expression | ts.FunctionDeclaration | undefined => {
+    const segments = projectSegments(file);
+    const name =
+      segments && (segments.length === 1 || (segments[0] === "src" && segments.length === 2))
+        ? segments.at(-1)!
+        : undefined;
+    for (const [exported, pattern] of interceptors) {
+      if (!name || !pattern.test(name)) continue;
+      const found = exports(file).find(([item]) => item === exported);
+      if (found) return ts.isFunctionDeclaration(found[1]) ? found[1] : found[2];
+      return defaultExport(file);
+    }
+    return undefined;
   };
 
   return {
@@ -198,6 +231,22 @@ export function nextRules(c: TypeScriptContext): TypeScriptRule {
         if (!component) continue;
         const directory = segments.slice(0, -1).join("/");
         wrappers.set(directory, [...(wrappers.get(directory) ?? []), component]);
+      }
+      for (const file of c.files) {
+        const handler = interceptor(file);
+        if (!handler) continue;
+        // The framework runs it before every matched request, so nothing in the sources calls it.
+        const entry = c.addNode(
+          "entrypoint",
+          `${c.source(file).path} (request interception)`,
+          handler,
+          {
+            runtime: "server",
+            layer: "client",
+            properties: { entrypoint: "nextjs-request-interception" },
+          },
+        );
+        connectDefaultExport(entry, handler, "nextjs-request-interception");
       }
       for (const file of c.files) {
         const segments = appSegments(file);

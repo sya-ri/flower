@@ -6,6 +6,7 @@ import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import { fetchRules } from "../addons/fetch/src/index.ts";
 import { nextRules, appRoutePath } from "../addons/nextjs/src/index.ts";
 import { httpResolver } from "../addons/http/src/index.ts";
+import { reactRules } from "../addons/react/src/index.ts";
 import { sourceWorkspace } from "./helpers.ts";
 
 test("App Router route handlers become endpoints, with specific routes before catch-alls", async (t) => {
@@ -151,4 +152,99 @@ test("App Router pages become screens that render their own layouts and template
   assert.ok(
     snapshot.nodes.some((node) => reached.has(node.id) && node.label === "GET /api/items/{id}"),
   );
+});
+
+test("route handlers a factory builds reach the callbacks each route passes it", async (t) => {
+  const root = await sourceWorkspace({
+    "src/lib/options.ts": [
+      "import type { NextRequest } from 'next/server';",
+      "type Source<T>={search:(q:string,limit:number|undefined)=>Promise<T[]>;getByIds:(ids:readonly string[])=>Promise<T[]>}",
+      "export const optionsHandler=",
+      "  <T>({getByIds,search}:Source<T>)=>",
+      "  async (request:NextRequest):Promise<Response>=>{",
+      "    const params=request.nextUrl.searchParams;",
+      "    const result=params.has('ids')?await getByIds(params.getAll('ids')):await search(params.get('q')??'',undefined);",
+      "    return Response.json({items:result});",
+      "  };",
+    ].join("\n"),
+    "src/app/api/options/items/route.ts": [
+      "import {getItems,searchItems} from '../../../../client';",
+      "import {optionsHandler} from '../../../../lib/options';",
+      "",
+      "export const GET = optionsHandler({",
+      "  getByIds: getItems,",
+      "  search: searchItems,",
+      "});",
+    ].join("\n"),
+    "src/app/api/options/plans/route.ts": [
+      "import {getPlans,searchPlans} from '../../../../client';",
+      "import {optionsHandler} from '../../../../lib/options';",
+      "",
+      "export const GET = optionsHandler({",
+      "  getByIds: getPlans,",
+      "  search: searchPlans,",
+      "});",
+    ].join("\n"),
+    "src/client.ts": [
+      "export async function getItems(ids:readonly string[]){await fetch(`https://api.example.com/items?ids=${ids.join(',')}`);return []}",
+      "export async function searchItems(q:string){await fetch(`https://api.example.com/items?q=${q}`);return []}",
+      "export async function getPlans(ids:readonly string[]){await fetch(`https://api.example.com/plans?ids=${ids.join(',')}`);return []}",
+      "export async function searchPlans(q:string){await fetch(`https://api.example.com/plans?q=${q}`);return []}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules, fetchRules, nextRules], [".ts", ".tsx"])],
+  });
+  /**
+   * Labels of the source functions an endpoint reaches.
+   */
+  const reached = (label: string) => {
+    const seen = new Set([snapshot.nodes.find((node) => node.label === label)!.id]);
+    for (const id of seen)
+      for (const edge of snapshot.edges) if (edge.from === id) seen.add(edge.to);
+    return snapshot.nodes
+      .filter(
+        (node) =>
+          seen.has(node.id) &&
+          ["getItems", "searchItems", "getPlans", "searchPlans"].includes(node.label),
+      )
+      .map((node) => node.label)
+      .sort();
+  };
+  assert.deepEqual(reached("GET /api/options/items"), ["getItems", "searchItems"]);
+  assert.deepEqual(reached("GET /api/options/plans"), ["getPlans", "searchPlans"]);
+});
+
+test("request interception modules are entry points the framework runs", async (t) => {
+  const root = await sourceWorkspace({
+    "src/proxy.ts":
+      "import {refresh} from './auth';export async function proxy(){return refresh()}export const config={matcher:['/']};",
+    "src/auth.ts":
+      "export function refresh(){return fetch('https://api.example.com/token/refresh',{method:'POST'})}",
+    "middleware.ts": "export default function guard(){return null}",
+    "src/lib/proxy.ts": "export function proxy(){return null}",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([fetchRules, nextRules], [".ts", ".tsx"])],
+  });
+  const entries = snapshot.nodes.filter(
+    (node) => node.properties?.entrypoint === "nextjs-request-interception",
+  );
+  assert.deepEqual(entries.map((node) => node.label).sort(), [
+    "middleware.ts (request interception)",
+    "src/proxy.ts (request interception)",
+  ]);
+  /**
+   * Labels of the source functions an entry runs.
+   */
+  const runs = (file: string) => {
+    const entry = entries.find((node) => node.file === file)!;
+    return snapshot.edges
+      .filter((edge) => edge.from === entry.id)
+      .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)!.label);
+  };
+  assert.deepEqual(runs("src/proxy.ts"), ["proxy"]);
+  assert.deepEqual(runs("middleware.ts"), ["guard"]);
 });

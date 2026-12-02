@@ -173,6 +173,12 @@ export interface TypeScriptContext {
   owner(node: ts.Node): GraphNode;
 
   /**
+   * Attribute module-level evaluation inside a handler expression to the one entry it serves, so
+   * values a factory call receives belong to that entry instead of to module initialization.
+   */
+  adopt(node: ts.Node, entry: GraphNode): void;
+
+  /**
    * Evaluate supported static string forms without executing target code.
    */
   value(node: ts.Node | undefined, seen?: Set<ts.Node>): string | undefined;
@@ -1463,11 +1469,22 @@ export function createTypeScriptAdapter(
         }
       };
 
+      // Module-level handler expressions and the entry each serves; `undefined` when several share one.
+      const adopted = new Map<ts.Node, GraphNode | undefined>();
+
+      /**
+       * The entry a module-level occurrence belongs to through an adopted handler expression.
+       */
+      const adoptedOwner = (node: ts.Node): GraphNode | undefined => {
+        for (let cursor: ts.Node | undefined = node; cursor; cursor = cursor.parent)
+          if (adopted.has(cursor)) return adopted.get(cursor);
+      };
+
       /**
        * Use the lexical function or create a module-initialization entry point for known evidence.
        */
       const owner = (node: ts.Node): GraphNode => {
-        const found = functionOwner(node);
+        const found = functionOwner(node) ?? adoptedOwner(node);
         if (found) return found;
         return addNode("entrypoint", `${source(node).path} (module)`, node.getSourceFile(), {
           id: `module:${source(node).path}`,
@@ -1797,6 +1814,14 @@ export function createTypeScriptAdapter(
         },
         target,
         owner,
+        /**
+         * A handler expression adopted by several entries stays with module initialization.
+         */
+        adopt(node, entry) {
+          if (functionOwner(node)) return;
+          const current = adopted.get(node);
+          adopted.set(node, adopted.has(node) && current?.id !== entry.id ? undefined : entry);
+        },
         value,
         imported,
         /**
