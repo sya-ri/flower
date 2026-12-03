@@ -420,6 +420,204 @@ test("Ktor routes accumulate prefixes through route lambdas and route functions,
   assert.equal(middleware.evidence, "ktor-route-plugin");
 });
 
+test("Application plugins reach the routes of their own Ktor application only", async (t) => {
+  const sources = {
+    "src/A.kt":
+      'package example\nfun Application.first() { install(Audit) { audit() }; routing { get("/a") { load() } } }\n',
+    "src/B.kt": 'package example\nfun Application.second() { routing { get("/b") { load() } } }\n',
+    "src/Shared.kt": "package example\nfun audit() {}\nfun load() {}\n",
+  };
+  const root = await sourceWorkspace(sources);
+  const routing = "io.ktor.server.routing";
+  const application = "io.ktor.server.application.Application";
+  const module = evidence(
+    sources,
+    [
+      {
+        id: "example.first(^Application)",
+        name: "first",
+        kind: "function",
+        receiver: application,
+        file: "src/A.kt",
+        line: 2,
+      },
+      {
+        id: "a$c",
+        name: "<anonymous>",
+        kind: "lambda",
+        parent: "example.first(^Application)",
+        call: 0,
+        parameter: "configure",
+        file: "src/A.kt",
+        line: 2,
+      },
+      {
+        id: "a$r",
+        name: "<anonymous>",
+        kind: "lambda",
+        parent: "example.first(^Application)",
+        call: 1,
+        parameter: "configuration",
+        file: "src/A.kt",
+        line: 2,
+      },
+      {
+        id: "a$h",
+        name: "<anonymous>",
+        kind: "lambda",
+        parent: "a$r",
+        call: 2,
+        parameter: "body",
+        file: "src/A.kt",
+        line: 2,
+      },
+      {
+        id: "example.second(^Application)",
+        name: "second",
+        kind: "function",
+        receiver: application,
+        file: "src/B.kt",
+        line: 2,
+      },
+      {
+        id: "b$r",
+        name: "<anonymous>",
+        kind: "lambda",
+        parent: "example.second(^Application)",
+        call: 3,
+        parameter: "configuration",
+        file: "src/B.kt",
+        line: 2,
+      },
+      {
+        id: "b$h",
+        name: "<anonymous>",
+        kind: "lambda",
+        parent: "b$r",
+        call: 4,
+        parameter: "body",
+        file: "src/B.kt",
+        line: 2,
+      },
+      { id: "example.audit()", name: "audit", kind: "function", file: "src/Shared.kt", line: 2 },
+      { id: "example.load()", name: "load", kind: "function", file: "src/Shared.kt", line: 3 },
+    ],
+    [
+      {
+        from: "example.first(^Application)",
+        target: "io.ktor.server.application.install(Pipeline,Plugin,Function1)",
+        name: "io.ktor.server.application.install",
+        package: "io.ktor.server.application",
+        kind: "call",
+        external: true,
+        arguments: [
+          { name: "plugin", kind: "Regular", type: "example.Audit" },
+          { name: "configure", kind: "Regular", type: "Function1", lambda: true },
+        ],
+        file: "src/A.kt",
+        line: 2,
+        column: 28,
+      },
+      {
+        from: "example.first(^Application)",
+        target: `${routing}.routing()`,
+        name: `${routing}.routing`,
+        package: routing,
+        kind: "call",
+        external: true,
+        file: "src/A.kt",
+        line: 2,
+        column: 54,
+      },
+      {
+        from: "a$r",
+        target: `${routing}.get()`,
+        name: `${routing}.get`,
+        package: routing,
+        kind: "call",
+        external: true,
+        arguments: [{ name: "path", kind: "Regular", type: "kotlin.String", value: "/a" }],
+        file: "src/A.kt",
+        line: 2,
+        column: 64,
+      },
+      {
+        from: "example.second(^Application)",
+        target: `${routing}.routing()`,
+        name: `${routing}.routing`,
+        package: routing,
+        kind: "call",
+        external: true,
+        file: "src/B.kt",
+        line: 2,
+        column: 29,
+      },
+      {
+        from: "b$r",
+        target: `${routing}.get()`,
+        name: `${routing}.get`,
+        package: routing,
+        kind: "call",
+        external: true,
+        arguments: [{ name: "path", kind: "Regular", type: "kotlin.String", value: "/b" }],
+        file: "src/B.kt",
+        line: 2,
+        column: 39,
+      },
+      {
+        from: "a$c",
+        target: "example.audit()",
+        name: "example.audit",
+        package: "example",
+        kind: "call",
+        file: "src/A.kt",
+        line: 2,
+        column: 44,
+      },
+      {
+        from: "a$h",
+        target: "example.load()",
+        name: "example.load",
+        package: "example",
+        kind: "call",
+        file: "src/A.kt",
+        line: 2,
+        column: 75,
+      },
+      {
+        from: "b$h",
+        target: "example.load()",
+        name: "example.load",
+        package: "example",
+        kind: "call",
+        file: "src/B.kt",
+        line: 2,
+        column: 50,
+      },
+    ],
+  );
+  const directory = await writeEvidence(root, module);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [createKotlinAdapter([{ root: ".", directory }], [ktorRules])],
+    resolvers: [],
+  });
+  /**
+   * Labels of the application plugins a route runs.
+   */
+  const plugins = (label: string) => {
+    const route = snapshot.nodes.find((node) => node.label === label)!;
+    return snapshot.edges
+      .filter((edge) => edge.from === route.id && edge.evidence === "ktor-application-plugin")
+      .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)?.label);
+  };
+  assert.deepEqual(plugins("GET /a"), ["install Audit"]);
+  assert.deepEqual(plugins("GET /b"), []);
+});
+
 test("Ktor client requests read URL templates and parameters and reach OpenAPI YAML operations across documents", async (t) => {
   const kotlin = {
     "src/Api.kt":

@@ -115,6 +115,51 @@ export function ktorRules(c: KotlinContext): KotlinRule {
     if (c.captured(call.file) && call.kind === "call" && c.declarations.has(call.target))
       callsFrom.set(call.from, [...(callsFrom.get(call.from) ?? []), call]);
 
+  // Application modules: functions on `Application` that no captured source calls, such as the
+  // `module` a server configuration names. Each module reaches the declarations it calls and the
+  // lambdas inside them, so routes and plugins can be attributed to the applications that run them.
+  const applicationReceiver = "io.ktor.server.application.Application";
+  const called = new Set([...callsFrom.values()].flat().map((call) => call.target));
+  const reachedBy = new Map<string, Set<string>>();
+  for (const module of c.declarations.values()) {
+    if (
+      module.receiver !== applicationReceiver ||
+      called.has(module.id) ||
+      !c.captured(module.file)
+    )
+      continue;
+    const pending = [module.id];
+    const seen = new Set(pending);
+    while (pending.length) {
+      const current = pending.pop()!;
+      reachedBy.set(current, new Set([...(reachedBy.get(current) ?? []), module.id]));
+      for (const next of [
+        ...(children.get(current) ?? []),
+        ...(callsFrom.get(current) ?? []).map((item) => item.target),
+      ])
+        if (!seen.has(next)) {
+          seen.add(next);
+          pending.push(next);
+        }
+    }
+  }
+
+  /**
+   * Application modules that run a declaration; empty when no module reaches it.
+   */
+  function applicationsOf(declaration: string): Set<string> {
+    return reachedBy.get(declaration) ?? new Set();
+  }
+
+  /**
+   * Whether an application plugin applies to a route: both run in one application, or either one
+   * cannot be attributed to an application.
+   */
+  function sharesApplication(route: Set<string>, plugin: Set<string>): boolean {
+    if (!route.size || !plugin.size) return true;
+    return [...route].some((module) => plugin.has(module));
+  }
+
   /**
    * Nodes of the plugins installed by `install` calls made directly from one declaration.
    */
@@ -278,7 +323,7 @@ export function ktorRules(c: KotlinContext): KotlinRule {
       }
       const global = applicationInstalls.flatMap((call) => {
         const node = pluginNode(call);
-        return node ? [{ node, call }] : [];
+        return node ? [{ node, call, applications: applicationsOf(call.from) }] : [];
       });
       for (const [call, handler] of handlers) {
         const method = verbs.get(call.name)!;
@@ -307,15 +352,17 @@ export function ktorRules(c: KotlinContext): KotlinRule {
           });
           for (const plugin of installed)
             c.addEdge(entry, plugin, at, "middleware", "inferred", "ktor-route-plugin");
-          for (const { node, call: install } of global)
-            c.addEdge(
-              entry,
-              node,
-              c.location(install),
-              "middleware",
-              "inferred",
-              "ktor-application-plugin",
-            );
+          const served = applicationsOf(call.from);
+          for (const { node, call: install, applications } of global)
+            if (sharesApplication(served, applications))
+              c.addEdge(
+                entry,
+                node,
+                c.location(install),
+                "middleware",
+                "inferred",
+                "ktor-application-plugin",
+              );
         }
       }
     },
