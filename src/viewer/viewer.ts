@@ -15,7 +15,7 @@ import {
   viewGroups,
   viewLayers,
 } from "./layout.ts";
-import { libraryNode, primaryNode, projectView } from "./projection.ts";
+import { libraryNode, primaryNode, projectView, summaryLabel } from "./projection.ts";
 import { createHoverLayout } from "./hover-layout.ts";
 import {
   handoffEdge,
@@ -750,6 +750,12 @@ function rebuild(fit = true) {
         id: node.id,
         label: visible.summaries.has(node.id) ? node.label : displayLabel(node),
         kind: visible.summaries.has(node.id) ? "summary" : node.kind,
+        ...(visible.summaries.has(node.id)
+          ? {
+              groupLabel: node.properties?.groupLabel,
+              total: visible.summaries.get(node.id)!.length,
+            }
+          : {}),
         unresolved: unresolvedTarget(node) ? 1 : 0,
         muted: muted.has(node.id) ? 1 : 0,
         ...(parents.has(node.id) ? { parent: parents.get(node.id) } : {}),
@@ -851,6 +857,10 @@ function highlight(id: string | null, motion = false, keepAnchor = false) {
     graph
       .elements()
       .removeClass("faded upstream downstream active project-related handoff-related");
+    // A collapsed group shows its member count unless a traced relationship touches it.
+    graph.nodes("[kind = 'summary']").forEach((item) => {
+      item.data("label", summaryLabel(item.data("groupLabel"), item.data("total")));
+    });
     if (!id) return;
     const group = groups().find((item) => item.id === id);
     const node = snapshot.nodes.find((item) => item.id === id);
@@ -896,6 +906,15 @@ function highlight(id: string | null, motion = false, keepAnchor = false) {
           edge.removeClass("faded").addClass(name);
       });
     }
+    // Arrows into and out of a collapsed group count only the members they touch.
+    graph.nodes("[kind = 'summary']").forEach((item) => {
+      if (item.id() === id) return;
+      const related = (visible.summaries.get(item.id()) ?? []).filter(
+        (member) => up.nodes.has(member.id) || down.nodes.has(member.id),
+      ).length;
+      if (related)
+        item.data("label", summaryLabel(item.data("groupLabel"), item.data("total"), related));
+    });
     graph.getElementById(id).removeClass("upstream downstream faded").addClass("active");
     graph
       .edges("[handoff = 1]")

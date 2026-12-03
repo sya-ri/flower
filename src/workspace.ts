@@ -82,6 +82,11 @@ export interface FlowerConfig {
      * Optional graph role, allowing resources to occupy independently chosen lanes.
      */
     kind?: NodeKind;
+
+    /**
+     * Optional node properties that must all be equal, such as the `database` of a store.
+     */
+    properties?: Record<string, string | number | boolean>;
   }[];
   /**
    * Protocol resolvers executed after every analyzer has contributed its evidence.
@@ -373,7 +378,12 @@ export function parseConfig(input: unknown): FlowerConfig {
           object(item) &&
           layerIds.has(item.layer as string) &&
           (item.project === undefined || typeof item.project === "string") &&
-          (item.kind === undefined || nodeKinds.includes(item.kind as NodeKind)),
+          (item.kind === undefined || nodeKinds.includes(item.kind as NodeKind)) &&
+          (item.properties === undefined ||
+            (object(item.properties) &&
+              Object.values(item.properties).every((value) =>
+                ["string", "number", "boolean"].includes(typeof value),
+              ))),
       ))
   )
     throw new Error("Invalid layer placement rules");

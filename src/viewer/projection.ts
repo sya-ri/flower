@@ -18,6 +18,14 @@ export function libraryNode(node: GraphNode): boolean {
 }
 
 /**
+ * Label of a collapsed group: how many members it holds, or, while a selection traces its
+ * relationships, how many of those members the traced relationships touch (`total → related`).
+ */
+export function summaryLabel(label: string, total: number, related?: number): string {
+  return related === undefined ? `${label} (${total})` : `${label} (${total} → ${related})`;
+}
+
+/**
  * Collapse unexpanded scopes before traversing implementations, retaining original evidence IDs.
  */
 export function projectView(
@@ -101,10 +109,10 @@ export function projectView(
       const summary: GraphNode = {
         ...nodes[0],
         id: group.id,
-        label: `${group.label} (${nodes.length})`,
+        label: summaryLabel(group.label, nodes.length),
         kind: "entrypoint",
         layer: group.layer,
-        properties: { summary: true },
+        properties: { summary: true, groupLabel: group.label },
       };
       mapped.set(summary.id, summary);
       summaries.set(summary.id, nodes);

@@ -26,7 +26,7 @@ The viewer groups by source project or deployed service and traverses the same g
 
 ## Architectural lanes
 
-Define lane names and depths in configuration rather than assigning a fixed position to clients, servers, databases, or external systems. Equal depths share a horizontal position. Project placement applies first; matching `layerRules` apply in order, with the last match taking precedence. A rule may restrict itself to a project root, a graph kind, or both.
+Define lane names and depths in configuration rather than assigning a fixed position to clients, servers, databases, or external systems. Equal depths share a horizontal position. Project placement applies first; matching `layerRules` apply in order, with the last match taking precedence. A rule may restrict itself to a project root, a graph kind, and node properties that must all be equal, such as `{ "kind": "store", "properties": { "database": "orders" } }` to give one database its own lane.
 
 ```json
 {

@@ -189,6 +189,41 @@ test.afterAll(async () => {
   }
 });
 
+/**
+ * The part of a Cytoscape instance a test reads through the graph container.
+ */
+interface GraphContainer {
+  /**
+   * Registry Cytoscape keeps on the element it draws into.
+   */
+  _cyreg: {
+    /**
+     * The graph.
+     */
+    cy: {
+      /**
+       * Nodes matching a selector.
+       */
+      nodes(selector: string): {
+        /**
+         * Map each node.
+         */
+        map(map: (node: GraphElement) => string): string[];
+      };
+    };
+  };
+}
+
+/**
+ * A drawn node.
+ */
+interface GraphElement {
+  /**
+   * Read one data field.
+   */
+  data(key: string): string;
+}
+
 test("compact headers reveal search from a single-row icon without moving the graph", async ({
   page,
 }) => {
@@ -444,6 +479,34 @@ test("large reports drill into lanes, search across scopes, and optionally hide 
   await expect(page.locator("#graph")).toHaveAttribute("data-viewport", camera!);
   await expect(page.locator("#graph")).toHaveAttribute("data-node-count", "3");
   await expect(page.locator("#graph-list button[data-node]")).toHaveCount(81);
+  /**
+   * Labels the graph draws for the collapsed groups.
+   */
+  const summaryLabels = () =>
+    page.evaluate(() =>
+      (document.getElementById("graph") as unknown as GraphContainer)._cyreg.cy
+        .nodes("[kind = 'summary']")
+        .map((node) => node.data("label"))
+        .sort(),
+    );
+  // Selecting the Client group traces every Backend member it reaches.
+  await expect
+    .poll(async () => (await summaryLabels()).find((label) => label.startsWith("Backend")))
+    .toBe("Backend (160 → 160)");
+  await page.keyboard.press("Escape");
+  await page.mouse.move(0, 0);
+  const collapsed = await summaryLabels();
+  expect(collapsed.find((label) => label.startsWith("Backend"))).toMatch(/^Backend \(\d+\)$/);
+  // While arrows are traced, a collapsed group counts only the members they touch.
+  await page
+    .locator("#graph-list button[data-node]")
+    .filter({ hasText: /^client-5$/ })
+    .hover();
+  await expect
+    .poll(async () => (await summaryLabels()).find((label) => label.startsWith("Backend")))
+    .toMatch(/^Backend \(\d+ → 2\)$/);
+  await page.mouse.move(0, 0);
+  await expect.poll(summaryLabels).toEqual(collapsed);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "表示設定", exact: true }).click();
   await page.getByRole("checkbox", { name: "つながりのない項目を隠す", exact: true }).check();

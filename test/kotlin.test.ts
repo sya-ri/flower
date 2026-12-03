@@ -974,6 +974,142 @@ test("Ktor client requests read URL templates and parameters and reach OpenAPI Y
   );
 });
 
+test("SQLDelight tables belong to the source root's database, and named roots share one database", async (t) => {
+  const sources = {
+    "app/src/main/sqldelight/example/a/Item.sq": "CREATE TABLE items (id TEXT NOT NULL);\n",
+    "app/src/main/sqldelight/example/b/Use.sq": "findItem:\nSELECT * FROM items WHERE id = :id;\n",
+    "admin/src/main/sqldelight/example/admin/Item.sq":
+      "CREATE TABLE items (id TEXT NOT NULL);\n\nlistItems:\nSELECT * FROM items;\n",
+    "other/src/main/sqldelight/example/other/Item.sq": "CREATE TABLE items (id TEXT NOT NULL);\n",
+    "other/src/main/sqldelight/example/reader/Read.sq": "readItems:\nSELECT * FROM items;\n",
+    "app/src/main/kotlin/App.kt": 'package example\nfun find(q: UseQueries) = q.findItem("a")\n',
+    "admin/src/main/kotlin/Admin.kt": "package example\nfun list(q: ItemQueries) = q.listItems()\n",
+    "other/src/main/kotlin/Other.kt": "package example\nfun read(q: ItemQueries) = q.readItems()\n",
+  };
+  const root = await sourceWorkspace(sources);
+  const kotlin = Object.fromEntries(
+    Object.entries(sources).filter(([path]) => path.endsWith(".kt")),
+  );
+  /**
+   * A call to a generated query method.
+   */
+  const queryCall = (from: string, owner: string, name: string, file: string) => ({
+    from,
+    target: `${owner}.${name}()`,
+    name: `${owner}.${name}`,
+    owner,
+    package: owner.slice(0, owner.lastIndexOf(".")),
+    kind: "call" as const,
+    file,
+    line: 2,
+    column: 30,
+  });
+  const module = evidence(
+    kotlin,
+    [
+      {
+        id: "example.find(UseQueries)",
+        name: "find",
+        kind: "function",
+        file: "app/src/main/kotlin/App.kt",
+        line: 2,
+      },
+      {
+        id: "example.list(ItemQueries)",
+        name: "list",
+        kind: "function",
+        file: "admin/src/main/kotlin/Admin.kt",
+        line: 2,
+      },
+      {
+        id: "example.read(ItemQueries)",
+        name: "read",
+        kind: "function",
+        file: "other/src/main/kotlin/Other.kt",
+        line: 2,
+      },
+    ],
+    [
+      queryCall(
+        "example.find(UseQueries)",
+        "example.b.UseQueries",
+        "findItem",
+        "app/src/main/kotlin/App.kt",
+      ),
+      queryCall(
+        "example.list(ItemQueries)",
+        "example.admin.ItemQueries",
+        "listItems",
+        "admin/src/main/kotlin/Admin.kt",
+      ),
+      queryCall(
+        "example.read(ItemQueries)",
+        "example.reader.ReadQueries",
+        "readItems",
+        "other/src/main/kotlin/Other.kt",
+      ),
+    ],
+  );
+  const directory = await writeEvidence(root, module);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
+  });
+  const databases = [
+    { root: "app/src/main/sqldelight", name: "shared" },
+    { root: "admin/src/main/sqldelight", name: "shared" },
+  ];
+  const snapshot = await analyze(root, {
+    // The last matching rule wins: every table goes to "other", then the shared database to its own lane.
+    config: {
+      layers: [
+        { id: "shared", name: "Shared database", depth: 1 },
+        { id: "other", name: "Other database", depth: 1 },
+      ],
+      layerRules: [
+        { kind: "store", layer: "other" },
+        { kind: "store", properties: { database: "shared" }, layer: "shared" },
+      ],
+    },
+    adapters: [
+      createKotlinAdapter(
+        [{ root: ".", directory }],
+        [(c) => sqldelightRules(c, { databases })],
+        [".kt", ".sq"],
+      ),
+    ],
+    resolvers: [],
+  });
+  /**
+   * Store nodes a function reaches.
+   */
+  const storesOf = (label: string) => {
+    const start = snapshot.nodes.find((node) => node.label === label)!;
+    const reached = trace(snapshot, start.id, "down").nodes;
+    return snapshot.nodes.filter((node) => node.kind === "store" && reached.has(node.id));
+  };
+  const [shared] = storesOf("find");
+  // Named source roots share one table, located at one of the statements that create it.
+  assert.match(
+    shared.file!,
+    /^(?:app|admin)\/src\/main\/sqldelight\/example\/(?:a|admin)\/Item\.sq$/,
+  );
+  assert.equal(shared.line, 1);
+  assert.equal(shared.properties?.database, "shared");
+  assert.deepEqual(
+    storesOf("list").map((node) => node.id),
+    [shared.id],
+  );
+  const [other] = storesOf("read");
+  assert.notEqual(other.id, shared.id);
+  // A table declared in another package of the same source root is the same table.
+  assert.equal(other.file, "other/src/main/sqldelight/example/other/Item.sq");
+  assert.equal(other.properties?.database, "other/src/main/sqldelight");
+  // Layer rules can place stores by their database.
+  assert.equal(shared.layer, "shared");
+  assert.equal(other.layer, "other");
+});
+
 test("SQLDelight queries reach the tables of their labeled statements, and Komapper metamodels reach entity tables", async (t) => {
   const sources = {
     "src/main/sqldelight/example/data/Item.sq":

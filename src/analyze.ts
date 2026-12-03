@@ -198,7 +198,10 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     for (const rule of config.layerRules ?? [])
       if (
         (!rule.project || rule.project === owner?.root) &&
-        (!rule.kind || rule.kind === node.kind)
+        (!rule.kind || rule.kind === node.kind) &&
+        Object.entries(rule.properties ?? {}).every(
+          ([key, value]) => node.properties?.[key] === value,
+        )
       )
         node.layer = rule.layer;
   }

@@ -9,7 +9,7 @@ import { jsxAdapter } from "../addons/jsx/src/index.ts";
 import { webRules, scriptExtensions } from "./rules.ts";
 import { fixture, sourceWorkspace } from "./helpers.ts";
 import { layoutGraph, placeUnresolved, routeAround, viewGroups } from "../src/viewer/layout.ts";
-import { libraryNode, projectView } from "../src/viewer/projection.ts";
+import { libraryNode, projectView, summaryLabel } from "../src/viewer/projection.ts";
 
 test("configured depths place project scopes and resources in arbitrary lanes", async (t) => {
   const root = await sourceWorkspace({
@@ -177,4 +177,9 @@ test("unresolved destinations stay in their callers' lane, grouped under the cal
       members: ["gap"],
     },
   );
+});
+
+test("Collapsed groups count their members, and while tracing count only the members arrows touch", () => {
+  assert.equal(summaryLabel("Backend", 120), "Backend (120)");
+  assert.equal(summaryLabel("Backend", 120, 3), "Backend (120 → 3)");
 });

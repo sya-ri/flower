@@ -74,11 +74,51 @@ function parseSq(text: string): {
 }
 
 /**
+ * A name for the database of one SQLDelight source root.
+ */
+interface DatabaseName {
+  /**
+   * Source root holding the `.sq` files, such as `app/src/main/sqldelight`, matched as a suffix of
+   * the workspace path.
+   */
+  root: string;
+  /**
+   * Database name; source roots with the same name share their tables.
+   */
+  name: string;
+}
+
+/**
+ * Read `{ "databases": [{ "root": "...", "name": "..." }] }` from the rule options.
+ */
+function databaseNames(options: unknown): DatabaseName[] {
+  if (!options || typeof options !== "object" || !("databases" in options)) return [];
+  const databases = options.databases;
+  if (!Array.isArray(databases)) return [];
+  return databases.flatMap((item) =>
+    item &&
+    typeof item === "object" &&
+    typeof item.root === "string" &&
+    typeof item.name === "string"
+      ? [{ root: item.root.replace(/\/+$/, ""), name: item.name }]
+      : [],
+  );
+}
+
+/**
  * Connect calls to SQLDelight's generated `<File>Queries` methods to the labeled statements of
  * the `.sq` file they come from, and those statements to the tables they read and write. Select
  * the `.sq` extension for the Kotlin adapter so the files are captured.
  */
-export function sqldelightRules(c: KotlinContext): KotlinRule {
+export function sqldelightRules(c: KotlinContext, options?: unknown): KotlinRule {
+  const named = databaseNames(options);
+
+  /**
+   * The database a `.sq` file belongs to: the name configured for its source root, or the root.
+   */
+  const databaseOf = (root: string) =>
+    named.find((item) => root === item.root || root.endsWith(`/${item.root}`))?.name ?? root;
+
   /**
    * `.sq` files by the qualified name of the queries class generated from them.
    */
@@ -90,9 +130,9 @@ export function sqldelightRules(c: KotlinContext): KotlinRule {
        */
       file: SourceFile;
       /**
-       * Package of the generated classes.
+       * Database of the source root the file belongs to; its `.sq` files share the tables.
        */
-      packageName: string;
+      database: string;
       /**
        * Statements by label.
        */
@@ -110,16 +150,17 @@ export function sqldelightRules(c: KotlinContext): KotlinRule {
   >();
   for (const file of c.files.values()) {
     if (!file.path.endsWith(".sq")) continue;
-    const match = /(?:^|\/)sqldelight\/(.+)\/([^/]+)\.sq$/.exec(file.path);
+    const match = /^(.*?sqldelight)\/(.+)\/([^/]+)\.sq$/.exec(file.path);
     if (!match) continue;
-    const packageName = match[1].replaceAll("/", ".");
+    const database = databaseOf(match[1]);
+    const packageName = match[2].replaceAll("/", ".");
     const parsed = parseSq(file.text);
     for (const [table, line] of parsed.tables)
-      if (!tables.has(`${packageName}:${table}`))
-        tables.set(`${packageName}:${table}`, { file: file.path, line });
-    queryFiles.set(`${packageName}.${match[2]}Queries`, {
+      if (!tables.has(`${database}:${table}`))
+        tables.set(`${database}:${table}`, { file: file.path, line });
+    queryFiles.set(`${packageName}.${match[3]}Queries`, {
       file,
-      packageName,
+      database,
       statements: new Map(parsed.statements.map((statement) => [statement.name, statement])),
     });
     c.fragment.analyzedFiles.push(file.path);
@@ -144,13 +185,13 @@ export function sqldelightRules(c: KotlinContext): KotlinRule {
     queries.set(key, node);
     for (const reference of sqlReferences(statement.sql)) {
       const table = reference.name.toLowerCase();
-      const declared = tables.get(`${source.packageName}:${table}`);
+      const declared = tables.get(`${source.database}:${table}`);
       const store = c.addNode("store", table, declared ?? at, {
-        id: `store:sqldelight:${source.packageName}:${table}`,
+        id: `store:sqldelight:${source.database}:${table}`,
         runtime: "database",
         layer: "data",
         language: "sql",
-        properties: { storage: "table", database: source.packageName, sourceRole: "reference" },
+        properties: { storage: "table", database: source.database, sourceRole: "reference" },
       });
       c.addEdge(node, store, at, reference.operation, "inferred", "sqldelight-statement-table");
     }
