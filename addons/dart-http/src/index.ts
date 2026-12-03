@@ -39,12 +39,47 @@ interface Scope {
 }
 
 /**
+ * A function whose requests go to URLs only data supplies, and the system that serves them.
+ */
+interface RuntimeDestination {
+  /**
+   * Declaration ID prefix of the function, such as `package:app/images.dart#ImageLoader`.
+   */
+  declaration: string;
+  /**
+   * Name of the system that serves the URLs.
+   */
+  label: string;
+}
+
+/**
+ * Read `{ "destinations": [{ "declaration": "...", "label": "..." }] }` from the rule options.
+ */
+function runtimeDestinations(options: unknown): RuntimeDestination[] {
+  if (!options || typeof options !== "object" || !("destinations" in options)) return [];
+  const destinations = options.destinations;
+  if (!Array.isArray(destinations)) return [];
+  return destinations.flatMap((item) =>
+    item &&
+    typeof item === "object" &&
+    typeof item.declaration === "string" &&
+    typeof item.label === "string"
+      ? [{ declaration: item.declaration, label: item.label }]
+      : [],
+  );
+}
+
+/**
  * Requests made through `package:http` become HTTP requests. The URL is read from a literal, a
  * string interpolation, or `Uri.parse` of one, also inside a source helper that builds the `Uri`
  * from its parameters; parameters take the values the helper's callers pass, and other parts of an
  * interpolation are unknown segments. An address whose origin is unknown starts with `{origin}`.
+ * `{ "destinations": [{ "declaration", "label" }] }` names the system behind a function whose URLs
+ * only data supplies: when nothing of such a request's path is known, it reaches that system.
  */
-export function dartHttpRules(context: DartContext): DartRule {
+export function dartHttpRules(context: DartContext, options?: unknown): DartRule {
+  const destinations = runtimeDestinations(options);
+
   // Calls inside each declaration that owns them, closures included.
   const inside = new Map<string, DartCall[]>();
   for (const call of context.calls) {
@@ -132,6 +167,18 @@ export function dartHttpRules(context: DartContext): DartRule {
       const url = argumentFor(call, "url") ?? call.arguments?.[0];
       const found = url ? strings(url, call, undefined, 0) : [];
       const at = context.location(call);
+      // A configured function fetches URLs that only data supplies, such as images a response names.
+      const destination = destinations.find((item) => call.from.startsWith(item.declaration));
+      if (destination && found.every(unknownPath)) {
+        const target = context.addNode("external", destination.label, at, {
+          id: `external:dart-http:${destination.label}`,
+          runtime: "external",
+          layer: "external",
+          properties: { sourceRole: "reference", implementationCaptured: false },
+        });
+        context.addEdge(owner, target, at, method, "inferred", "dart-http-runtime-destination");
+        return true;
+      }
       for (const address of new Set(found.length ? found : ["{param}"]))
         context.fragment.requests.push({
           from: owner.id,
@@ -145,4 +192,11 @@ export function dartHttpRules(context: DartContext): DartRule {
       return true;
     },
   };
+}
+
+/**
+ * Whether nothing of an address is known but its placeholders and separators.
+ */
+function unknownPath(address: string): boolean {
+  return address.replace(/\{[^}]*\}/g, "").replaceAll("/", "") === "";
 }

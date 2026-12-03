@@ -14,6 +14,7 @@ import {
   type DartConstant,
   type DartDeclaration,
   type DartEvidence,
+  libraryContractRules,
 } from "../addons/dart/src/index.ts";
 import { gqlRules } from "../addons/gql/src/index.ts";
 import { autoRouteRules } from "../addons/auto-route/src/index.ts";
@@ -743,6 +744,110 @@ test("package:http requests read their URLs through Uri.parse in source helpers 
     "http:POST {origin}/api/shops/{param}/registration/options",
   ]);
   assert.ok(!snapshot.nodes.some((node) => node.label.includes("Client.post")));
+});
+
+test("Calls into a configured package reach its system, and data-supplied URLs reach a named destination", async (t) => {
+  const sources = {
+    "app/lib/home.dart": "class Home { void open(Sdk sdk) => sdk.recommend(); }\n",
+    "app/lib/image.dart":
+      "class Loader { Loader(this.url); final String url; Future<void> fetch() => http.get(Uri.parse(url)); }\n",
+  };
+  const root = await sourceWorkspace(sources);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(`${root}-evidence`, { recursive: true, force: true });
+  });
+  const path = await writeEvidence(
+    root,
+    "app.json",
+    evidence(
+      {
+        "lib/home.dart": sources["app/lib/home.dart"],
+        "lib/image.dart": sources["app/lib/image.dart"],
+      },
+      [
+        {
+          id: "package:app/home.dart#Home.open",
+          name: "open",
+          kind: "method",
+          owner: "package:app/home.dart#Home",
+          file: "lib/home.dart",
+          line: 1,
+        },
+        {
+          id: "package:app/image.dart#Loader.fetch",
+          name: "fetch",
+          kind: "method",
+          owner: "package:app/image.dart#Loader",
+          file: "lib/image.dart",
+          line: 1,
+        },
+      ],
+      [
+        {
+          from: "package:app/home.dart#Home.open",
+          target: "package:vendor_sdk/src/client.dart#Sdk.recommend",
+          name: "recommend",
+          owner: "package:vendor_sdk/src/client.dart#Sdk",
+          library: "package:vendor_sdk/src/client.dart",
+          kind: "call",
+          external: true,
+          file: "lib/home.dart",
+          line: 1,
+        },
+        {
+          from: "package:app/image.dart#Loader.fetch",
+          target: "dart:core#Uri.parse",
+          name: "parse",
+          owner: "dart:core#Uri",
+          library: "dart:core",
+          kind: "call",
+          external: true,
+          arguments: [{ name: "uri", references: ["get:package:app/image.dart#Loader.url"] }],
+          file: "lib/image.dart",
+          line: 1,
+        },
+        {
+          from: "package:app/image.dart#Loader.fetch",
+          target: "package:http/http.dart#get",
+          name: "get",
+          library: "package:http/http.dart",
+          kind: "call",
+          external: true,
+          arguments: [{ name: "url", call: 1 }],
+          file: "lib/image.dart",
+          line: 1,
+        },
+      ],
+    ),
+  );
+  const snapshot = await analyze(root, {
+    adapters: [
+      createDartAdapter(
+        [{ root: "app", path }],
+        [
+          (c) => libraryContractRules(c, [{ library: "package:vendor_sdk", label: "Vendor API" }]),
+          (c) =>
+            dartHttpRules(c, {
+              destinations: [{ declaration: "package:app/image.dart#Loader", label: "Image host" }],
+            }),
+        ],
+      ),
+    ],
+    resolvers: [httpResolver],
+  });
+  /**
+   * The edge from a function to a named system.
+   */
+  const edgeTo = (from: string, to: string) => {
+    const source = snapshot.nodes.find((node) => node.label === from)!;
+    const target = snapshot.nodes.find((node) => node.label === to && node.kind === "external")!;
+    return snapshot.edges.find((edge) => edge.from === source.id && edge.to === target.id);
+  };
+  assert.equal(edgeTo("Home.open", "Vendor API")?.kind, "recommend");
+  assert.equal(edgeTo("Loader.fetch", "Image host")?.kind, "GET");
+  assert.deepEqual(snapshot.unresolved, []);
+  assert.ok(!snapshot.nodes.some((node) => node.label.includes("vendor_sdk")));
 });
 
 test("The recorder writes analyzer-resolved declarations, calls, closures, overrides, and constants", async (t) => {

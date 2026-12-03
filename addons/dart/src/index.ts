@@ -560,3 +560,55 @@ export function createDartAdapter(
     },
   };
 }
+
+/**
+ * A package whose calls reach a configured system instead of a library node.
+ */
+export interface DartLibraryContract {
+  /**
+   * Library URI prefix, such as `package:analytics_sdk`, matching the library and its paths.
+   */
+  library: string;
+  /**
+   * Name of the system the calls reach.
+   */
+  label: string;
+  /**
+   * Node kind of the system; `external` by default.
+   */
+  kind?: "external" | "store";
+}
+
+/**
+ * Turn calls into configured packages, such as a vendor SDK, into edges to the system they reach,
+ * named by the called member. Exclude the package's own sources from the workspace so the
+ * requests it makes inside are not analyzed again.
+ */
+export function libraryContractRules(context: DartContext, options?: unknown): DartRule {
+  const contracts = (Array.isArray(options) ? options : []) as DartLibraryContract[];
+  return {
+    id: "dart-library-contracts",
+
+    /**
+     * Replace a call into a configured package with an edge to its system.
+     */
+    call(call, owner) {
+      if (call.kind !== "call" || !call.library) return;
+      const library = call.library;
+      const contract = contracts.find(
+        (item) => library === item.library || library.startsWith(`${item.library}/`),
+      );
+      if (!contract) return;
+      const kind = contract.kind ?? "external";
+      const at = context.location(call);
+      const target = context.addNode(kind, contract.label, at, {
+        id: `${kind}:dart-contract:${contract.label}`,
+        runtime: kind === "store" ? "storage" : "external",
+        layer: kind === "store" ? "data" : "external",
+        properties: { sourceRole: "reference", implementationCaptured: false },
+      });
+      context.addEdge(owner, target, at, call.name, "inferred", "configured-library-contract");
+      return true;
+    },
+  };
+}
