@@ -492,11 +492,11 @@ test("large reports drill into lanes, search across scopes, and optionally hide 
   // Selecting the Client group traces every Backend member it reaches.
   await expect
     .poll(async () => (await summaryLabels()).find((label) => label.startsWith("Backend")))
-    .toBe("Backend (160 → 160)");
+    .toBe("Backend\n(160 → 160)");
   await page.keyboard.press("Escape");
   await page.mouse.move(0, 0);
   const collapsed = await summaryLabels();
-  expect(collapsed.find((label) => label.startsWith("Backend"))).toMatch(/^Backend \(\d+\)$/);
+  expect(collapsed.find((label) => label.startsWith("Backend"))).toMatch(/^Backend\n\(\d+\)$/);
   // While arrows are traced, a collapsed group counts only the members they touch.
   await page
     .locator("#graph-list button[data-node]")
@@ -504,7 +504,7 @@ test("large reports drill into lanes, search across scopes, and optionally hide 
     .hover();
   await expect
     .poll(async () => (await summaryLabels()).find((label) => label.startsWith("Backend")))
-    .toMatch(/^Backend \(\d+ → 2\)$/);
+    .toMatch(/^Backend\n\(\d+ → 2\)$/);
   await page.mouse.move(0, 0);
   await expect.poll(summaryLabels).toEqual(collapsed);
   await page.keyboard.press("Escape");

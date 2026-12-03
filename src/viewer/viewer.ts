@@ -1,5 +1,5 @@
 import cytoscape from "cytoscape";
-import type { Core, ElementDefinition, Position, StylesheetStyle } from "cytoscape";
+import type { Core, ElementDefinition, NodeSingular, Position, StylesheetStyle } from "cytoscape";
 import {
   boundaryGroups,
   isMissingApiDefinition,
@@ -15,7 +15,7 @@ import {
   viewGroups,
   viewLayers,
 } from "./layout.ts";
-import { libraryNode, primaryNode, projectView, summaryLabel } from "./projection.ts";
+import { libraryNode, primaryNode, projectView, summaryCount } from "./projection.ts";
 import { createHoverLayout } from "./hover-layout.ts";
 import {
   handoffEdge,
@@ -415,6 +415,89 @@ let searchMatches: GraphNode[] = [];
 let graph: Core;
 
 /**
+ * Fonts for graph labels. The graph measures a label before drawing it, and when every named font
+ * is missing the generic fallback can measure narrower than it draws, cutting off both ends of the
+ * label; listing fonts each platform has keeps the two the same.
+ */
+const labelFont =
+  '"Segoe UI Variable", "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Noto Sans CJK JP", Arial, sans-serif';
+
+/**
+ * Fonts for code-like labels, such as routes and tables, chosen the same way as [labelFont].
+ */
+const codeFont =
+  '"Cascadia Code", Consolas, "SFMono-Regular", Menlo, "DejaVu Sans Mono", "Liberation Mono", monospace';
+
+/**
+ * Space kept between a label and the top and bottom edges of its node.
+ */
+const labelPadding = 8;
+
+/**
+ * Canvas context that measures label text the way the graph draws it.
+ */
+const measure = document.createElement("canvas").getContext("2d");
+
+/**
+ * Characters after which a line may break before the width runs out.
+ */
+const breakAfter = /[\s/._\-›:,、。・]/;
+
+/**
+ * Wrap text into at most `limit` lines of `width` pixels, breaking after separators when one is
+ * near the end of a line; only text that still does not fit ends in an ellipsis.
+ */
+function wrapLines(text: string, width: number, limit: number, font: string): string[] {
+  if (!measure || limit < 1) return [text];
+  measure.font = font;
+  /**
+   * Whether characters fit on one line.
+   */
+  const fits = (characters: string[]) => measure.measureText(characters.join("")).width <= width;
+  const lines: string[] = [];
+  let rest = Array.from(text);
+  while (rest.length) {
+    if (fits(rest)) {
+      lines.push(rest.join(""));
+      break;
+    }
+    if (lines.length === limit - 1) {
+      let end = rest.length;
+      while (end > 1 && !fits([...rest.slice(0, end), "…"])) end--;
+      lines.push(`${rest.slice(0, end).join("")}…`);
+      break;
+    }
+    let end = 1;
+    while (end < rest.length && fits(rest.slice(0, end + 1))) end++;
+    const separator = rest.slice(0, end).findLastIndex((character) => breakAfter.test(character));
+    if (separator >= end / 2) end = separator + 1;
+    lines.push(rest.slice(0, end).join("").trimEnd());
+    rest = rest.slice(end);
+    while (rest[0] === " ") rest.shift();
+  }
+  return lines;
+}
+
+/**
+ * Draw a node's whole label inside its box, using every line the box has room for. A collapsed
+ * group keeps its count on the last line.
+ */
+function fitLabel(node: NodeSingular): void {
+  const fontSize = node.numericStyle("font-size");
+  const font = `${node.style("font-weight")} ${fontSize}px ${node.style("font-family")}`;
+  const lineHeight = fontSize * (node.numericStyle("line-height") || 1);
+  const limit = Math.max(1, Math.floor((node.height() - labelPadding) / lineHeight));
+  const count: string | undefined = node.data("count");
+  const lines = wrapLines(
+    node.data("fullLabel"),
+    node.numericStyle("text-max-width"),
+    count ? Math.max(1, limit - 1) : limit,
+    font,
+  );
+  node.data("label", [...lines, ...(count ? [count] : [])].join("\n"));
+}
+
+/**
  * Use position and labels for structure, with color highlighting traced dependencies.
  */
 const styles: StylesheetStyle[] = [
@@ -425,7 +508,7 @@ const styles: StylesheetStyle[] = [
       "text-valign": "center",
       "text-halign": "center",
       color: "#273345",
-      "font-family": "Segoe UI, Yu Gothic UI, sans-serif",
+      "font-family": labelFont,
       "font-size": 16,
       "font-weight": 500,
       width: 180,
@@ -434,7 +517,7 @@ const styles: StylesheetStyle[] = [
       "background-color": "#ffffff",
       "border-width": 1.3,
       "border-color": "#bbc7d7",
-      "text-wrap": "ellipsis",
+      "text-wrap": "wrap",
       "text-max-width": "164px",
       "overlay-opacity": 0,
     },
@@ -447,7 +530,6 @@ const styles: StylesheetStyle[] = [
       "font-size": 17,
       "font-weight": 600,
       "border-width": 1.7,
-      "text-wrap": "ellipsis",
       "text-max-width": "190px",
     },
   },
@@ -457,7 +539,7 @@ const styles: StylesheetStyle[] = [
       width: 274,
       height: 46,
       "font-size": 14.5,
-      "font-family": "Consolas, monospace",
+      "font-family": codeFont,
       "border-color": "#c5cedb",
       "text-max-width": "254px",
     },
@@ -469,7 +551,7 @@ const styles: StylesheetStyle[] = [
       width: 166,
       height: 48,
       "font-size": 15,
-      "font-family": "Consolas, monospace",
+      "font-family": codeFont,
       "background-color": "#edf2f7",
       "border-color": "#b8c5d5",
       "text-max-width": "150px",
@@ -493,10 +575,9 @@ const styles: StylesheetStyle[] = [
       width: 216,
       height: 38,
       "font-size": 14,
-      "font-family": "Consolas, monospace",
+      "font-family": codeFont,
       "background-color": "#e9eef5",
       "border-width": 0,
-      "text-wrap": "ellipsis",
       "text-max-width": "204px",
     },
   },
@@ -749,11 +830,14 @@ function rebuild(fit = true) {
       data: {
         id: node.id,
         label: visible.summaries.has(node.id) ? node.label : displayLabel(node),
+        fullLabel: visible.summaries.has(node.id)
+          ? String(node.properties?.groupLabel ?? node.label)
+          : displayLabel(node),
         kind: visible.summaries.has(node.id) ? "summary" : node.kind,
         ...(visible.summaries.has(node.id)
           ? {
-              groupLabel: node.properties?.groupLabel,
               total: visible.summaries.get(node.id)!.length,
+              count: summaryCount(visible.summaries.get(node.id)!.length),
             }
           : {}),
         unresolved: unresolvedTarget(node) ? 1 : 0,
@@ -780,6 +864,7 @@ function rebuild(fit = true) {
   graph.batch(() => {
     graph.elements().remove();
     graph.add(elements);
+    graph.nodes("[fullLabel]").forEach(fitLabel);
   });
   graph.edges("[handoff = 0][muted = 0]").forEach((edge) => {
     const source = edge.source();
@@ -859,7 +944,8 @@ function highlight(id: string | null, motion = false, keepAnchor = false) {
       .removeClass("faded upstream downstream active project-related handoff-related");
     // A collapsed group shows its member count unless a traced relationship touches it.
     graph.nodes("[kind = 'summary']").forEach((item) => {
-      item.data("label", summaryLabel(item.data("groupLabel"), item.data("total")));
+      item.data("count", summaryCount(item.data("total")));
+      fitLabel(item);
     });
     if (!id) return;
     const group = groups().find((item) => item.id === id);
@@ -912,8 +998,10 @@ function highlight(id: string | null, motion = false, keepAnchor = false) {
       const related = (visible.summaries.get(item.id()) ?? []).filter(
         (member) => up.nodes.has(member.id) || down.nodes.has(member.id),
       ).length;
-      if (related)
-        item.data("label", summaryLabel(item.data("groupLabel"), item.data("total"), related));
+      if (related) {
+        item.data("count", summaryCount(item.data("total"), related));
+        fitLabel(item);
+      }
     });
     graph.getElementById(id).removeClass("upstream downstream faded").addClass("active");
     graph

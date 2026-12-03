@@ -18,11 +18,18 @@ export function libraryNode(node: GraphNode): boolean {
 }
 
 /**
- * Label of a collapsed group: how many members it holds, or, while a selection traces its
- * relationships, how many of those members the traced relationships touch (`total → related`).
+ * Member count of a collapsed group, or, while a selection traces its relationships, how many of
+ * those members the traced relationships touch (`total → related`).
+ */
+export function summaryCount(total: number, related?: number): string {
+  return related === undefined ? `(${total})` : `(${total} → ${related})`;
+}
+
+/**
+ * One-line label of a collapsed group with its member count.
  */
 export function summaryLabel(label: string, total: number, related?: number): string {
-  return related === undefined ? `${label} (${total})` : `${label} (${total} → ${related})`;
+  return `${label} ${summaryCount(total, related)}`;
 }
 
 /**
