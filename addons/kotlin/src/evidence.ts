@@ -165,6 +165,24 @@ export interface EvidenceArgument {
    * Parameter of the calling function that the argument passes on unchanged.
    */
   parameter?: string;
+  /**
+   * Parts of a string template whose value is not known at compile time: literal text, a
+   * parameter of the calling function, or any other expression.
+   */
+  template?: (
+    | {
+        /** Literal text. */
+        text: string;
+      }
+    | {
+        /** Parameter of the calling function. */
+        parameter: string;
+      }
+    | {
+        /** Any other expression. */
+        dynamic: true;
+      }
+  )[];
 }
 
 /**

@@ -8,6 +8,8 @@ import {
   type ProtocolInput,
   type SourceFile,
 } from "flower-code-analysis";
+import { posix } from "node:path";
+import { parse as parseYaml } from "yaml";
 
 /**
  * HTTP operations an OpenAPI path item can declare.
@@ -37,42 +39,102 @@ function record(value: unknown): value is Json {
 }
 
 /**
- * Follow a local JSON Pointer reference inside the same document.
+ * A value read from one of the captured documents, with the document it came from.
  */
-function dereference(document: Json, value: unknown, seen = new Set<string>()): unknown {
-  if (!record(value) || typeof value.$ref !== "string") return value;
-  const pointer = value.$ref;
-  if (!pointer.startsWith("#/") || seen.has(pointer)) return undefined;
-  seen.add(pointer);
-  let current: unknown = document;
-  for (const segment of pointer.slice(2).split("/")) {
+interface Located {
+  /**
+   * The value.
+   */
+  value: unknown;
+  /**
+   * Workspace path of the document containing the value, against which references resolve.
+   */
+  file: string;
+  /**
+   * JSON Pointer segments leading to the value inside its document.
+   */
+  pointer: string[];
+}
+
+/**
+ * Parsed documents by workspace path, with the paths a reference reached.
+ */
+interface Documents {
+  /**
+   * Parsed documents by workspace path.
+   */
+  parsed: Map<string, unknown>;
+  /**
+   * Documents read through a reference.
+   */
+  referenced: Set<string>;
+}
+
+/**
+ * Follow a reference to a pointer in the same document or in another captured document.
+ */
+function dereference(
+  documents: Documents,
+  located: Located,
+  seen = new Set<string>(),
+): Located | undefined {
+  const { value } = located;
+  if (!record(value) || typeof value.$ref !== "string") return located;
+  const [target, fragment = ""] = value.$ref.split("#", 2);
+  const file = target
+    ? posix.normalize(posix.join(posix.dirname(located.file), target))
+    : located.file;
+  const key = `${file}#${fragment}`;
+  if (seen.has(key) || !documents.parsed.has(file)) return undefined;
+  seen.add(key);
+  if (file !== located.file) documents.referenced.add(file);
+  if (fragment && !fragment.startsWith("/")) return undefined;
+  const pointer = fragment
+    .split("/")
+    .slice(1)
+    .map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~"));
+  let current: unknown = documents.parsed.get(file);
+  for (const segment of pointer) {
     if (!record(current)) return undefined;
-    current = current[segment.replace(/~1/g, "/").replace(/~0/g, "~")];
+    current = current[segment];
   }
-  return dereference(document, current, seen);
+  return dereference(documents, { value: current, file, pointer }, seen);
 }
 
 /**
  * Collect declared body members; alternatives contribute every member they may carry.
  */
 function schemaMembers(
-  document: Json,
-  value: unknown,
+  documents: Documents,
+  value: Located,
   prefix: string,
   required: boolean,
   depth: number,
   seen: Set<unknown>,
   output: Map<string, ProtocolInput>,
 ): void {
-  const schema = dereference(document, value);
-  if (!record(schema) || depth > maxDepth || seen.has(schema)) return;
+  const resolved = dereference(documents, value);
+  const schema = resolved?.value;
+  if (!resolved || !record(schema) || depth > maxDepth || seen.has(schema)) return;
   const path = new Set(seen).add(schema);
+  /**
+   * A nested value of the schema, resolved against the same document.
+   */
+  const child = (member: unknown) => ({ ...resolved, value: member });
   for (const key of ["allOf", "oneOf", "anyOf"])
     if (Array.isArray(schema[key]))
       for (const item of schema[key] as unknown[])
-        schemaMembers(document, item, prefix, required && key === "allOf", depth, path, output);
+        schemaMembers(
+          documents,
+          child(item),
+          prefix,
+          required && key === "allOf",
+          depth,
+          path,
+          output,
+        );
   if (schema.items !== undefined)
-    schemaMembers(document, schema.items, prefix, required, depth, path, output);
+    schemaMembers(documents, child(schema.items), prefix, required, depth, path, output);
   if (!record(schema.properties)) return;
   const requiredNames = new Set(Array.isArray(schema.required) ? schema.required : []);
   for (const [name, member] of Object.entries(schema.properties)) {
@@ -84,25 +146,31 @@ function schemaMembers(
       name: full,
       required: (previous?.required ?? true) && isRequired,
     });
-    schemaMembers(document, member, `${full}.`, isRequired, depth + 1, path, output);
+    schemaMembers(documents, child(member), `${full}.`, isRequired, depth + 1, path, output);
   }
 }
 
 /**
  * Declared inputs of one operation, merging path-level and operation-level parameters.
  */
-function declaredInputs(document: Json, pathItem: Json, operation: Json): ProtocolInput[] {
+function declaredInputs(
+  documents: Documents,
+  pathItem: Located,
+  operation: Located,
+): ProtocolInput[] {
   const parameters = new Map<string, ProtocolInput>();
   const swaggerBody = new Map<string, ProtocolInput>();
-  for (const list of [pathItem.parameters, operation.parameters])
+  for (const owner of [pathItem, operation]) {
+    const list = record(owner.value) ? owner.value.parameters : undefined;
     for (const item of Array.isArray(list) ? list : []) {
-      const parameter = dereference(document, item);
-      if (!record(parameter) || typeof parameter.name !== "string") continue;
+      const resolved = dereference(documents, { ...owner, value: item });
+      const parameter = resolved?.value;
+      if (!resolved || !record(parameter) || typeof parameter.name !== "string") continue;
       if (parameter.in === "body") {
         // Swagger 2.0 declares the request body as a parameter with a schema.
         schemaMembers(
-          document,
-          parameter.schema,
+          documents,
+          { ...resolved, value: parameter.schema },
           "",
           parameter.required === true,
           0,
@@ -118,16 +186,19 @@ function declaredInputs(document: Json, pathItem: Json, operation: Json): Protoc
         required: parameter.required === true || parameter.in === "path",
       });
     }
+  }
   const body = new Map<string, ProtocolInput>();
-  const requestBody = dereference(document, operation.requestBody);
-  if (record(requestBody) && record(requestBody.content))
-    for (const [mediaType, media] of Object.entries(requestBody.content))
+  const requestBody = record(operation.value)
+    ? dereference(documents, { ...operation, value: operation.value.requestBody })
+    : undefined;
+  if (requestBody && record(requestBody.value) && record(requestBody.value.content))
+    for (const [mediaType, media] of Object.entries(requestBody.value.content))
       if (/[/+]json(?:;|$)/.test(mediaType) && record(media))
         schemaMembers(
-          document,
-          media.schema,
+          documents,
+          { ...requestBody, value: media.schema },
           "",
-          requestBody.required === true,
+          requestBody.value.required === true,
           0,
           new Set(),
           body,
@@ -136,7 +207,7 @@ function declaredInputs(document: Json, pathItem: Json, operation: Json): Protoc
 }
 
 /**
- * A JSON key occurrence in the document text.
+ * A key occurrence in the document text.
  */
 interface KeyPosition {
   /**
@@ -151,12 +222,31 @@ interface KeyPosition {
 }
 
 /**
- * Locate a JSON key's line so contract nodes link back to their declaration.
+ * Escape text for use inside a regular expression.
+ */
+function escape(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Locate a key's line in JSON or YAML text so contract nodes link back to their declaration.
  */
 function keyLine(text: string, key: string, from: number): KeyPosition {
-  const offset = text.indexOf(`${JSON.stringify(key)}`, from);
-  const position = offset < 0 ? from : offset;
+  const quoted = `(?:"${escape(key)}"|'${escape(key)}'|${escape(key)})`;
+  const pattern = new RegExp(`(?:^|[\\s{,])${quoted}\\s*:`, "gm");
+  pattern.lastIndex = from;
+  const match = pattern.exec(text);
+  const position = match ? match.index + match[0].search(/\S/) : from;
   return { line: text.slice(0, position).split("\n").length, offset: position };
+}
+
+/**
+ * Locate the value a pointer reaches by searching each key after the previous one.
+ */
+function pointerOffset(text: string, pointer: string[]): number {
+  let offset = 0;
+  for (const segment of pointer) offset = keyLine(text, segment, offset).offset;
+  return offset;
 }
 
 /**
@@ -165,20 +255,33 @@ function keyLine(text: string, key: string, from: number): KeyPosition {
 function analyzeDocument(
   file: SourceFile,
   document: Json,
+  documents: Documents,
+  texts: Map<string, SourceFile>,
   project: Pick<Project, "runtime" | "layer"> | undefined,
   fragment: AnalysisFragment,
 ): void {
   const paths = record(document.paths) ? document.paths : {};
   let cursor = keyLine(file.text, "paths", 0).offset;
   for (const [path, value] of Object.entries(paths)) {
-    const pathItem = dereference(document, value);
-    if (!record(pathItem) || !path.startsWith("/")) continue;
+    if (!path.startsWith("/")) continue;
     const pathLocation = keyLine(file.text, path, cursor);
     cursor = pathLocation.offset;
+    const pathItem = dereference(documents, {
+      value,
+      file: file.path,
+      pointer: ["paths", path],
+    });
+    if (!pathItem || !record(pathItem.value)) continue;
+    // A path item in another document declares its operations there.
+    const source = pathItem.file === file.path ? file : texts.get(pathItem.file)!;
+    const itemOffset =
+      pathItem.file === file.path
+        ? pathLocation.offset
+        : pointerOffset(source.text, pathItem.pointer);
     for (const method of operations) {
-      const operation = pathItem[method];
+      const operation = pathItem.value[method];
       if (!record(operation)) continue;
-      const location = keyLine(file.text, method, pathLocation.offset);
+      const location = keyLine(source.text, method, itemOffset);
       const label = `${method.toUpperCase()} ${path}`;
       const node: GraphNode = {
         id: nodeId("api", file.path, location.line, label),
@@ -189,13 +292,17 @@ function analyzeDocument(
         language: "openapi",
         runtime: project?.runtime ?? "http",
         layer: project?.layer ?? "service",
-        file: file.path,
+        file: source.path,
         line: location.line,
         endpoint: {
           protocol: "http",
           method: method.toUpperCase(),
           path,
-          inputs: declaredInputs(document, pathItem, operation),
+          inputs: declaredInputs(documents, pathItem, {
+            ...pathItem,
+            value: operation,
+            pointer: [...pathItem.pointer, method],
+          }),
         },
         properties: {
           sourceRole: "contract",
@@ -212,24 +319,66 @@ function analyzeDocument(
 }
 
 /**
+ * Record every captured document a document reaches through references anywhere in it, such as
+ * response schemas, so the files that make up one contract count as read.
+ */
+function collectReferences(documents: Documents, file: string): void {
+  const pending = [file];
+  const visited = new Set(pending);
+  while (pending.length) {
+    const current = pending.pop()!;
+    const values = [documents.parsed.get(current)];
+    while (values.length) {
+      const value = values.pop();
+      if (Array.isArray(value)) values.push(...value);
+      else if (record(value)) {
+        if (typeof value.$ref === "string") {
+          const target = value.$ref.split("#", 1)[0];
+          const path = target && posix.normalize(posix.join(posix.dirname(current), target));
+          if (path && documents.parsed.has(path) && !visited.has(path)) {
+            visited.add(path);
+            documents.referenced.add(path);
+            pending.push(path);
+          }
+        }
+        values.push(...Object.values(value));
+      }
+    }
+  }
+}
+
+/**
+ * Parse a JSON or YAML document, or nothing when the text is not one.
+ */
+function parseDocument(file: SourceFile): unknown {
+  try {
+    return /\.ya?ml$/i.test(file.path) ? parseYaml(file.text) : JSON.parse(file.text);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * OpenAPI documents are read as data; servers and clients are never contacted or executed.
  */
 export const openapiAdapter: LanguageAdapter = {
   id: "openapi",
-  extensions: [".json"],
+  extensions: [".json", ".yaml", ".yml"],
 
   /**
-   * Claim only JSON files that declare an OpenAPI or Swagger document with paths.
+   * Claim the JSON and YAML files that declare an OpenAPI or Swagger document with paths, and the
+   * captured documents their references read.
    */
   async analyze(context) {
     const fragment = emptyFragment();
+    const texts = new Map(context.files.map((file) => [file.path, file]));
+    const documents: Documents = { parsed: new Map(), referenced: new Set() };
     for (const file of context.files) {
-      let document: unknown;
-      try {
-        document = JSON.parse(file.text);
-      } catch {
-        continue;
-      }
+      const document = parseDocument(file);
+      if (document !== undefined) documents.parsed.set(file.path, document);
+    }
+    for (const file of context.files) {
+      const document = documents.parsed.get(file.path);
       if (
         !record(document) ||
         !record(document.paths) ||
@@ -237,9 +386,12 @@ export const openapiAdapter: LanguageAdapter = {
       )
         continue;
       const project = context.projects.find((item) => item.id === file.projectId);
-      analyzeDocument(file, document, project, fragment);
+      analyzeDocument(file, document, documents, texts, project, fragment);
+      collectReferences(documents, file.path);
       fragment.analyzedFiles.push(file.path);
     }
+    for (const file of documents.referenced)
+      if (!fragment.analyzedFiles.includes(file)) fragment.analyzedFiles.push(file);
     return fragment;
   },
 };

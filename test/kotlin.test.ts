@@ -8,7 +8,8 @@ import { join, resolve } from "node:path";
 import { sourceWorkspace } from "./helpers.ts";
 import { analyze } from "../src/analyze.ts";
 import { trace } from "../src/graph.ts";
-import { httpResolver } from "../addons/http/src/index.ts";
+import { createHttpResolver, httpResolver } from "../addons/http/src/index.ts";
+import { openapiAdapter } from "../addons/openapi/src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 import {
   createKotlinAdapter,
@@ -17,7 +18,7 @@ import {
   type EvidenceDeclaration,
   type ModuleEvidence,
 } from "../addons/kotlin/src/index.ts";
-import { ktorRules } from "../addons/ktor/src/index.ts";
+import { ktorClientRules, ktorRules } from "../addons/ktor/src/index.ts";
 import { sqldelightRules } from "../addons/sqldelight/src/index.ts";
 import { komapperRules } from "../addons/komapper/src/index.ts";
 import { webRules, scriptExtensions } from "./rules.ts";
@@ -419,6 +420,362 @@ test("Ktor routes accumulate prefixes through route lambdas and route functions,
   assert.equal(middleware.evidence, "ktor-route-plugin");
 });
 
+test("Ktor client requests read URL templates and parameters and reach OpenAPI YAML operations across documents", async (t) => {
+  const kotlin = {
+    "src/Api.kt":
+      'package example\nclass RecordsApi(val client: HttpClient, val baseUrl: String) {\n  suspend fun get(id: String) = client.get("${baseUrl}/records/${encode(id)}")\n}\n',
+    "src/Send.kt":
+      'package example\nsuspend fun send(client: HttpClient, path: String) = client.post(path)\nsuspend fun create(client: HttpClient) = send(client, "/records")\n',
+    "src/Use.kt": 'package example\nsuspend fun useGenerated(api: GeneratedApi) = api.fetch("9")\n',
+    "src/Remove.kt":
+      'package example\nsuspend fun remove(client: HttpClient, base: String, id: String) = client.request { url("$base/records/$id"); method = HttpMethod.Delete }\nsuspend fun removeSeven(client: HttpClient, base: String) = remove(client, base, "7")\n',
+  };
+  const root = await sourceWorkspace({
+    ...Object.fromEntries(Object.entries(kotlin).map(([path, text]) => [`client/${path}`, text])),
+    "api/openapi.yaml": [
+      "openapi: 3.1.0",
+      "info: { title: records, version: '1' }",
+      "paths:",
+      "  /records:",
+      "    $ref: './paths/records.yaml#/records'",
+      "  /records/{id}:",
+      "    $ref: './paths/records.yaml#/record'",
+      "",
+    ].join("\n"),
+    "api/paths/records.yaml": [
+      "records:",
+      "  post:",
+      "    operationId: createRecord",
+      "    requestBody:",
+      "      required: true",
+      "      content:",
+      "        application/json:",
+      "          schema:",
+      "            $ref: '../components.yaml#/Input'",
+      "record:",
+      "  parameters:",
+      "    - { name: id, in: path, required: true, schema: { type: string } }",
+      "  get:",
+      "    operationId: getRecord",
+      "    responses:",
+      "      '200':",
+      "        description: found",
+      "        content:",
+      "          application/json:",
+      "            schema:",
+      "              $ref: '../responses.yaml#/Record'",
+      "  delete:",
+      "    operationId: deleteRecord",
+      "",
+    ].join("\n"),
+    "api/responses.yaml": ["Record:", "  type: object", ""].join("\n"),
+    "api/components.yaml": [
+      "Input:",
+      "  type: object",
+      "  required: [title]",
+      "  properties:",
+      "    title: { type: string }",
+      "",
+    ].join("\n"),
+  });
+  const request = "io.ktor.client.request";
+  const module = evidence(
+    kotlin,
+    [
+      {
+        id: "example.RecordsApi.get(kotlin.String)",
+        name: "get",
+        kind: "function",
+        owner: "example.RecordsApi",
+        file: "src/Api.kt",
+        line: 3,
+      },
+      {
+        id: "example.send(HttpClient,kotlin.String)",
+        name: "send",
+        kind: "function",
+        file: "src/Send.kt",
+        line: 2,
+      },
+      {
+        id: "example.create(HttpClient)",
+        name: "create",
+        kind: "function",
+        file: "src/Send.kt",
+        line: 3,
+      },
+      {
+        id: "example.remove(HttpClient,kotlin.String,kotlin.String)",
+        name: "remove",
+        kind: "function",
+        file: "src/Remove.kt",
+        line: 2,
+      },
+      {
+        id: "r$1",
+        name: "<anonymous>",
+        kind: "lambda",
+        parent: "example.remove(HttpClient,kotlin.String,kotlin.String)",
+        call: 2,
+        parameter: "block",
+        file: "src/Remove.kt",
+        line: 2,
+      },
+      {
+        id: "example.removeSeven(HttpClient,kotlin.String)",
+        name: "removeSeven",
+        kind: "function",
+        file: "src/Remove.kt",
+        line: 3,
+      },
+      {
+        id: "example.useGenerated(GeneratedApi)",
+        name: "useGenerated",
+        kind: "function",
+        file: "src/Use.kt",
+        line: 2,
+      },
+      // Generated sources are compiled with the project but not captured.
+      {
+        id: "example.GeneratedApi.fetch(kotlin.String)",
+        name: "fetch",
+        kind: "function",
+        owner: "example.GeneratedApi",
+        file: "build/generated/GeneratedApi.kt",
+        line: 5,
+      },
+    ],
+    [
+      {
+        from: "example.RecordsApi.get(kotlin.String)",
+        target: `${request}.get(HttpClient,kotlin.String,Function1)`,
+        name: `${request}.get`,
+        package: request,
+        kind: "call",
+        external: true,
+        arguments: [
+          { name: "<this>", kind: "ExtensionReceiver", type: "io.ktor.client.HttpClient" },
+          {
+            name: "urlString",
+            kind: "Regular",
+            type: "kotlin.String",
+            template: [{ dynamic: true }, { text: "/records/" }, { dynamic: true }],
+          },
+        ],
+        file: "src/Api.kt",
+        line: 3,
+        column: 38,
+      },
+      {
+        from: "example.send(HttpClient,kotlin.String)",
+        target: `${request}.post(HttpClient,kotlin.String,Function1)`,
+        name: `${request}.post`,
+        package: request,
+        kind: "call",
+        external: true,
+        arguments: [
+          {
+            name: "<this>",
+            kind: "ExtensionReceiver",
+            type: "io.ktor.client.HttpClient",
+            parameter: "client",
+          },
+          { name: "urlString", kind: "Regular", type: "kotlin.String", parameter: "path" },
+        ],
+        file: "src/Send.kt",
+        line: 2,
+        column: 58,
+      },
+      {
+        from: "example.remove(HttpClient,kotlin.String,kotlin.String)",
+        target: `${request}.request(HttpClient,Function1)`,
+        name: `${request}.request`,
+        package: request,
+        kind: "call",
+        external: true,
+        arguments: [{ name: "block", kind: "Regular", type: "Function1", lambda: true }],
+        file: "src/Remove.kt",
+        line: 2,
+        column: 70,
+      },
+      {
+        from: "r$1",
+        target: `${request}.url(HttpRequestBuilder,kotlin.String)`,
+        name: `${request}.url`,
+        package: request,
+        kind: "call",
+        external: true,
+        arguments: [
+          {
+            name: "urlString",
+            kind: "Regular",
+            type: "kotlin.String",
+            template: [{ parameter: "base" }, { text: "/records/" }, { parameter: "id" }],
+          },
+        ],
+        file: "src/Remove.kt",
+        line: 2,
+        column: 81,
+      },
+      {
+        from: "r$1",
+        target: `${request}.HttpRequestBuilder.<set-method>(io.ktor.http.HttpMethod)`,
+        name: `${request}.HttpRequestBuilder.method`,
+        package: request,
+        kind: "set",
+        external: true,
+        arguments: [
+          {
+            name: "<set-?>",
+            kind: "Regular",
+            type: "io.ktor.http.HttpMethod",
+            references: ["io.ktor.http.HttpMethod.Companion.Delete"],
+          },
+        ],
+        file: "src/Remove.kt",
+        line: 2,
+        column: 108,
+      },
+      {
+        from: "example.useGenerated(GeneratedApi)",
+        target: "example.GeneratedApi.fetch(kotlin.String)",
+        name: "example.GeneratedApi.fetch",
+        owner: "example.GeneratedApi",
+        package: "example",
+        kind: "call",
+        targetFile: "build/generated/GeneratedApi.kt",
+        arguments: [
+          {
+            name: "<this>",
+            kind: "DispatchReceiver",
+            type: "example.GeneratedApi",
+            parameter: "api",
+          },
+          { name: "id", kind: "Regular", type: "kotlin.String", value: "9" },
+        ],
+        file: "src/Use.kt",
+        line: 2,
+        column: 54,
+      },
+      {
+        from: "example.GeneratedApi.fetch(kotlin.String)",
+        target: `${request}.get(HttpClient,kotlin.String,Function1)`,
+        name: `${request}.get`,
+        package: request,
+        kind: "call",
+        external: true,
+        arguments: [
+          {
+            name: "urlString",
+            kind: "Regular",
+            type: "kotlin.String",
+            template: [{ dynamic: true }, { text: "/records/" }, { parameter: "id" }],
+          },
+        ],
+        file: "build/generated/GeneratedApi.kt",
+        line: 6,
+        column: 5,
+      },
+      {
+        from: "example.create(HttpClient)",
+        target: "example.send(HttpClient,kotlin.String)",
+        name: "example.send",
+        package: "example",
+        kind: "call",
+        arguments: [
+          {
+            name: "client",
+            kind: "Regular",
+            type: "io.ktor.client.HttpClient",
+            parameter: "client",
+          },
+          { name: "path", kind: "Regular", type: "kotlin.String", value: "/records" },
+        ],
+        file: "src/Send.kt",
+        line: 3,
+        column: 46,
+      },
+      {
+        from: "example.removeSeven(HttpClient,kotlin.String)",
+        target: "example.remove(HttpClient,kotlin.String,kotlin.String)",
+        name: "example.remove",
+        package: "example",
+        kind: "call",
+        arguments: [
+          {
+            name: "client",
+            kind: "Regular",
+            type: "io.ktor.client.HttpClient",
+            parameter: "client",
+          },
+          { name: "base", kind: "Regular", type: "kotlin.String", parameter: "base" },
+          { name: "id", kind: "Regular", type: "kotlin.String", value: "7" },
+        ],
+        file: "src/Remove.kt",
+        line: 3,
+        column: 60,
+      },
+    ],
+  );
+  const directory = await writeEvidence(root, module);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createKotlinAdapter([{ root: "client", directory }], [ktorClientRules]),
+      openapiAdapter,
+    ],
+    config: {
+      services: [
+        { root: "client", name: "client" },
+        { root: "api", name: "records" },
+      ],
+    },
+    resolvers: [
+      createHttpResolver(
+        [],
+        [],
+        [
+          { from: "/records", to: "/records", service: "records" },
+          { from: "/records/{rest*}", to: "/records/{rest*}", service: "records" },
+        ],
+      ),
+    ],
+  });
+  /**
+   * The contract operation with a label.
+   */
+  const operation = (label: string) => snapshot.nodes.find((node) => node.label === label)!;
+  const create = operation("POST /records");
+  assert.equal(create.file, "api/paths/records.yaml");
+  assert.equal(create.line, 2);
+  assert.deepEqual(create.endpoint?.inputs, [{ location: "body", name: "title", required: true }]);
+  assert.deepEqual(operation("GET /records/{id}").endpoint?.inputs, [
+    { location: "path", name: "id", required: true },
+  ]);
+  /**
+   * Labels of the nodes that reach an operation.
+   */
+  const callers = (label: string) =>
+    snapshot.edges
+      .filter((edge) => edge.to === operation(label).id)
+      .map((edge) => snapshot.nodes.find((node) => node.id === edge.from)?.label)
+      .sort();
+  // A call into a generated client sends the request made inside it.
+  assert.deepEqual(callers("GET /records/{id}"), ["RecordsApi.get", "useGenerated"]);
+  assert.deepEqual(callers("POST /records"), ["send"]);
+  assert.deepEqual(callers("DELETE /records/{id}"), ["remove"]);
+  assert.ok(!snapshot.edges.some((edge) => edge.confidence === "candidate"));
+  assert.deepEqual(
+    snapshot.diagnostics.filter(
+      (item) => item.code === "NOT_ANALYZED" || item.code === "NO_ANALYZER",
+    ),
+    [],
+  );
+});
+
 test("SQLDelight queries reach the tables of their labeled statements, and Komapper metamodels reach entity tables", async (t) => {
   const sources = {
     "src/main/sqldelight/example/data/Item.sq":
@@ -682,7 +1039,7 @@ test("The compiler plugin records resolved calls, lambdas, and constant argument
     .at(-1)!;
   const root = await sourceWorkspace({
     "src/App.kt":
-      'package example\nobject Paths { const val id = "id" }\ninterface Store { fun read(key: String): String }\nclass MemoryStore : Store { override fun read(key: String) = key }\nfun String.scope(path: String, build: String.() -> Unit) { build() }\nfun run(store: Store) { "root".scope("/items/{${Paths.id}}") { store.read(this) } }\n',
+      'package example\nobject Paths { const val id = "id" }\ninterface Store { fun read(key: String): String }\nclass MemoryStore : Store { override fun read(key: String) = key }\nfun String.scope(path: String, build: String.() -> Unit) { build() }\nfun run(store: Store) { "root".scope("/items/{${Paths.id}}") { store.read(this) } }\nfun open(url: String) = url\nfun link(base: String, id: String) = open("$base/items/$id?n=${id.length}")\n',
   });
   const output = join(root, "evidence");
   t.after(async () => {
@@ -725,5 +1082,15 @@ test("The compiler plugin records resolved calls, lambdas, and constant argument
     module.declarations.find((declaration) => declaration.id === "example.Paths.id.<init>")?.value,
     "id",
   );
+  // A template with unknown parts keeps its literal text and the parameters it reads.
+  const open = module.calls.find((call) => call.name === "example.open")!;
+  assert.deepEqual(open.arguments?.[0].template, [
+    { parameter: "base" },
+    { text: "/items/" },
+    { parameter: "id" },
+    { text: "?n=" },
+    { dynamic: true },
+  ]);
+  assert.equal(scope.arguments?.find((argument) => argument.name === "path")?.template, undefined);
   assert.equal(module.files[0].path, "src/App.kt");
 });

@@ -346,6 +346,7 @@ class EvidenceRecorder(
                         "lambda" to (lambda != null),
                         "references" to referenced(argument),
                         "parameter" to parameterOf(argument),
+                        "template" to template(argument),
                     )
                 }
             calls +=
@@ -416,6 +417,29 @@ class EvidenceRecorder(
     private fun parameterOf(expression: IrExpression): String? {
         val parameter = (expression as? IrGetValue)?.symbol?.owner as? IrValueParameter ?: return null
         return parameter.name.asString().takeIf { parameter.kind == IrParameterKind.Regular }
+    }
+
+    /**
+     * Parts of a string template whose value is not known at compile time: literal text, a
+     * parameter of the enclosing function, or any other expression.
+     */
+    private fun template(expression: IrExpression): List<Json.Obj>? {
+        val concatenation =
+            when (expression) {
+                is IrStringConcatenation -> expression
+                is IrTypeOperatorCall -> return template(expression.argument)
+                else -> return null
+            }
+        if (constant(concatenation) != null) return null
+        return concatenation.arguments.map { part ->
+            val text = constant(part)
+            val parameter = parameterOf(part)
+            when {
+                text != null -> Json.obj("text" to text.toString())
+                parameter != null -> Json.obj("parameter" to parameter)
+                else -> Json.obj("dynamic" to true)
+            }
+        }
     }
 
     /**

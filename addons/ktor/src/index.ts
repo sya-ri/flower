@@ -6,6 +6,8 @@ import type {
 } from "@flower-code-analysis/kotlin";
 import type { GraphNode } from "flower-code-analysis";
 
+export { ktorClientRules } from "./client.ts";
+
 /**
  * Routing functions of the Ktor server, by qualified name.
  */
