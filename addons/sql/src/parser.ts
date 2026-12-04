@@ -67,6 +67,8 @@ export function sqlReferences(sql: string): SqlReference[] {
     "UPDATE",
     "DELETE",
     "INSERT",
+    "MERGE",
+    "USING",
   ]);
   /**
    * Only unquoted words identify SQL clauses.
@@ -147,7 +149,7 @@ export function sqlReferences(sql: string): SqlReference[] {
       for (const [begin, finish] of bodies) scan(begin, finish, aliases);
     }
     const statement = keyword(main);
-    if (!["SELECT", "INSERT", "REPLACE", "UPDATE", "DELETE"].includes(statement)) {
+    if (!["SELECT", "INSERT", "REPLACE", "UPDATE", "DELETE", "MERGE"].includes(statement)) {
       for (let index = main; index < end; index++)
         if (tokens[index].text === "(") {
           const finish = close(index, end);
@@ -187,6 +189,12 @@ export function sqlReferences(sql: string): SqlReference[] {
         operation = "write";
         if (keyword(target) === "OR") target += 2;
       } else if (word === "INTO" && ["INSERT", "REPLACE"].includes(statement)) operation = "write";
+      // `MERGE INTO target USING source ON (…) WHEN …` writes the target and reads a source table;
+      // a source subquery is scanned as a group, and its WHEN actions name no other table.
+      else if (index === main && statement === "MERGE") {
+        operation = "write";
+        if (keyword(target) === "INTO") target++;
+      } else if (word === "USING" && statement === "MERGE") operation = "read";
       else if (word === "FROM" || word === "JOIN" || (word === "USING" && statement === "DELETE")) {
         operation =
           word === "FROM" && statement === "DELETE" && index === main + 1 ? "write" : "read";

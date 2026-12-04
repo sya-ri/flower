@@ -13,6 +13,20 @@ test("SQL scopes distinguish CTE aliases, literal text, upserts, and write desti
     sqlReferences("SELECT setval('sequence', COALESCE((SELECT MAX(id) FROM records), 1), false)"),
     [{ name: "records", operation: "read" }],
   );
+  // MERGE writes its target and reads its source, a table or a subquery.
+  assert.deepEqual(
+    sqlReferences(
+      `MERGE INTO summary t USING (SELECT :code AS code FROM DUAL) s ON (t.code = s.code)
+ WHEN MATCHED THEN UPDATE SET body = :body
+ WHEN NOT MATCHED THEN INSERT (code, body) VALUES (s.code, :body);
+ MERGE INTO stock USING arrivals a ON (stock.id = a.id) WHEN MATCHED THEN DELETE`,
+    ),
+    [
+      { name: "summary", operation: "write" },
+      { name: "stock", operation: "write" },
+      { name: "arrivals", operation: "read" },
+    ],
+  );
   // The placeholder that constants are selected from is not a table.
   assert.deepEqual(sqlReferences("SELECT SYSDATE FROM dual JOIN DUAL d ON 1 = 1"), []);
   const sql = `/* FROM hidden */ WITH selected AS (SELECT id FROM source WHERE note='JOIN secret')

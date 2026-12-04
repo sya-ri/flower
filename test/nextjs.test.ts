@@ -248,3 +248,35 @@ test("request interception modules are entry points the framework runs", async (
   assert.deepEqual(runs("src/proxy.ts"), ["proxy"]);
   assert.deepEqual(runs("middleware.ts"), ["guard"]);
 });
+
+test("page loads that no screen renders reach the route handlers answering them", async (t) => {
+  const root = await sourceWorkspace({
+    "tsconfig.json": '{"compilerOptions":{"lib":["dom","es2022"]}}',
+    "src/app/api/reports/csv/route.ts": "export async function GET(){return new Response(null)}",
+    "src/download.ts": [
+      "export function download(query: string) {",
+      "  window.location.assign(`/api/reports/csv?${query}`);",
+      "}",
+      "export function leave() {",
+      '  location.href = "/elsewhere";',
+      "}",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules, nextRules])],
+    resolvers: [httpResolver],
+  });
+  /**
+   * Label of a node by identity.
+   */
+  const label = (id: string) => snapshot.nodes.find((node) => node.id === id)?.label;
+  assert.deepEqual(
+    snapshot.edges
+      .filter((edge) => edge.protocol === "http")
+      .map((edge) => `${label(edge.from)} -> ${label(edge.to)} ${edge.relation}`),
+    ["download -> GET /api/reports/csv handoff"],
+  );
+  // Leaving for a page the analyzed system does not serve is not a gap.
+  assert.deepEqual(snapshot.unresolved, []);
+});

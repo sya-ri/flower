@@ -506,12 +506,14 @@ export function reactNavigation(
   /**
    * Link a navigation to the most specific screens its location matches, preferring the
    * navigating project's own screens. A document navigation loads a page address, which a
-   * screen's router matches below its basename; one that leaves for another page or application
-   * is not a gap in the analysis.
+   * screen's router matches below its basename; one that no screen matches is a GET request that
+   * reaches the server route it matches, and one that leaves for another page or application is
+   * not a gap in the analysis.
    */
   function navigate(site: ts.Node, location: ts.Expression | undefined, document = false) {
     const all = settle();
-    if (!all.length || !location) return;
+    // A page load may reach a server route even where no router declares screens.
+    if (!location || (!all.length && !document)) return;
     const found = paths(location);
     /**
      * Record a navigation whose destination screen is not established.
@@ -547,6 +549,19 @@ export function reactNavigation(
       const own = ranked.filter((match) => match.screen.projectId === c.source(site).projectId);
       const targets = own.length ? own : ranked;
       if (!targets.length) {
+        // A page load the screens do not render may be a GET of a route the server answers, such
+        // as a file download; the HTTP resolver links it, and an unmatched one leaves the system.
+        if (document && text.startsWith("/"))
+          c.fragment.requests.push({
+            from: c.owner(site).id,
+            protocol: "http",
+            method: "GET",
+            address: text,
+            relation: "handoff",
+            serviceId: c.source(site).serviceId,
+            evidence: "document-location-navigation",
+            ...c.location(site),
+          });
         unresolved("navigation-not-found");
         continue;
       }
