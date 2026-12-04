@@ -280,3 +280,111 @@ test("page loads that no screen renders reach the route handlers answering them"
   // Leaving for a page the analyzed system does not serve is not a gap.
   assert.deepEqual(snapshot.unresolved, []);
 });
+
+test("links, router pushes, and redirects reach the page screens their paths match, from the elements supplying them", async (t) => {
+  const root = await sourceWorkspace({
+    "src/app/page.tsx": [
+      'import { redirect } from "next/navigation";',
+      'export default function Home() { redirect("/items"); }',
+    ].join("\n"),
+    "src/app/items/page.tsx": [
+      'import Link from "next/link";',
+      'import { NameLink } from "../../name-link.tsx";',
+      "export default function Items() {",
+      "  return (",
+      "    <>",
+      '      <Link href="/items/new">new</Link>',
+      '      <Link href={{ pathname: "/settings", query: { tab: "a" } }}>settings</Link>',
+      '      <Link href="https://example.com">site</Link>',
+      '      <Link href="/api/export">export</Link>',
+      '      <NameLink href="/items/1" />',
+      "    </>",
+      "  );",
+      "}",
+    ].join("\n"),
+    "src/name-link.tsx": [
+      'import Link from "next/link";',
+      "export function NameLink({ href }: { href: string }) { return <Link href={href}>name</Link>; }",
+    ].join("\n"),
+    "src/app/items/new/page.tsx": [
+      'import { useRouter, usePathname } from "next/navigation";',
+      "export default function NewItem() {",
+      "  const router = useRouter();",
+      "  const pathname = usePathname();",
+      "  const save = (id: string) => router.push(`/items/${encodeURIComponent(id)}`);",
+      "  const reset = () => router.replace(pathname);",
+      '  return <button onClick={() => { save("1"); reset(); }} />;',
+      "}",
+    ].join("\n"),
+    "src/app/items/[id]/page.tsx": [
+      'import { permanentRedirect, useRouter } from "next/navigation";',
+      "export default function Item(props: { next: string; gone: boolean }) {",
+      "  const router = useRouter();",
+      '  if (props.gone) permanentRedirect("/items");',
+      "  return <button onClick={() => router.push(props.next)} />;",
+      "}",
+    ].join("\n"),
+    "src/app/settings/page.tsx": [
+      'import { Nav } from "../../nav.tsx";',
+      "export default function Settings() { return <Nav wide />; }",
+    ].join("\n"),
+    "src/nav.tsx": [
+      'import Link from "next/link";',
+      'const ENTRIES = [{ href: "/items", label: "items" }, { href: "/settings", label: "settings" }];',
+      "function Entry({ href, label }: { href: string; label: string }) {",
+      "  return <Link href={href}>{label}</Link>;",
+      "}",
+      "export function Nav({ wide }: { wide: boolean }) {",
+      "  return (",
+      "    <>",
+      "      {ENTRIES.map((entry) => <Entry key={entry.href} {...entry} />)}",
+      '      <Link href={wide ? "/items/new" : "/"}>new</Link>',
+      "    </>",
+      "  );",
+      "}",
+    ].join("\n"),
+    "src/app/api/export/route.ts": "export async function GET(){return new Response(null)}",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([reactRules, nextRules], [".ts", ".tsx"])],
+    resolvers: [httpResolver],
+  });
+  /**
+   * Label of a node by identity.
+   */
+  const label = (id: string) => snapshot.nodes.find((node) => node.id === id)?.label;
+  assert.deepEqual(
+    snapshot.edges
+      .filter((edge) => edge.kind === "navigation")
+      .map((edge) => `${label(edge.from)} -> ${label(edge.to)} ${edge.relation}`)
+      .sort(),
+    [
+      "ENTRIES.map callback -> /items handoff",
+      "ENTRIES.map callback -> /settings handoff",
+      "Home -> /items handoff",
+      "Item -> /items handoff",
+      "Items -> /items/new handoff",
+      "Items -> /items/{id} handoff",
+      "Items -> /settings handoff",
+      "Nav -> / handoff",
+      "Nav -> /items/new handoff",
+      "save -> /items/{id} handoff",
+    ],
+  );
+  // A page load that no page renders reaches the route handler answering it.
+  assert.deepEqual(
+    snapshot.edges
+      .filter((edge) => edge.protocol === "http")
+      .map((edge) => `${label(edge.from)} -> ${label(edge.to)} ${edge.relation}`),
+    ["Items -> GET /api/export handoff"],
+  );
+  // A location a prop supplies navigates from the element supplying it. The current page's path
+  // opens no other screen, and an external site is not a gap.
+  assert.deepEqual(
+    snapshot.unresolved
+      .filter((item) => item.reason.endsWith("-navigation") || item.reason.startsWith("navigation"))
+      .map((item) => `${item.reason} ${item.expression}`),
+    ["dynamic-navigation props.next"],
+  );
+});

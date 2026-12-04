@@ -499,12 +499,12 @@ test("gql documents request their root fields from graphql-kotlin operations and
   assert.ok(reaches("ItemLoader.getDataLoader"));
 });
 
-test("auto_route configurations become screens with nested paths that render their pages", async (t) => {
+test("auto_route configurations become screens with nested paths that render their pages and that routes, paths, and parents open", async (t) => {
   const sources = {
     "lib/router.dart": [
       "List<AutoRoute> get routes => [",
       "  AutoRoute(page: MainRoute.page, path: '/', children: [",
-      "    AutoRoute(page: ItemRoute.page, path: 'items/:id'),",
+      "    AutoRoute(page: ItemRoute.page, path: 'items/:id', initial: true),",
       "  ]),",
       "];",
       "class MainRoute { static PageInfo page = PageInfo('main', builder: (data) => MainPage()); }",
@@ -517,6 +517,7 @@ test("auto_route configurations become screens with nested paths that render the
     await rm(`${root}-evidence`, { recursive: true, force: true });
   });
   const library = "package:app/router.dart";
+  const controller = "package:auto_route/src/router/controller/routing_controller.dart";
   /**
    * The initializer of a generated route's `page` field.
    */
@@ -602,9 +603,40 @@ test("auto_route configurations become screens with nested paths that render the
       ],
       [
         route("MainRoute", "/", 2, 4),
-        route("ItemRoute", "items/:id", 3, 3),
+        {
+          ...route("ItemRoute", "items/:id", 3, 3),
+          arguments: [
+            { name: "page", references: [`get:${library}#ItemRoute.page`] },
+            { name: "path", value: "items/:id" },
+            { name: "initial", value: true },
+          ],
+        },
         build("MainRoute", "MainPage", 6),
         build("ItemRoute", "ItemPage", 7),
+        // Building a generated route, as code does to push it, opens its screen.
+        {
+          from: `${library}#MainPage.build`,
+          target: `new:${library}#ItemRoute.new`,
+          name: "new",
+          owner: `${library}#ItemRoute`,
+          library,
+          kind: "constructor",
+          file: "lib/router.dart",
+          line: 6,
+        },
+        // A static path opens the screen whose route path it matches.
+        {
+          from: `${library}#ItemPage.build`,
+          target: `${controller}#RoutingController.navigatePath`,
+          name: "navigatePath",
+          owner: `${controller}#RoutingController`,
+          library: controller,
+          kind: "call",
+          external: true,
+          arguments: [{ name: "path", value: "/items/7" }],
+          file: "lib/router.dart",
+          line: 7,
+        },
       ],
     ),
   );
@@ -613,6 +645,21 @@ test("auto_route configurations become screens with nested paths that render the
   });
   const screens = snapshot.nodes.filter((node) => node.kind === "screen");
   assert.deepEqual(screens.map((node) => node.label).sort(), ["/", "/items/{id}"]);
+  /**
+   * Label of a node by identity.
+   */
+  const label = (id: string) => snapshot.nodes.find((node) => node.id === id)?.label;
+  assert.deepEqual(
+    snapshot.edges
+      .filter((edge) => edge.kind === "navigation")
+      .map((edge) => `${label(edge.from)} -> ${label(edge.to)} ${edge.relation}`)
+      .sort(),
+    [
+      "/ -> /items/{id} handoff",
+      "ItemPage.build -> /items/{id} handoff",
+      "MainPage.build -> /items/{id} handoff",
+    ],
+  );
   const item = screens.find((node) => node.label === "/items/{id}")!;
   const reached = trace(snapshot, item.id, "down");
   assert.ok(

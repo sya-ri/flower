@@ -4,6 +4,7 @@ import type { TypeScriptContext, TypeScriptRule } from "@flower-code-analysis/ty
 import { connectHandlers } from "@flower-code-analysis/typescript/rules";
 import { callbackInputs } from "@flower-code-analysis/typescript/callbacks";
 import { sourceReferences } from "@flower-code-analysis/typescript/references";
+import { nextNavigation } from "./navigation.ts";
 
 /**
  * HTTP methods a route handler module can export.
@@ -82,6 +83,7 @@ export function appRoutePath(segments: readonly string[]): string | undefined {
 export function nextRules(c: TypeScriptContext): TypeScriptRule {
   const inputs = callbackInputs(c);
   const references = sourceReferences(c);
+  const navigation = nextNavigation(c);
   /**
    * Path segments of a module relative to its project root.
    */
@@ -259,6 +261,7 @@ export function nextRules(c: TypeScriptContext): TypeScriptRule {
           properties: { framework: "nextjs" },
         });
         connectDefaultExport(screen, page, "nextjs-page");
+        navigation.screen(screen, path, page);
         // The page renders inside the layout and template of its own segment and of every parent.
         for (let depth = 0; depth < segments.length; depth++)
           for (const wrapper of wrappers.get(segments.slice(0, depth).join("/")) ?? [])
@@ -302,9 +305,11 @@ export function nextRules(c: TypeScriptContext): TypeScriptRule {
     },
 
     /**
-     * Calls to the recovery callbacks the runtime passes to an error boundary.
+     * Navigations to page screens, and calls to the recovery callbacks the runtime passes to an
+     * error boundary.
      */
     call(node) {
+      navigation.call(node);
       return inputs.call(node);
     },
 

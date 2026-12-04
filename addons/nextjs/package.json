@@ -18,6 +18,7 @@
     }
   },
   "dependencies": {
+    "@flower-code-analysis/react": "workspace:*",
     "@flower-code-analysis/typescript": "workspace:*",
     "flower-code-analysis": "workspace:*",
     "typescript": "5.9.3"

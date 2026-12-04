@@ -448,6 +448,9 @@ importers:
 
   addons/nextjs:
     dependencies:
+      '@flower-code-analysis/react':
+        specifier: workspace:*
+        version: link:../react
       '@flower-code-analysis/typescript':
         specifier: workspace:*
         version: link:../typescript
