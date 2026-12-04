@@ -432,6 +432,13 @@ export function createKotlinAdapter(
             properties: {
               kotlinSignature: declaration.id,
               ...(declaration.abstract ? { abstract: true } : {}),
+              ...(declaration.generated ? { compilerGenerated: true } : {}),
+              // An `init { }` block runs whenever its class is constructed, so nothing calls it.
+              ...(declaration.block ? { runsWithConstruction: true } : {}),
+              // A library calls what overrides its declarations, through the type it declares.
+              ...(declaration.overrides?.some((overridden) => !declarations.has(overridden))
+                ? { libraryOverride: true }
+                : {}),
             },
           },
         );
@@ -457,6 +464,20 @@ export function createKotlinAdapter(
               "inferred",
               "kotlin-override",
             );
+        }
+      }
+
+      // Each constructor of a class runs the class's `init { }` blocks.
+      for (const block of declarations.values()) {
+        const node = block.block && byDeclaration.get(block.id);
+        if (!node) continue;
+        for (const constructor of declarations.values()) {
+          const from =
+            constructor.kind === "constructor" &&
+            constructor.owner === block.owner &&
+            byDeclaration.get(constructor.id);
+          if (from)
+            context.addEdge(from, node, location(block), "call", "resolved", "kotlin-init-block");
         }
       }
 

@@ -39,6 +39,7 @@ import org.jetbrains.kotlin.ir.util.kotlinFqName
 import org.jetbrains.kotlin.ir.util.parentClassOrNull
 import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
+import org.jetbrains.kotlin.ir.visitors.acceptVoid
 import java.io.File
 import java.security.MessageDigest
 import java.util.IdentityHashMap
@@ -161,6 +162,8 @@ class EvidenceRecorder(
                     "name" to "init",
                     "kind" to "initializer",
                     "owner" to owner,
+                    "block" to true,
+                    "generated" to generated(declaration),
                     "file" to path,
                     *span(declaration).toTypedArray(),
                 )
@@ -179,6 +182,7 @@ class EvidenceRecorder(
                     "name" to name,
                     "kind" to "initializer",
                     "owner" to owner,
+                    "generated" to generated(declaration),
                     "property" to property?.let(::propertyId),
                     "value" to constant(initializer.expression),
                     "file" to path,
@@ -237,6 +241,7 @@ class EvidenceRecorder(
                             ?.map { resolved(it.owner).let(::signature) }
                             .orEmpty(),
                     "annotations" to annotations(declaration),
+                    "generated" to generated(declaration),
                     "returns" to render(declaration.returnType),
                     "file" to path,
                     *span(declaration).toTypedArray(),
@@ -275,8 +280,12 @@ class EvidenceRecorder(
 
         override fun visitRichFunctionReference(expression: IrRichFunctionReference) {
             val target = expression.reflectionTargetSymbol?.owner
-            if (target is IrFunction && expression.origin != null) {
+            if (target is IrFunction) {
+                // A callable reference such as `::name` runs the function it names. The adapter the
+                // compiler generates around it is not a declaration of its own.
                 reference(expression, target)
+                expression.boundValues.forEach { it.acceptVoid(this) }
+                return
             }
             expression.acceptChildrenVoid(this)
         }
@@ -314,7 +323,7 @@ class EvidenceRecorder(
                 Json.obj(
                     "id" to calls.size,
                     "from" to owners.last(),
-                    "target" to signature(target),
+                    "target" to (functionIds[target] ?: signature(target)),
                     "name" to target.kotlinFqName.asString(),
                     "owner" to target.parentClassOrNull?.kotlinFqName?.asString(),
                     "kind" to "reference",
@@ -353,7 +362,7 @@ class EvidenceRecorder(
                 Json.obj(
                     "id" to id,
                     "from" to owners.last(),
-                    "target" to signature(target),
+                    "target" to (functionIds[target] ?: signature(target)),
                     "name" to (property?.let(::propertyId) ?: target.kotlinFqName.asString()),
                     "owner" to target.parentClassOrNull?.kotlinFqName?.asString(),
                     "package" to target.packageName(),
@@ -383,6 +392,19 @@ class EvidenceRecorder(
             }
         }
     }
+
+    /**
+     * Whether the compiler or a compiler plugin wrote a declaration, as it does for delegated
+     * members, data class and enum members, and serializers; null when the source declares it.
+     */
+    private fun generated(declaration: IrDeclaration): Boolean? =
+        (
+            declaration.origin == IrDeclarationOrigin.DELEGATED_MEMBER ||
+                declaration.origin == IrDeclarationOrigin.GENERATED_DATA_CLASS_MEMBER ||
+                declaration.origin == IrDeclarationOrigin.ENUM_CLASS_SPECIAL_MEMBER ||
+                declaration.origin is IrDeclarationOrigin.GeneratedByPlugin ||
+                (declaration.parent as? IrDeclaration)?.let { generated(it) } == true
+        ).takeIf { it }
 
     /**
      * The function expression an argument passes, looking through SAM conversions.

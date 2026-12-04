@@ -111,7 +111,7 @@ test("components in modules that are neither entries nor imported are unreached"
   );
 });
 
-test("App Router pages become screens that render their own layouts and templates", async (t) => {
+test("App Router pages become screens that render their own layouts, templates, and boundaries", async (t) => {
   const root = await sourceWorkspace({
     "src/app/layout.tsx":
       "export default function Root({children}:{children:unknown}){return children}",
@@ -119,6 +119,8 @@ test("App Router pages become screens that render their own layouts and template
       "const Admin=({children}:{children:unknown})=>children;export default Admin;",
     "src/app/(admin)/items/template.tsx":
       "export default function Frame({children}:{children:unknown}){return children}",
+    "src/app/(admin)/items/loading.tsx": "export default function Loading(){return null}",
+    "src/app/error.tsx": "export default function Failure(){return null}",
     "src/app/(admin)/items/[id]/page.tsx":
       "import {load} from '../../../../client';export default async function Item({params}:{params:{id:string}}){return load(params.id)}",
     "src/app/page.tsx": "export default function Home(){return null}",
@@ -143,8 +145,16 @@ test("App Router pages become screens that render their own layouts and template
       .map((edge) => snapshot.nodes.find((node) => node.id === edge.to)!.label)
       .sort();
   };
-  assert.deepEqual(rendered("/"), ["Home", "Root"]);
-  assert.deepEqual(rendered("/items/{id}"), ["Admin", "Frame", "Item", "Root"]);
+  assert.deepEqual(rendered("/"), ["Failure", "Home", "Root"]);
+  // Boundaries render in place of the pages below their segment.
+  assert.deepEqual(rendered("/items/{id}"), [
+    "Admin",
+    "Failure",
+    "Frame",
+    "Item",
+    "Loading",
+    "Root",
+  ]);
   // The screen reaches the endpoint its page requests.
   const reached = new Set([screens.find((node) => node.label === "/items/{id}")!.id]);
   for (const id of reached)
@@ -386,5 +396,36 @@ test("links, router pushes, and redirects reach the page screens their paths mat
       .filter((item) => item.reason.endsWith("-navigation") || item.reason.startsWith("navigation"))
       .map((item) => `${item.reason} ${item.expression}`),
     ["dynamic-navigation props.next"],
+  );
+});
+
+test("instrumentation hooks are entry points the framework calls", async (t) => {
+  const root = await sourceWorkspace({
+    "src/instrumentation.ts": [
+      "export async function register() { return null; }",
+      "export const onRequestError = () => null;",
+      "export function helper() { return null; }",
+    ].join("\n"),
+    "instrumentation-client.ts": "export function onRouterTransitionStart() { return null; }",
+    "src/lib/instrumentation.ts": "export function register() { return null; }",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([nextRules], [".ts"])],
+  });
+  /**
+   * Label of a node by identity.
+   */
+  const label = (id: string) => snapshot.nodes.find((node) => node.id === id)?.label;
+  assert.deepEqual(
+    snapshot.edges
+      .filter((edge) => edge.evidence === "nextjs-instrumentation")
+      .map((edge) => `${label(edge.from)} -> ${label(edge.to)}`)
+      .sort(),
+    [
+      "instrumentation-client.ts (onRouterTransitionStart) -> onRouterTransitionStart",
+      "src/instrumentation.ts (onRequestError) -> onRequestError",
+      "src/instrumentation.ts (register) -> register",
+    ],
   );
 });

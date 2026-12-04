@@ -208,3 +208,45 @@ test("literal dynamic imports preserve destructured export identities without ex
     ),
   );
 });
+
+test("functions read only as values are referenced by the code reading them, and exports alone read nothing", async (t) => {
+  const root = await sourceWorkspace({
+    "items.ts": [
+      'import { useQuery } from "query-library";',
+      "const shouldRetry = (count: number) => count < 3;",
+      "export function useItems() {",
+      "  return useQuery({ retry: shouldRetry, next: (page: number) => page + 1 });",
+      "}",
+      "export function handlers() {",
+      "  const save = () => 1;",
+      "  return { onSave: save, onCancel: () => 0 };",
+      "}",
+      "export function unused() { return 1; }",
+      "export { unused as alias };",
+      "export type Unused = typeof unused;",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const snapshot = await analyze(root, {
+    adapters: [createTypeScriptAdapter([], [".ts"])],
+  });
+  /**
+   * Label of a node by identity.
+   */
+  const label = (id: string) => snapshot.nodes.find((node) => node.id === id)?.label;
+  const references = snapshot.edges
+    .filter((edge) => edge.evidence === "typescript-value-reference")
+    .map((edge) => `${label(edge.from)} -> ${label(edge.to)}`)
+    .sort();
+  assert.deepEqual(references, [
+    "handlers -> onCancel",
+    "handlers -> save",
+    "useItems -> next",
+    "useItems -> shouldRetry",
+  ]);
+  const unused = snapshot.nodes.find((node) => node.label === "unused")!;
+  assert.deepEqual(
+    snapshot.edges.filter((edge) => edge.to === unused.id),
+    [],
+  );
+});

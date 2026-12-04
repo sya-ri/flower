@@ -426,12 +426,13 @@ export function load(env: { mocks: { load: boolean } }) {
   );
 });
 
-test("routes count as called only from code an entry point or a declared outside caller reaches", async (t) => {
+test("routes count as called only from code an entry point or a declared outside caller reaches, and functions nothing links to are listed", async (t) => {
   const root = await sourceWorkspace({
     "client/main.ts": `function orders() { return fetch("https://server.example/orders"); }
 export function subscriptions() { return fetch("https://server.example/subscriptions"); }
 orders();
 `,
+    "client/gen/api.ts": "export function generatedClient() { return 1; }\n",
     "server/main.ts": `import express from "express";
 const app = express();
 app.get("/orders", function listOrders(req, res) { res.json([]); });
@@ -455,6 +456,7 @@ app.get("/idle", function idle(req, res) { res.json({}); });
               { name: "server", root: "server", addresses: { http: ["https://server.example"] } },
             ],
             externalCallers: [{ name: "native app", routes: ["GET /native/**"] }],
+            generated: ["client/gen/**"],
           },
           adapters: [createTypeScriptAdapter([expressRules, fetchRules])],
           resolvers: [httpResolver],
@@ -480,6 +482,16 @@ app.get("/idle", function idle(req, res) { res.json({}); });
       ["GET /idle", []],
       ["GET /subscriptions", ["subscriptions"]],
     ],
+  );
+  // An exported function that nothing calls is a candidate for unused code, unless a code
+  // generator writes it.
+  assert.equal(
+    snapshot.nodes.find((node) => node.label === "generatedClient")?.properties?.generatedSource,
+    true,
+  );
+  assert.deepEqual(
+    result.functions.unreferenced.map((node) => node.label),
+    ["subscriptions"],
   );
 });
 

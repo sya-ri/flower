@@ -1527,7 +1527,7 @@ test("Configured library contracts turn SDK calls into external systems", async 
   assert.ok(!snapshot.nodes.some((node) => node.runtime === "library"));
 });
 
-test("The compiler plugin records resolved calls, lambdas, and constant arguments", async (t) => {
+test("The compiler plugin records resolved calls, lambdas, callable references, generated members, and constant arguments", async (t) => {
   let kotlinc: string;
   try {
     kotlinc = execFileSync("sh", ["-c", "command -v kotlinc"], { encoding: "utf8" }).trim();
@@ -1541,7 +1541,7 @@ test("The compiler plugin records resolved calls, lambdas, and constant argument
     .at(-1)!;
   const root = await sourceWorkspace({
     "src/App.kt":
-      'package example\nobject Paths { const val id = "id" }\ninterface Store { fun read(key: String): String }\nclass MemoryStore : Store { override fun read(key: String) = key }\nfun String.scope(path: String, build: String.() -> Unit) { build() }\nfun run(store: Store) { "root".scope("/items/{${Paths.id}}") { store.read(this) } }\nfun open(url: String) = url\nfun link(base: String, id: String) = open("$base/items/$id?n=${id.length}")\n',
+      'package example\nobject Paths { const val id = "id" }\ninterface Store { fun read(key: String): String }\nclass MemoryStore : Store { override fun read(key: String) = key }\nfun String.scope(path: String, build: String.() -> Unit) { build() }\nfun run(store: Store) { "root".scope("/items/{${Paths.id}}") { store.read(this) } }\nfun open(url: String) = url\nfun link(base: String, id: String) = open("$base/items/$id?n=${id.length}")\ndata class Point(val x: Int)\nclass Wrapped(store: Store) : Store by store\nfun upper(value: String) = value.uppercase()\nfun all(items: List<String>) = items.map(::upper)\nclass Counted { val n: Int\n init { n = open("x").length } }\nfun local(): String {\n fun inner() = "a"\n val cached by lazy { inner() }\n return cached\n}\n',
   });
   const output = join(root, "evidence");
   t.after(async () => {
@@ -1595,4 +1595,39 @@ test("The compiler plugin records resolved calls, lambdas, and constant argument
   ]);
   assert.equal(scope.arguments?.find((argument) => argument.name === "path")?.template, undefined);
   assert.equal(module.files[0].path, "src/App.kt");
+  // A callable reference names the function it runs, without a declaration for the adapter.
+  assert.ok(
+    module.calls.some(
+      (call) =>
+        call.kind === "reference" &&
+        call.target === "example.upper(kotlin.String)" &&
+        call.from === "example.all(kotlin.collections.List)",
+    ),
+  );
+  assert.ok(!module.declarations.some((declaration) => declaration.id.includes("$upper@")));
+  // Members the compiler writes are marked, and the ones the source writes are not.
+  /**
+   * Whether the member of a class the evidence records is marked as compiler-generated.
+   */
+  const generated = (owner: string, name: string) =>
+    module.declarations.find(
+      (declaration) => declaration.owner === owner && declaration.name === name,
+    )?.generated;
+  assert.equal(generated("example.Point", "component1"), true);
+  assert.equal(generated("example.Wrapped", "read"), true);
+  assert.equal(override.generated, undefined);
+  // Calls to local functions and local delegated properties name the declarations recorded.
+  for (const name of ["inner", "<get-cached>"]) {
+    const local = module.declarations.find((declaration) => declaration.name === name)!;
+    assert.ok(
+      module.calls.some((call) => call.target === local.id),
+      name,
+    );
+  }
+  // An `init { }` block is marked as one.
+  assert.ok(
+    module.declarations.some(
+      (declaration) => declaration.owner === "example.Counted" && declaration.block === true,
+    ),
+  );
 });

@@ -37,12 +37,31 @@ const pageFile = /^page\.[cm]?[jt]sx?$/;
 const wrapperFile = /^(?:layout|template)\.[cm]?[jt]sx?$/;
 
 /**
+ * Modules whose default export the framework renders in place of the pages below their route
+ * segment while they load, fail, are not found, are forbidden or unauthorized, or have no active
+ * parallel route. See https://nextjs.org/docs/app/getting-started/project-structure#routing-files.
+ */
+const boundaryFile =
+  /^(?:loading|error|global-error|not-found|global-not-found|forbidden|unauthorized|default)\.[cm]?[jt]sx?$/;
+
+/**
  * Request interception modules and the export the framework runs before matching routes.
  * See https://nextjs.org/docs/app/api-reference/file-conventions/proxy.
  */
 const interceptors = new Map([
   ["proxy", /^proxy\.[cm]?[jt]s$/],
   ["middleware", /^middleware\.[cm]?[jt]s$/],
+]);
+
+/**
+ * Instrumentation modules and the exports the framework calls: `register` once a server starts,
+ * `onRequestError` when the server catches an error, and `onRouterTransitionStart` when client
+ * navigation starts. See https://nextjs.org/docs/app/api-reference/file-conventions/instrumentation
+ * and https://nextjs.org/docs/app/api-reference/file-conventions/instrumentation-client.
+ */
+const instrumentation = new Map([
+  [/^instrumentation\.[cm]?[jt]s$/, ["register", "onRequestError"]],
+  [/^instrumentation-client\.[cm]?[jt]s$/, ["onRouterTransitionStart"]],
 ]);
 
 /**
@@ -224,15 +243,44 @@ export function nextRules(c: TypeScriptContext): TypeScriptRule {
      * Register route handlers before ordinary call traversal resolves requests to them.
      */
     prepare() {
-      // Layouts and templates by the route segment directory that holds them.
-      const wrappers = new Map<string, (ts.Expression | ts.FunctionDeclaration)[]>();
+      // Layouts, templates, and boundaries by the route segment directory that holds them.
+      const wrappers = new Map<string, [ts.Expression | ts.FunctionDeclaration, string][]>();
       for (const file of c.files) {
         const segments = appSegments(file);
-        const component =
-          segments && wrapperFile.test(segments.at(-1) ?? "") && defaultExport(file);
+        const name = segments?.at(-1) ?? "";
+        const evidence = wrapperFile.test(name)
+          ? "nextjs-layout"
+          : boundaryFile.test(name)
+            ? "nextjs-boundary"
+            : undefined;
+        const component = segments && evidence && defaultExport(file);
         if (!component) continue;
         const directory = segments.slice(0, -1).join("/");
-        wrappers.set(directory, [...(wrappers.get(directory) ?? []), component]);
+        wrappers.set(directory, [...(wrappers.get(directory) ?? []), [component, evidence]]);
+      }
+      for (const file of c.files) {
+        const segments = projectSegments(file);
+        const name =
+          segments && (segments.length === 1 || (segments[0] === "src" && segments.length === 2))
+            ? segments.at(-1)!
+            : undefined;
+        for (const [pattern, names] of instrumentation) {
+          if (!name || !pattern.test(name)) continue;
+          // The framework calls these hooks itself, so nothing in the sources calls them.
+          for (const [exported, node, implementation] of exports(file)) {
+            if (!names.includes(exported)) continue;
+            const entry = c.addNode("entrypoint", `${c.source(file).path} (${exported})`, node, {
+              runtime: "server",
+              layer: "client",
+              properties: { entrypoint: "nextjs-instrumentation" },
+            });
+            connectDefaultExport(
+              entry,
+              ts.isFunctionDeclaration(node) ? node : implementation,
+              "nextjs-instrumentation",
+            );
+          }
+        }
       }
       for (const file of c.files) {
         const handler = interceptor(file);
@@ -262,10 +310,11 @@ export function nextRules(c: TypeScriptContext): TypeScriptRule {
         });
         connectDefaultExport(screen, page, "nextjs-page");
         navigation.screen(screen, path, page);
-        // The page renders inside the layout and template of its own segment and of every parent.
+        // The page renders inside the layout and template of its own segment and of every parent,
+        // and the boundaries there render in its place.
         for (let depth = 0; depth < segments.length; depth++)
-          for (const wrapper of wrappers.get(segments.slice(0, depth).join("/")) ?? [])
-            connectDefaultExport(screen, wrapper, "nextjs-layout");
+          for (const [wrapper, evidence] of wrappers.get(segments.slice(0, depth).join("/")) ?? [])
+            connectDefaultExport(screen, wrapper, evidence);
       }
       for (const file of c.files) {
         const segments = appSegments(file);

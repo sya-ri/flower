@@ -2167,6 +2167,95 @@ export function createTypeScriptAdapter(
       );
       valueGeneration = flows.generation;
       stableConstantMember = flows.stableConstantMember;
+      /**
+       * A function that nothing calls, registers, or otherwise links may still be read as a value,
+       * such as an option a library calls or a member of an object the function returns. Such a
+       * read references the function from the code that reads it: a function written in place is
+       * read by the function holding it, and a named one wherever its name is read. Importing,
+       * exporting, and naming it in a type do not read it. Functions that already have a link keep
+       * only the links that describe how they run.
+       */
+      const valueReferences = () => {
+        const linked = new Set(fragment.edges.map((edge) => edge.to));
+        // Declarations of unlinked functions read by name, by the name they are read with.
+        const named = new Map<string, Map<ts.Node, GraphNode>>();
+        for (const [id, implementation] of implementations) {
+          if (linked.has(id)) continue;
+          const symbol = functions.get(key(implementation));
+          if (!symbol) continue;
+          const parent = implementation.parent;
+          const holder =
+            ts.isFunctionDeclaration(implementation) ||
+            (ts.isClassElement(implementation) && ts.isClassLike(parent))
+              ? implementation
+              : ts.isVariableDeclaration(parent) ||
+                  (ts.isPropertyDeclaration(parent) && ts.isClassLike(parent.parent))
+                ? parent
+                : undefined;
+          const name = holder && "name" in holder && holder.name;
+          if (holder && name && ts.isIdentifier(name)) {
+            const declarations = named.get(name.text) ?? new Map<ts.Node, GraphNode>();
+            declarations.set(holder, symbol);
+            named.set(name.text, declarations);
+            continue;
+          }
+          // A property holding the function shares its node, so the function around it reads it.
+          const from = owner(functions.get(key(parent)) === symbol ? parent : implementation);
+          if (from.id !== symbol.id)
+            addEdge(
+              from,
+              symbol,
+              implementation,
+              "reference",
+              "inferred",
+              "typescript-value-reference",
+            );
+        }
+        if (!named.size) return;
+        /**
+         * Whether a name is read as a value rather than imported, exported, declared, or typed.
+         */
+        const read = (name: ts.Identifier): boolean => {
+          const parent = name.parent;
+          if (
+            ts.isImportSpecifier(parent) ||
+            ts.isImportClause(parent) ||
+            ts.isNamespaceImport(parent) ||
+            ts.isExportSpecifier(parent) ||
+            ts.isExportAssignment(parent) ||
+            ((ts.isVariableDeclaration(parent) ||
+              ts.isFunctionDeclaration(parent) ||
+              ts.isMethodDeclaration(parent) ||
+              ts.isPropertyDeclaration(parent) ||
+              ts.isPropertyAssignment(parent) ||
+              ts.isAccessor(parent) ||
+              ts.isParameter(parent) ||
+              ts.isBindingElement(parent)) &&
+              parent.name === name)
+          )
+            return false;
+          for (let cursor: ts.Node = parent; !ts.isSourceFile(cursor); cursor = cursor.parent)
+            if (ts.isTypeNode(cursor)) return false;
+          return true;
+        };
+        for (const file of parsed.values())
+          walk(file, (node) => {
+            if (!ts.isIdentifier(node)) return;
+            const declarations = named.get(node.text);
+            if (!declarations || !read(node)) return;
+            const found = declaration(
+              ts.isPropertyAccessExpression(node.parent) && node.parent.name === node
+                ? node.parent
+                : node,
+            );
+            const symbol = found && declarations.get(found);
+            if (!symbol) return;
+            const from = owner(node);
+            if (from.id !== symbol.id)
+              addEdge(from, symbol, node, "reference", "inferred", "typescript-value-reference");
+          });
+      };
+
       const rules = [
         reflectionRules(context),
         collectionRules(context),
@@ -2476,6 +2565,7 @@ export function createTypeScriptAdapter(
           });
         fragment.analyzedFiles.push(sourceByPath.get(resolve(file.fileName))!.path);
       }
+      valueReferences();
       const calls = new Map<string, ts.CallExpression | ts.NewExpression>();
       for (const file of context.files)
         walk(file, (node) => {

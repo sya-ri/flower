@@ -184,6 +184,10 @@ export async function analyze(root: string, options: AnalyzeOptions = {}): Promi
     if (callers.length)
       node.properties = { ...node.properties, externalCallers: callers.join(", ") };
   }
+  // Files a code generator writes stay analyzed; their nodes say so.
+  for (const node of snapshot.nodes)
+    if (node.file && config.generated?.some((pattern) => posix.matchesGlob(node.file!, pattern)))
+      node.properties = { ...node.properties, generatedSource: true };
   snapshot.nodes.sort((a, b) => a.id.localeCompare(b.id));
   const owners = new Map(snapshot.projects.map((item) => [item.id, item]));
   const definedLayers = new Set(config.layers?.map((item) => item.id));

@@ -302,6 +302,10 @@ export interface DartEvidence {
      * Library URI of the file.
      */
     library: string;
+    /**
+     * Whether the file says a code generator wrote it.
+     */
+    generated?: boolean;
   }[];
   /**
    * Classes declared in the recorded files.

@@ -124,6 +124,15 @@ export interface EvidenceDeclaration extends EvidenceSpan {
    */
   overrides?: string[];
   /**
+   * Whether the compiler or a compiler plugin wrote the declaration, as for delegated members,
+   * data class and enum members, and serializers.
+   */
+  generated?: boolean;
+  /**
+   * Whether an initializer is an `init { }` block, which runs as part of every constructor.
+   */
+  block?: boolean;
+  /**
    * Annotations on the declaration.
    */
   annotations?: EvidenceAnnotation[];

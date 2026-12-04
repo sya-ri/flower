@@ -111,11 +111,19 @@ class Recorder {
       'path': relative(path),
       'sha256': sha256.convert(File(path).readAsBytesSync()).toString(),
       'library': result.libraryElement.uri.toString(),
+      if (generated(result.content)) 'generated': true,
     });
     final visitor = _Visitor(this, result);
     result.unit.accept(visitor);
     visitor.resolveArguments();
   }
+
+  /// Whether a file says a code generator wrote it, as build_runner output does in its first
+  /// lines (`// GENERATED CODE - DO NOT MODIFY BY HAND`).
+  static bool generated(String content) => RegExp(
+    r'generated code|do not (?:modify|edit)|@generated',
+    caseSensitive: false,
+  ).hasMatch(content.split('\n').take(5).join('\n'));
 
   /// A path relative to the project root, or absolute when it lies outside.
   String relative(String path) =>
@@ -240,7 +248,12 @@ class _Visitor extends GeneralizingAstVisitor<void> {
           when declaredFragment.element is LocalVariableElement && node.isFinal:
         localInitializers[declaredFragment.element] = initializer;
       case Declaration():
-        if (declaration(node) case final id?) return enter(id, node);
+        if (declaration(node) case final id?) {
+          stack.add(id);
+          if (node is ConstructorDeclaration) implicitSuper(node);
+          stack.removeLast();
+          return enter(id, node);
+        }
       case MethodInvocation():
         call(
           node,
@@ -264,9 +277,31 @@ class _Visitor extends GeneralizingAstVisitor<void> {
         call(node, node.element, 'constructor', node.argumentList);
       case SimpleIdentifier():
         reference(node);
+      case ConstructorReference(:final constructorName):
+        // A constructor torn off, as `parse(Item.fromJson)`, is called by whoever receives it.
+        call(node, constructorName.element, 'reference', null);
+      case IndexExpression(:final element?):
+        call(node, element, 'call', null);
+      case PatternField(:final element?) when element is GetterElement:
+        // An object pattern reads the getter its field names, also as `:final name`.
+        call(node, element, 'get', null);
       default:
     }
     node.visitChildren(this);
+  }
+
+  /// A constructor that writes no `super(…)` or `this(…)` initializer still calls its superclass's
+  /// constructor.
+  void implicitSuper(ConstructorDeclaration node) {
+    if (node.initializers.any(
+      (initializer) =>
+          initializer is SuperConstructorInvocation ||
+          initializer is RedirectingConstructorInvocation,
+    ))
+      return;
+    final called = node.declaredFragment?.element.superConstructor;
+    if (called == null || called.enclosingElement.library.isDartCore) return;
+    call(node, called, 'constructor', null, node.offset);
   }
 
   /// Record a declaration with an executable body and return its identity.

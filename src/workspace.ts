@@ -179,6 +179,12 @@ export interface FlowerConfig {
   }[];
 
   /**
+   * Workspace-relative globs of files a code generator writes but that stay analyzed, such as
+   * GraphQL operation bindings; their nodes carry `generatedSource: true`.
+   */
+  generated?: string[];
+
+  /**
    * Callers outside the analyzed sources, such as a native app or a payment provider's callback,
    * and the routes they request, as `METHOD /path/**` or `/path/**` globs.
    */
@@ -268,6 +274,7 @@ export function parseConfig(input: unknown): FlowerConfig {
   if (
     (input.name !== undefined && typeof input.name !== "string") ||
     (input.exclude !== undefined && !strings(input.exclude)) ||
+    (input.generated !== undefined && !strings(input.generated)) ||
     (input.testPatterns !== undefined && !strings(input.testPatterns)) ||
     (input.includeFiles !== undefined && !strings(input.includeFiles)) ||
     (input.includeTests !== undefined && typeof input.includeTests !== "boolean") ||

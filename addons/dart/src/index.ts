@@ -242,6 +242,8 @@ export function createDartAdapter(
       // Rewrite recorded paths to workspace paths and check that the sources match.
       const digests = new Map<string, string>();
       const stale = new Set<string>();
+      // Files a code generator wrote, such as build_runner output.
+      const generated = new Set<string>();
       for (const { root, evidence } of recorded) {
         /**
          * Rewrite a recorded relative path to a workspace path.
@@ -252,6 +254,7 @@ export function createDartAdapter(
         for (const file of evidence.files) {
           const path = posix.isAbsolute(file.path) ? file.path : workspacePath(root, file.path);
           digests.set(path, file.sha256);
+          if (file.generated) generated.add(path);
           const source = files.get(path);
           if (source && createHash("sha256").update(source.text).digest("hex") !== file.sha256)
             stale.add(path);
@@ -428,6 +431,11 @@ export function createDartAdapter(
           properties: {
             dartIdentity: declaration.id,
             ...(declaration.abstract ? { abstract: true } : {}),
+            ...(generated.has(declaration.file) ? { generatedSource: true } : {}),
+            // A library calls what overrides its members, through the type it declares.
+            ...(declaration.overrides?.some((overridden) => !declarations.has(overridden))
+              ? { libraryOverride: true }
+              : {}),
           },
         });
         byDeclaration.set(declaration.id, node);

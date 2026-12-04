@@ -897,7 +897,7 @@ test("Calls into a configured package reach its system, and data-supplied URLs r
   assert.ok(!snapshot.nodes.some((node) => node.label.includes("vendor_sdk")));
 });
 
-test("The recorder writes analyzer-resolved declarations, calls, closures, overrides, and constants", async (t) => {
+test("The recorder writes analyzer-resolved declarations, calls, closures, overrides, pattern reads, tear-offs, implicit super calls, generated files, and constants", async (t) => {
   const dart = "dart";
   try {
     execFileSync(dart, ["--version"], { stdio: "pipe" });
@@ -920,7 +920,15 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
       "void run(Store store) { each(['a'], (item) { store.read(item); }); print(document); }",
       "Uri api(String path) => Uri.parse('https://api.example.com/v1$path');",
       "void send(Store store) { final uri = api('/items'); store.read(uri.path); print(uri); }",
+      "class Menu { const Menu(this.path); final String path; String? get route => path; }",
+      "String? open(Menu menu) => switch (menu) { Menu(:final route?) => route, _ => null };",
+      "class Item { Item(this.name); factory Item.fromJson(Map<String, Object?> json) => Item(json['name'] as String); final String name; }",
+      "List<Item> parse(List<Map<String, Object?>> rows, Item Function(Map<String, Object?>) build) => rows.map(build).toList();",
+      "List<Item> items(List<Map<String, Object?>> rows) => parse(rows, Item.fromJson);",
+      "sealed class Shape { const Shape(); }",
+      "class Square extends Shape { const Square(); }",
     ].join("\n"),
+    "lib/main.g.dart": "// GENERATED CODE - DO NOT MODIFY BY HAND\nint generatedValue() => 1;\n",
   });
   t.after(() => rm(root, { recursive: true, force: true }));
   execFileSync(dart, ["pub", "get"], { cwd: root, stdio: "pipe" });
@@ -935,8 +943,11 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
   );
   const recorded = JSON.parse(await readFile(output, "utf8")) as DartEvidence;
   assert.deepEqual(
-    recorded.files.map((file) => file.path),
-    ["lib/main.dart"],
+    recorded.files.map((file) => [file.path, file.generated]),
+    [
+      ["lib/main.dart", undefined],
+      ["lib/main.g.dart", true],
+    ],
   );
   const each = recorded.calls.find((call) => call.name === "each")!;
   assert.equal(each.arguments?.[1]?.closure, true);
@@ -964,6 +975,36 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
   const api = recorded.calls.find((call) => call.name === "api")!;
   const printed = recorded.calls.filter((call) => call.name === "print").at(-1)!;
   assert.equal(printed.arguments?.[0]?.call, api.id);
+  // A torn-off constructor is referenced, and an index operator is a call.
+  assert.ok(
+    recorded.calls.some(
+      (call) =>
+        call.kind === "reference" &&
+        call.target.endsWith("#Item.fromJson") &&
+        call.from === "package:sample/main.dart#items",
+    ),
+  );
+  assert.ok(
+    recorded.calls.some((call) => call.name === "[]" && call.from.includes("Item.fromJson")),
+  );
+  // A constructor without `super(…)` calls its superclass's constructor.
+  assert.ok(
+    recorded.calls.some(
+      (call) =>
+        call.kind === "constructor" &&
+        call.target.endsWith("#Shape.new") &&
+        call.from.endsWith("#Square.new"),
+    ),
+  );
+  // An object pattern reads the getter its field names.
+  assert.ok(
+    recorded.calls.some(
+      (call) =>
+        call.name === "route" &&
+        call.kind === "get" &&
+        call.from === "package:sample/main.dart#open",
+    ),
+  );
   assert.deepEqual(
     recorded.declarations.find((declaration) => declaration.name === "document")?.constant,
     {

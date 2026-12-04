@@ -11,7 +11,8 @@ function summary(node: GraphNode) {
 /**
  * Find what runs from the entry points: screens, module initialization, and routes that configured
  * outside callers request. A route counts as called only when code reached from an entry point
- * requests it, so requests made by functions nothing calls do not count.
+ * requests it, so requests made by functions nothing calls do not count. Functions nothing links
+ * to are listed as candidates for unused code.
  */
 export function reachability(snapshot: Snapshot) {
   const nodes = new Map(snapshot.nodes.map((node) => [node.id, node]));
@@ -53,6 +54,26 @@ export function reachability(snapshot: Snapshot) {
         from: summary(nodes.get(edge.from)!),
       })),
     }));
+  // A function nothing else links to: no call, registration, dispatch, or value read reaches it.
+  // What the compiler writes, what a library calls through a type it declares, and stand-ins for
+  // values rather than declarations are not candidates.
+  const linked = new Set(
+    snapshot.edges.filter((edge) => edge.from !== edge.to).map((edge) => edge.to),
+  );
+  const functions = snapshot.nodes.filter(
+    (node) =>
+      node.kind === "function" &&
+      node.runtime !== "library" &&
+      !node.properties?.sourceRole &&
+      !node.properties?.compilerGenerated &&
+      !node.properties?.generatedSource &&
+      !node.properties?.libraryOverride &&
+      !node.properties?.runsWithConstruction,
+  );
+  const unreferenced = functions
+    .filter((node) => !linked.has(node.id))
+    .sort((a, b) => (a.file ?? "").localeCompare(b.file ?? "") || (a.line ?? 0) - (b.line ?? 0))
+    .map(summary);
   const unreachedRequests = snapshot.edges.filter((edge) => {
     const target = nodes.get(edge.to)!;
     return !reached.has(edge.from) && !!edgeProtocol(edge, target);
@@ -79,5 +100,6 @@ export function reachability(snapshot: Snapshot) {
       external: external.length,
       uncalled,
     },
+    functions: { total: functions.length, unreferenced },
   };
 }
