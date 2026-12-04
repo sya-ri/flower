@@ -66,6 +66,52 @@ interface Sent {
    * Addresses the URL may have.
    */
   addresses: string[];
+  /**
+   * Operation of a client contract the request was sent for, when it went through code whose
+   * source is not captured.
+   */
+  operation?: string;
+}
+
+/**
+ * A function whose requests go to URLs only data supplies, and the system that serves them.
+ */
+interface RuntimeDestination {
+  /**
+   * Declaration ID prefix of the function or class, such as `com.example.ImageProbe`.
+   */
+  declaration: string;
+  /**
+   * Name of the system that serves the URLs.
+   */
+  label: string;
+}
+
+/**
+ * Read `{ "destinations": [{ "declaration": "...", "label": "..." }] }` from the rule options.
+ */
+function runtimeDestinations(options: unknown): RuntimeDestination[] {
+  if (!options || typeof options !== "object" || !("destinations" in options)) return [];
+  const destinations = options.destinations;
+  if (!Array.isArray(destinations)) return [];
+  return destinations.flatMap((item) =>
+    item &&
+    typeof item === "object" &&
+    typeof item.declaration === "string" &&
+    typeof item.label === "string"
+      ? [{ declaration: item.declaration, label: item.label }]
+      : [],
+  );
+}
+
+/**
+ * Whether a declaration ID is the configured declaration or a member, overload, or lambda of it.
+ */
+function declaredIn(id: string, declaration: string): boolean {
+  return (
+    id.startsWith(declaration) &&
+    (id.length === declaration.length || /^[.($]/.test(id.slice(declaration.length)))
+  );
 }
 
 /**
@@ -74,9 +120,15 @@ interface Sent {
  * parameter of the enclosing function whose callers pass one. Template parts that are not known
  * become `{param}` segments, and an address whose origin is unknown starts with `{origin}`. A call
  * into code whose source is not captured, such as a generated API client compiled with the
- * project, sends the requests made inside it, with the arguments of that call.
+ * project, sends the requests made inside it, with the arguments of that call; the function called
+ * names the operation, as API client generators name functions after the contract's operations.
+ * `{ "destinations": [{ "declaration", "label" }] }` names the system behind a function or class
+ * whose URLs only data supplies: when nothing of such a request's path is known, it reaches that
+ * system.
  */
-export function ktorClientRules(c: KotlinContext): KotlinRule {
+export function ktorClientRules(c: KotlinContext, options?: unknown): KotlinRule {
+  const destinations = runtimeDestinations(options);
+
   // Calls by the declaration they resolve to, for following parameters to their callers.
   const callers = new Map<string, EvidenceCall[]>();
   for (const call of c.calls) callers.set(call.target, [...(callers.get(call.target) ?? []), call]);
@@ -234,10 +286,26 @@ export function ktorClientRules(c: KotlinContext): KotlinRule {
      */
     call(call, owner) {
       const direct = sent(call, undefined);
-      const found = direct ? [direct] : through(call, undefined, 0);
+      const operation = direct ? undefined : c.declarations.get(call.target)?.name;
+      const found = direct
+        ? [direct]
+        : through(call, undefined, 0).map((item) => ({ ...item, operation }));
       if (!found.length) return;
       const at = c.location(call);
-      for (const { method, addresses } of found)
+      // A configured function fetches URLs that only data supplies, such as images a record names.
+      const destination = destinations.find((item) => declaredIn(call.from, item.declaration));
+      if (destination && found.every((item) => item.addresses.every(unknownPath))) {
+        const target = c.addNode("external", destination.label, at, {
+          id: `external:ktor-client:${destination.label}`,
+          runtime: "external",
+          layer: "external",
+          properties: { sourceRole: "reference", implementationCaptured: false },
+        });
+        for (const { method } of found)
+          c.addEdge(owner, target, at, method, "inferred", "ktor-client-runtime-destination");
+        return true;
+      }
+      for (const { method, addresses, operation: named } of found)
         for (const address of addresses)
           c.fragment.requests.push({
             from: owner.id,
@@ -246,6 +314,7 @@ export function ktorClientRules(c: KotlinContext): KotlinRule {
             address,
             serviceId: owner.serviceId,
             evidence: "ktor-client",
+            ...(named ? { logicalOperation: named } : {}),
             ...at,
           });
       return true;
@@ -261,4 +330,11 @@ function originless(address: string): string {
   const unknown = address.replace(/^(?:\{param\})+(?=\/)/, "{origin}");
   if (unknown === "{param}" || /^(?:[a-z][a-z0-9+.-]*:|\/|\{)/i.test(unknown)) return unknown;
   return `{origin}/${unknown}`;
+}
+
+/**
+ * Whether nothing of an address is known but its placeholders and separators.
+ */
+function unknownPath(address: string): boolean {
+  return address.replace(/\{[^}]*\}/g, "").replaceAll("/", "") === "";
 }

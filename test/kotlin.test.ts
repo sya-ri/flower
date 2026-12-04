@@ -974,6 +974,174 @@ test("Ktor client requests read URL templates and parameters and reach OpenAPI Y
   );
 });
 
+test("Ktor client requests reach the operation their generated client names, and configured functions reach named systems", async (t) => {
+  const kotlin = {
+    "src/Page.kt":
+      "package example\nsuspend fun showPage(api: PagesApi, path: String) = api.getPage(path)\n",
+    "src/Probe.kt":
+      "package example\nclass ImageProbe(val client: HttpClient) { suspend fun probe(url: String) = client.head(url) }\nclass ImageProbeCache(val client: HttpClient) { suspend fun fetch(url: String) = client.get(url) }\n",
+  };
+  const root = await sourceWorkspace({
+    ...Object.fromEntries(Object.entries(kotlin).map(([path, text]) => [`client/${path}`, text])),
+    "api/openapi.yaml": [
+      "openapi: 3.1.0",
+      "info: { title: pages, version: '1' }",
+      "paths:",
+      "  /notify:",
+      "    post: { operationId: notify }",
+      "  /{page_path}:",
+      "    parameters:",
+      "      - { name: page_path, in: path, required: true, schema: { type: string } }",
+      "    post: { $ref: './operations.yaml#/getPage' }",
+      "",
+    ].join("\n"),
+    // The operation itself is declared in another document.
+    "api/operations.yaml": ["getPage:", "  operationId: getPage", ""].join("\n"),
+  });
+  const request = "io.ktor.client.request";
+  /**
+   * A request call whose URL is the function's `url` parameter.
+   */
+  const probe = (from: string, verb: string, line: number) => ({
+    from,
+    target: `${request}.${verb}(HttpClient,kotlin.String,Function1)`,
+    name: `${request}.${verb}`,
+    package: request,
+    kind: "call" as const,
+    external: true,
+    arguments: [{ name: "urlString", kind: "Regular", type: "kotlin.String", parameter: "url" }],
+    file: "src/Probe.kt",
+    line,
+    column: 60,
+  });
+  const module = evidence(
+    kotlin,
+    [
+      {
+        id: "example.showPage(PagesApi,kotlin.String)",
+        name: "showPage",
+        kind: "function",
+        file: "src/Page.kt",
+        line: 2,
+      },
+      {
+        id: "example.ImageProbe.probe(kotlin.String)",
+        name: "probe",
+        kind: "function",
+        owner: "example.ImageProbe",
+        file: "src/Probe.kt",
+        line: 2,
+      },
+      {
+        id: "example.ImageProbeCache.fetch(kotlin.String)",
+        name: "fetch",
+        kind: "function",
+        owner: "example.ImageProbeCache",
+        file: "src/Probe.kt",
+        line: 3,
+      },
+      // Generated sources are compiled with the project but not captured.
+      {
+        id: "example.PagesApi.getPage(kotlin.String)",
+        name: "getPage",
+        kind: "function",
+        owner: "example.PagesApi",
+        file: "build/generated/PagesApi.kt",
+        line: 5,
+      },
+    ],
+    [
+      {
+        from: "example.showPage(PagesApi,kotlin.String)",
+        target: "example.PagesApi.getPage(kotlin.String)",
+        name: "example.PagesApi.getPage",
+        owner: "example.PagesApi",
+        package: "example",
+        kind: "call",
+        targetFile: "build/generated/PagesApi.kt",
+        arguments: [
+          { name: "pagePath", kind: "Regular", type: "kotlin.String", parameter: "path" },
+        ],
+        file: "src/Page.kt",
+        line: 2,
+        column: 60,
+      },
+      {
+        from: "example.PagesApi.getPage(kotlin.String)",
+        target: `${request}.post(HttpClient,kotlin.String,Function1)`,
+        name: `${request}.post`,
+        package: request,
+        kind: "call",
+        external: true,
+        arguments: [
+          {
+            name: "urlString",
+            kind: "Regular",
+            type: "kotlin.String",
+            // `"$baseUrl/${encode(pagePath)}"`: neither the origin nor the path is known.
+            template: [{ dynamic: true }, { text: "/" }, { dynamic: true }],
+          },
+        ],
+        file: "build/generated/PagesApi.kt",
+        line: 6,
+        column: 5,
+      },
+      probe("example.ImageProbe.probe(kotlin.String)", "head", 2),
+      probe("example.ImageProbeCache.fetch(kotlin.String)", "get", 3),
+    ],
+  );
+  const directory = await writeEvidence(root, module);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createKotlinAdapter(
+        [{ root: "client", directory }],
+        [
+          (c) =>
+            ktorClientRules(c, {
+              destinations: [{ declaration: "example.ImageProbe", label: "Image host" }],
+            }),
+        ],
+      ),
+      openapiAdapter,
+    ],
+    config: {
+      services: [
+        { root: "client", name: "client" },
+        { root: "api", name: "pages" },
+      ],
+    },
+    resolvers: [httpResolver],
+  });
+  const byId = new Map(snapshot.nodes.map((node) => [node.id, node]));
+  /**
+   * Labels of the nodes a function reaches with an edge kind.
+   */
+  const reached = (label: string, kind: string) =>
+    snapshot.edges
+      .filter((edge) => byId.get(edge.from)?.label === label && edge.kind === kind)
+      .map((edge) => byId.get(edge.to)?.label);
+  // The address fits both operations; the generated function names the one it calls.
+  assert.deepEqual(reached("showPage", "http"), ["POST /{page_path}"]);
+  assert.deepEqual(reached("ImageProbe.probe", "HEAD"), ["Image host"]);
+  // A class whose name only starts with the configured one keeps its unknown address.
+  assert.deepEqual(reached("ImageProbeCache.fetch", "http"), ["GET {param}"]);
+  assert.ok(
+    snapshot.unresolved.some(
+      (item) =>
+        byId.get(item.from)?.label === "ImageProbeCache.fetch" && item.reason === "dynamic-address",
+    ),
+  );
+  assert.ok(
+    !snapshot.unresolved.some((item) =>
+      ["showPage", "ImageProbe.probe"].includes(byId.get(item.from)?.label ?? ""),
+    ),
+  );
+});
+
 test("SQLDelight tables belong to the source root's database, and named roots share one database", async (t) => {
   const sources = {
     "app/src/main/sqldelight/example/a/Item.sq": "CREATE TABLE items (id TEXT NOT NULL);\n",

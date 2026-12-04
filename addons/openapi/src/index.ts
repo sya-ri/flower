@@ -279,8 +279,14 @@ function analyzeDocument(
         ? pathLocation.offset
         : pointerOffset(source.text, pathItem.pointer);
     for (const method of operations) {
-      const operation = pathItem.value[method];
-      if (!record(operation)) continue;
+      // An operation may be a reference to its declaration, also in another document.
+      const declared = dereference(documents, {
+        ...pathItem,
+        value: pathItem.value[method],
+        pointer: [...pathItem.pointer, method],
+      });
+      const operation = declared?.value;
+      if (!declared || !record(operation)) continue;
       const location = keyLine(source.text, method, itemOffset);
       const label = `${method.toUpperCase()} ${path}`;
       const node: GraphNode = {
@@ -298,11 +304,7 @@ function analyzeDocument(
           protocol: "http",
           method: method.toUpperCase(),
           path,
-          inputs: declaredInputs(documents, pathItem, {
-            ...pathItem,
-            value: operation,
-            pointer: [...pathItem.pointer, method],
-          }),
+          inputs: declaredInputs(documents, pathItem, declared),
         },
         properties: {
           sourceRole: "contract",

@@ -202,8 +202,7 @@ export function parseFragment(response: unknown, context: AnalysisContext): Anal
         (request.targetServiceId === undefined ||
           context.services.some((service) => service.id === request.targetServiceId)) &&
         (request.supplied === undefined || validSuppliedInputs(request.supplied)) &&
-        (request.logicalOperation === undefined ||
-          (typeof request.logicalOperation === "string" && !!request.targetServiceId)) &&
+        (request.logicalOperation === undefined || typeof request.logicalOperation === "string") &&
         (request.candidateTargetIds === undefined ||
           (Array.isArray(request.candidateTargetIds) &&
             request.candidateTargetIds.every(

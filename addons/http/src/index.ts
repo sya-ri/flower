@@ -200,6 +200,46 @@ function suffixResolution(
 }
 
 /**
+ * The one operation a request's client contract names, when its method and address fit it.
+ */
+function operationResolution(
+  request: Parameters<RequestResolver["resolve"]>[0],
+  snapshot: Parameters<RequestResolver["resolve"]>[1],
+): ReturnType<RequestResolver["resolve"]> | undefined {
+  const name = request.logicalOperation;
+  if (!name) return undefined;
+  const method = request.method.toUpperCase();
+  const path = request.address
+    .split(/[?#]/)[0]
+    .replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, "")
+    .replace(/^\{(?:origin|runtime-origin)\}(?=\/)/, "");
+  // Unknown parts of the request may stand for one or more segments of the declared path.
+  const shape = new RegExp(
+    `^${path
+      .split(/(\{[^}]*\})/)
+      .map((part) =>
+        /^\{[^}]*\}$/.test(part) ? ".+" : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+      )
+      .join("")}$`,
+  );
+  const named = snapshot.nodes.filter(
+    (node) =>
+      node.endpoint?.protocol === "http" &&
+      node.properties?.operationId === name &&
+      (!request.targetServiceId || node.serviceId === request.targetServiceId) &&
+      (request.candidateTargetIds === undefined || request.candidateTargetIds.includes(node.id)) &&
+      servesMethod(node, method) &&
+      shape.test(node.endpoint.path.replace(/\{[^}]+\}|:[^/]+/g, "_")),
+  );
+  if (named.length !== 1) return undefined;
+  const [operation] = named;
+  return {
+    targets: [operation.id],
+    evidence: `The client contract names operation ${name}, declared as ${operation.endpoint!.method} ${operation.endpoint!.path}; the address alone does not decide the route.`,
+  };
+}
+
+/**
  * Static HTTP patterns remain inferred; configured origins disambiguate services.
  */
 export function createHttpResolver(
@@ -215,7 +255,7 @@ export function createHttpResolver(
       throw new Error(`Invalid application path prefix: ${path}`);
     return path.replace(/\/$/, "") || "/";
   });
-  return {
+  const byAddress: RequestResolver = {
     protocol: "http",
 
     /**
@@ -448,6 +488,19 @@ export function createHttpResolver(
             }
           : {}),
       };
+    },
+  };
+  return {
+    protocol: "http",
+
+    /**
+     * Match by address, then by the operation the client contract names when the address does not
+     * decide the route.
+     */
+    resolve(request, snapshot) {
+      const found = byAddress.resolve(request, snapshot);
+      if (found.targets.length && found.confidence !== "candidate") return found;
+      return operationResolution(request, snapshot) ?? found;
     },
   };
 }

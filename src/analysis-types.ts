@@ -82,7 +82,9 @@ export interface BoundaryRequest extends SourceLocation {
   targetServiceId?: string;
 
   /**
-   * Operation name from a declared client contract whose runtime address remains unknown.
+   * Operation name from a declared client contract. Resolvers may match it to the contract's
+   * operation when the address alone does not decide; with a target service, an unresolved request
+   * is labeled by it.
    */
   logicalOperation?: string;
 
