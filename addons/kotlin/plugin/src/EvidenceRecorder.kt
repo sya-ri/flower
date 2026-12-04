@@ -7,6 +7,7 @@ import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.ir.declarations.IrDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationWithVisibility
+import org.jetbrains.kotlin.ir.declarations.IrEnumEntry
 import org.jetbrains.kotlin.ir.declarations.IrField
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrFunction
@@ -25,6 +26,7 @@ import org.jetbrains.kotlin.ir.expressions.IrFunctionExpression
 import org.jetbrains.kotlin.ir.expressions.IrFunctionReference
 import org.jetbrains.kotlin.ir.expressions.IrGetEnumValue
 import org.jetbrains.kotlin.ir.expressions.IrGetField
+import org.jetbrains.kotlin.ir.expressions.IrGetObjectValue
 import org.jetbrains.kotlin.ir.expressions.IrGetValue
 import org.jetbrains.kotlin.ir.expressions.IrMemberAccessExpression
 import org.jetbrains.kotlin.ir.expressions.IrPropertyReference
@@ -34,8 +36,10 @@ import org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall
 import org.jetbrains.kotlin.ir.expressions.IrVararg
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrType
+import org.jetbrains.kotlin.ir.types.IrTypeProjection
 import org.jetbrains.kotlin.ir.types.classFqName
 import org.jetbrains.kotlin.ir.util.kotlinFqName
+import org.jetbrains.kotlin.ir.util.primaryConstructor
 import org.jetbrains.kotlin.ir.util.parentClassOrNull
 import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
@@ -149,6 +153,16 @@ class EvidenceRecorder(
                     "supertypes" to declaration.superTypes.mapNotNull { it.classFqName?.asString() },
                     "annotations" to annotations(declaration),
                     "companion" to declaration.isCompanion,
+                    "properties" to
+                        declaration.declarations.filterIsInstance<IrProperty>().filter { !it.isFakeOverride }.map { property ->
+                            Json.obj(
+                                "id" to propertyId(property),
+                                "name" to property.name.asString(),
+                                "type" to (property.getter?.returnType ?: property.backingField?.type)?.let(::renderWithArguments),
+                                "visibility" to property.visibility.name,
+                                "overrides" to property.overriddenSymbols.map { propertyId(it.owner) },
+                            )
+                        },
                 )
             declaration.acceptChildrenVoid(this)
         }
@@ -184,6 +198,7 @@ class EvidenceRecorder(
                     "owner" to owner,
                     "generated" to generated(declaration),
                     "property" to property?.let(::propertyId),
+                    "overriddenProperties" to property?.overriddenSymbols?.map { propertyId(it.owner) },
                     "value" to constant(initializer.expression),
                     "file" to path,
                     *span(declaration).toTypedArray(),
@@ -225,6 +240,7 @@ class EvidenceRecorder(
                         },
                     "owner" to owner,
                     "property" to accessor?.let(::propertyId),
+                    "overriddenProperties" to accessor?.overriddenSymbols?.map { propertyId(it.owner) },
                     "parent" to if (lambda || owners.isNotEmpty()) owners.lastOrNull() else null,
                     "call" to origin?.first,
                     "parameter" to origin?.second,
@@ -242,7 +258,7 @@ class EvidenceRecorder(
                             .orEmpty(),
                     "annotations" to annotations(declaration),
                     "generated" to generated(declaration),
-                    "returns" to render(declaration.returnType),
+                    "returns" to renderWithArguments(declaration.returnType),
                     "file" to path,
                     *span(declaration).toTypedArray(),
                 )
@@ -264,6 +280,45 @@ class EvidenceRecorder(
                     else -> "call"
                 }
             access(expression, target, kind, property)
+            expression.acceptChildrenVoid(this)
+        }
+
+        override fun visitEnumEntry(declaration: IrEnumEntry) {
+            val owner = declaration.parentClassOrNull?.kotlinFqName?.asString() ?: path
+            val id = enumEntryId(declaration)
+            declarations +=
+                Json.obj(
+                    "id" to id,
+                    "name" to declaration.name.asString(),
+                    "kind" to "initializer",
+                    "owner" to owner,
+                    "enumEntry" to true,
+                    "file" to path,
+                    *span(declaration).toTypedArray(),
+                )
+            // The arguments an entry passes to the enum's constructor run when the enum loads.
+            within(id) { declaration.initializerExpression?.acceptChildrenVoid(this) }
+            declaration.correspondingClass?.acceptVoid(this)
+        }
+
+        override fun visitGetEnumValue(expression: IrGetEnumValue) {
+            if (owners.isNotEmpty())
+                calls +=
+                    Json.obj(
+                        "id" to calls.size,
+                        "from" to owners.last(),
+                        "target" to enumEntryId(expression.symbol.owner),
+                        "name" to expression.symbol.owner.name.asString(),
+                        "kind" to "get",
+                        "file" to path,
+                        *span(expression).toTypedArray(),
+                    )
+            expression.acceptChildrenVoid(this)
+        }
+
+        override fun visitGetObjectValue(expression: IrGetObjectValue) {
+            // Using an object constructs it the first time.
+            expression.symbol.owner.primaryConstructor?.let { reference(expression, it) }
             expression.acceptChildrenVoid(this)
         }
 
@@ -400,6 +455,7 @@ class EvidenceRecorder(
     private fun generated(declaration: IrDeclaration): Boolean? =
         (
             declaration.origin == IrDeclarationOrigin.DELEGATED_MEMBER ||
+                declaration.origin == IrDeclarationOrigin.DELEGATE ||
                 declaration.origin == IrDeclarationOrigin.GENERATED_DATA_CLASS_MEMBER ||
                 declaration.origin == IrDeclarationOrigin.ENUM_CLASS_SPECIAL_MEMBER ||
                 declaration.origin is IrDeclarationOrigin.GeneratedByPlugin ||
@@ -543,6 +599,24 @@ fun signature(function: IrFunction): String {
  * Qualified name of a property.
  */
 fun propertyId(property: IrProperty): String = property.kotlinFqNameOrEmpty()
+
+/**
+ * Identity of an enum entry's initializer.
+ */
+fun enumEntryId(entry: IrEnumEntry): String =
+    "${entry.parentClassOrNull?.kotlinFqName?.asString() ?: ""}.${entry.name.asString()}.<init>"
+
+/**
+ * Qualified name of a type with its type arguments, such as `kotlin.collections.List<example.Item>`;
+ * a star projection is `*`.
+ */
+fun renderWithArguments(type: IrType): String {
+    val arguments = (type as? IrSimpleType)?.arguments.orEmpty()
+    if (arguments.isEmpty()) return render(type)
+    return render(type) + arguments.joinToString(",", "<", ">") { argument ->
+        (argument as? IrTypeProjection)?.type?.let(::renderWithArguments) ?: "*"
+    }
+}
 
 /**
  * Qualified class name of a type, or the name of a type parameter.

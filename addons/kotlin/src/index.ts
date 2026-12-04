@@ -411,7 +411,38 @@ export function createKotlinAdapter(
 
       // Declarations with their own node: named functions and accessors with bodies, promoted
       // lambdas, and initializers that call something.
+      // Properties the sources declare, and the properties overriding each of them.
+      const properties = new Set<string>();
+      const overriders = new Map<string, string[]>();
+      for (const type of classes.values())
+        for (const property of type.properties ?? []) {
+          properties.add(property.id);
+          for (const overridden of property.overrides ?? [])
+            overriders.set(overridden, [...(overriders.get(overridden) ?? []), property.id]);
+        }
+      for (const declaration of declarations.values())
+        if (declaration.property) properties.add(declaration.property);
+      /**
+       * The properties overriding a property, directly or through other overrides.
+       */
+      const overriding = (property: string, seen = new Set<string>()): string[] => {
+        for (const next of overriders.get(property) ?? [])
+          if (!seen.has(next)) {
+            seen.add(next);
+            overriding(next, seen);
+          }
+        return [...seen];
+      };
       const callers = new Set(calls.map((call) => call.from));
+      // A call inside a lambda is a call of the declaration holding the lambda, as for an
+      // initializer whose value is a lambda. Holders added here are visited too.
+      for (const from of callers) {
+        let current = declarations.get(from);
+        while (current?.kind === "lambda" && current.parent) {
+          callers.add(current.parent);
+          current = declarations.get(current.parent);
+        }
+      }
       for (const declaration of declarations.values()) {
         if (!usable(declaration.file)) continue;
         const label =
@@ -432,11 +463,23 @@ export function createKotlinAdapter(
             properties: {
               kotlinSignature: declaration.id,
               ...(declaration.abstract ? { abstract: true } : {}),
-              ...(declaration.generated ? { compilerGenerated: true } : {}),
+              // A declaration without a source position, such as a compiler plugin's hint, is
+              // written by the compiler.
+              ...(declaration.generated || declaration.line === undefined
+                ? { compilerGenerated: true }
+                : {}),
               // An `init { }` block runs whenever its class is constructed, so nothing calls it.
-              ...(declaration.block ? { runsWithConstruction: true } : {}),
+              // An enum entry's arguments and the constructor of an entry with a body run when
+              // the enum loads.
+              ...(declaration.block ||
+              declaration.enumEntry ||
+              (declaration.kind === "constructor" &&
+                classes.get(declaration.owner ?? "")?.kind === "ENUM_ENTRY")
+                ? { runsWithConstruction: true }
+                : {}),
               // A library calls what overrides its declarations, through the type it declares.
-              ...(declaration.overrides?.some((overridden) => !declarations.has(overridden))
+              ...(declaration.overrides?.some((overridden) => !declarations.has(overridden)) ||
+              declaration.overriddenProperties?.some((overridden) => !properties.has(overridden))
                 ? { libraryOverride: true }
                 : {}),
             },
@@ -486,6 +529,14 @@ export function createKotlinAdapter(
       for (const declaration of declarations.values())
         if (declaration.kind === "initializer" && declaration.property)
           initializers.set(declaration.property, declaration);
+      // Getters by the property they read.
+      const accessors = new Map<string, EvidenceDeclaration[]>();
+      for (const declaration of declarations.values())
+        if (declaration.kind === "getter" && declaration.property)
+          accessors.set(declaration.property, [
+            ...(accessors.get(declaration.property) ?? []),
+            declaration,
+          ]);
 
       for (const call of calls) {
         if (!usable(call.file)) continue;
@@ -508,8 +559,13 @@ export function createKotlinAdapter(
           continue;
         }
         if (target) continue;
-        if (call.kind === "get" || call.kind === "field") {
-          // Reading a property runs its initializer the first time, when it has one with calls.
+        if (
+          call.kind === "get" ||
+          call.kind === "field" ||
+          (call.kind === "reference" && call.property)
+        ) {
+          // Reading a property, or referring to it as `Type::property`, runs its initializer the
+          // first time, when it has one with calls.
           const initializer = call.property && initializers.get(call.property);
           const node = initializer && byDeclaration.get(initializer.id);
           if (node && node !== owner)
@@ -521,6 +577,24 @@ export function createKotlinAdapter(
               "resolved",
               "kotlin-property-initializer",
             );
+          // Reading an overridden property reads each override the sources declare.
+          for (const property of call.property ? overriding(call.property) : []) {
+            for (const declaration of [
+              initializers.get(property),
+              ...(accessors.get(property) ?? []),
+            ]) {
+              const override = declaration && byDeclaration.get(declaration.id);
+              if (override && override !== owner)
+                context.addEdge(
+                  owner,
+                  override,
+                  at,
+                  "dispatch",
+                  "inferred",
+                  "kotlin-property-override",
+                );
+            }
+          }
           if (!call.external) continue;
         }
         // Declarations without a node of their own, such as generated code, plain constructors,

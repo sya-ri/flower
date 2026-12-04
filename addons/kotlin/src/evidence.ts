@@ -65,6 +65,36 @@ export interface EvidenceClass extends EvidenceSpan {
    * Annotations on the class.
    */
   annotations: EvidenceAnnotation[];
+  /**
+   * Properties the class declares.
+   */
+  properties?: EvidenceProperty[];
+}
+
+/**
+ * A property a class declares.
+ */
+export interface EvidenceProperty {
+  /**
+   * Qualified property name.
+   */
+  id: string;
+  /**
+   * Simple name.
+   */
+  name: string;
+  /**
+   * Qualified declared type.
+   */
+  type?: string;
+  /**
+   * Declared visibility, such as `public`.
+   */
+  visibility?: string;
+  /**
+   * Qualified names of the properties it overrides.
+   */
+  overrides?: string[];
 }
 
 /**
@@ -132,6 +162,15 @@ export interface EvidenceDeclaration extends EvidenceSpan {
    * Whether an initializer is an `init { }` block, which runs as part of every constructor.
    */
   block?: boolean;
+  /**
+   * Whether an initializer is an enum entry's, which runs when the enum class loads.
+   */
+  enumEntry?: boolean;
+  /**
+   * Qualified names of the properties that the property an initializer or accessor belongs to
+   * overrides.
+   */
+  overriddenProperties?: string[];
   /**
    * Annotations on the declaration.
    */

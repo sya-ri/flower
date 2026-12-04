@@ -42,7 +42,11 @@ const dataLoaderLookups = new Set([
 /**
  * graphql-kotlin turns each function of a Query, Mutation, or Subscription implementation into a
  * root field, which becomes an endpoint with protocol `graphql`. The schema generator also calls
- * the functions of the types a field returns as field resolvers, so the endpoint reaches them.
+ * the functions of the types a field returns as field resolvers, so the field reaches them, and each
+ * resolver reaches the resolvers of the type it returns.
+ * Types are followed through the types of their public properties, through their source
+ * subtypes, which an interface or union field may return, and through their source supertypes,
+ * whose default methods they serve.
  * Loading through a DataLoader by a constant name reaches the `getDataLoader` of the
  * `KotlinDataLoader` whose `dataLoaderName` is that constant. When a helper passes its own
  * parameter on as the name, each call of the helper with a constant reaches that loader.
@@ -166,29 +170,60 @@ export function graphqlKotlinRules(context: KotlinContext): KotlinRule {
           .map((match) => match[0])
           .filter((name) => context.classes.has(name));
 
+      // Source subtypes of each type, which an interface or union field may return.
+      const subtypes = new Map<string, string[]>();
+      for (const type of context.classes.values())
+        for (const supertype of type.supertypes)
+          subtypes.set(supertype, [...(subtypes.get(supertype) ?? []), type.id]);
+
       /**
-       * Connect an endpoint to the resolvers of every type reachable from a return type.
+       * Whether a member is a field resolver of its type.
        */
-      const resolvers = (endpoint: GraphNode, type: string | undefined, seen: Set<string>) => {
+      const field = (member: EvidenceDeclaration) =>
+        (member.kind === "function" || member.kind === "getter") &&
+        // The schema leaves out what the compiler writes, such as a data class's `copy`.
+        !member.generated &&
+        (!member.visibility || member.visibility === "public") &&
+        !member.annotations?.some((item) => item.type === ignoreAnnotation);
+      // Pairs of a resolving node and a type already connected, so each pair is visited once.
+      const visited = new Set<string>();
+
+      /**
+       * Connect what resolves a value to the field resolvers of the value's type, one level at a
+       * time: a resolver reaches the resolvers of the type it returns. A type is followed into the
+       * types of its public properties and its subtypes, and serves the fields its source
+       * supertypes implement, as an interface's default methods.
+       */
+      const resolvers = (from: GraphNode, type: string | undefined) => {
         for (const name of mentioned(type)) {
-          if (seen.has(name)) continue;
-          seen.add(name);
-          for (const member of members.get(name) ?? []) {
-            if (member.kind !== "function" && member.kind !== "getter") continue;
-            if (member.visibility && member.visibility !== "public") continue;
-            if (member.annotations?.some((item) => item.type === ignoreAnnotation)) continue;
-            const node = context.node(member.id);
-            if (node)
-              context.addEdge(
-                endpoint,
-                node,
-                context.location(member),
-                "call",
-                "inferred",
-                "graphql-kotlin-field",
-              );
-            resolvers(endpoint, member.returns, seen);
-          }
+          const key = `${from.id}|${name}`;
+          if (visited.has(key)) continue;
+          visited.add(key);
+          for (const property of context.classes.get(name)?.properties ?? [])
+            if (!property.visibility || property.visibility === "public")
+              resolvers(from, property.type);
+          for (const subtype of subtypes.get(name) ?? []) resolvers(from, subtype);
+          const owners = [name];
+          for (let index = 0; index < owners.length; index++)
+            for (const supertype of context.classes.get(owners[index]!)?.supertypes ?? [])
+              if (context.classes.has(supertype) && !owners.includes(supertype))
+                owners.push(supertype);
+          for (const owner of owners)
+            for (const member of members.get(owner) ?? []) {
+              if (!field(member)) continue;
+              const node = context.node(member.id);
+              if (!node) continue;
+              if (node !== from)
+                context.addEdge(
+                  from,
+                  node,
+                  context.location(member),
+                  "call",
+                  "inferred",
+                  "graphql-kotlin-field",
+                );
+              resolvers(node, member.returns);
+            }
         }
       };
 
@@ -215,7 +250,7 @@ export function graphqlKotlinRules(context: KotlinContext): KotlinRule {
           context.addEdge(endpoint, node, at, "call", "resolved", "graphql-kotlin-operation", {
             executes: true,
           });
-          resolvers(endpoint, member.returns, new Set());
+          resolvers(node, member.returns);
         }
       }
     },

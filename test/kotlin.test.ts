@@ -21,6 +21,8 @@ import {
 import { ktorClientRules, ktorRules } from "../addons/ktor/src/index.ts";
 import { sqldelightRules } from "../addons/sqldelight/src/index.ts";
 import { komapperRules } from "../addons/komapper/src/index.ts";
+import { koinRules } from "../addons/koin/src/index.ts";
+import { graphqlKotlinRules } from "../addons/graphql-kotlin/src/index.ts";
 import { webRules, scriptExtensions } from "./rules.ts";
 
 /**
@@ -1527,7 +1529,7 @@ test("Configured library contracts turn SDK calls into external systems", async 
   assert.ok(!snapshot.nodes.some((node) => node.runtime === "library"));
 });
 
-test("The compiler plugin records resolved calls, lambdas, callable references, generated members, and constant arguments", async (t) => {
+test("The compiler plugin records resolved calls, lambdas, callable references, generated members, properties, objects, enum entries, and constant arguments", async (t) => {
   let kotlinc: string;
   try {
     kotlinc = execFileSync("sh", ["-c", "command -v kotlinc"], { encoding: "utf8" }).trim();
@@ -1541,7 +1543,7 @@ test("The compiler plugin records resolved calls, lambdas, callable references, 
     .at(-1)!;
   const root = await sourceWorkspace({
     "src/App.kt":
-      'package example\nobject Paths { const val id = "id" }\ninterface Store { fun read(key: String): String }\nclass MemoryStore : Store { override fun read(key: String) = key }\nfun String.scope(path: String, build: String.() -> Unit) { build() }\nfun run(store: Store) { "root".scope("/items/{${Paths.id}}") { store.read(this) } }\nfun open(url: String) = url\nfun link(base: String, id: String) = open("$base/items/$id?n=${id.length}")\ndata class Point(val x: Int)\nclass Wrapped(store: Store) : Store by store\nfun upper(value: String) = value.uppercase()\nfun all(items: List<String>) = items.map(::upper)\nclass Counted { val n: Int\n init { n = open("x").length } }\nfun local(): String {\n fun inner() = "a"\n val cached by lazy { inner() }\n return cached\n}\n',
+      'package example\nobject Paths { const val id = "id" }\ninterface Store { fun read(key: String): String }\nclass MemoryStore : Store { override fun read(key: String) = key }\nfun String.scope(path: String, build: String.() -> Unit) { build() }\nfun run(store: Store) { "root".scope("/items/{${Paths.id}}") { store.read(this) } }\nfun open(url: String) = url\nfun link(base: String, id: String) = open("$base/items/$id?n=${id.length}")\ndata class Point(val x: Int)\nclass Wrapped(store: Store) : Store by store\nfun upper(value: String) = value.uppercase()\nfun all(items: List<String>) = items.map(::upper)\nclass Counted { val n: Int\n init { n = open("x").length } }\nfun local(): String {\n fun inner() = "a"\n val cached by lazy { inner() }\n return cached\n}\ninterface Holder { val value: String }\nclass HolderImpl : Holder { override val value = open("x") }\nfun touch() = Paths\nenum class Kind(val label: String) { A(open("a")), B(open("b")) }\nfun pick() = Kind.A\n',
   });
   const output = join(root, "evidence");
   t.after(async () => {
@@ -1624,10 +1626,458 @@ test("The compiler plugin records resolved calls, lambdas, callable references, 
       name,
     );
   }
+  // Classes list their properties with what they override, and so do property initializers.
+  assert.deepEqual(
+    module.classes
+      .find((type) => type.id === "example.HolderImpl")
+      ?.properties?.map((property) => [property.id, property.overrides]),
+    [["example.HolderImpl.value", ["example.Holder.value"]]],
+  );
+  assert.deepEqual(
+    module.declarations.find((declaration) => declaration.id === "example.HolderImpl.value.<init>")
+      ?.overriddenProperties,
+    ["example.Holder.value"],
+  );
+  // Return types keep their type arguments.
+  assert.equal(
+    module.declarations.find(
+      (declaration) => declaration.id === "example.all(kotlin.collections.List)",
+    )?.returns,
+    "kotlin.collections.List<kotlin.String>",
+  );
+  // An enum entry's constructor arguments belong to the entry, and reading the entry reaches it.
+  const entry = module.declarations.find(
+    (declaration) => declaration.id === "example.Kind.A.<init>",
+  );
+  assert.equal(entry?.enumEntry, true);
+  assert.ok(module.calls.some((call) => call.from === entry!.id && call.name === "example.open"));
+  assert.ok(
+    module.calls.some((call) => call.from === "example.pick()" && call.target === entry!.id),
+  );
+  // Using an object constructs it.
+  assert.ok(
+    module.calls.some(
+      (call) => call.from === "example.touch()" && call.target.startsWith("example.Paths.<init>"),
+    ),
+  );
   // An `init { }` block is marked as one.
   assert.ok(
     module.declarations.some(
       (declaration) => declaration.owner === "example.Counted" && declaration.block === true,
     ),
   );
+});
+
+test("Property overrides, lambdas held by initializers, Koin definitions, and Ktor modules are reached", async (t) => {
+  const sources = {
+    "src/Provider.kt":
+      "package example\ninterface Provider { val database: String }\nclass ProviderImpl : Provider { override val database = open() }\nfun use(provider: Provider) = provider.database\n",
+    "src/Serializer.kt":
+      "package example\nclass Codec : KSerializer<String> { override val descriptor = describe() }\n",
+    "src/Condition.kt": "package example\nval condition = { check() }\nfun apply() = condition\n",
+    "src/Koin.kt":
+      "package example\n@Single class Service(clock: Clock) { init { clock.now() } }\n@Module class AppModule { @Single fun clock() = makeClock() }\n",
+    "src/Main.kt":
+      'package example\nfun Application.module() { install(Audit) { audit() } }\nfun open() = ""\nfun describe() = ""\nfun check() {}\nfun makeClock() = Clock()\nfun audit() {}\n',
+  };
+  const root = await sourceWorkspace(sources);
+  const application = "io.ktor.server.application.Application";
+  /**
+   * A top-level function declared on one line of a source.
+   */
+  const fn = (name: string, file: string, line: number, extra: Partial<EvidenceDeclaration> = {}) =>
+    ({
+      id: `example.${name}()`,
+      name,
+      kind: "function",
+      file,
+      line,
+      ...extra,
+    }) as EvidenceDeclaration;
+  const module = evidence(
+    sources,
+    [
+      fn("use", "src/Provider.kt", 4),
+      {
+        id: "example.ProviderImpl.database.<init>",
+        name: "database",
+        kind: "initializer",
+        owner: "example.ProviderImpl",
+        property: "example.ProviderImpl.database",
+        overriddenProperties: ["example.Provider.database"],
+        file: "src/Provider.kt",
+        line: 3,
+      },
+      {
+        id: "example.Codec.descriptor.<init>",
+        name: "descriptor",
+        kind: "initializer",
+        owner: "example.Codec",
+        property: "example.Codec.descriptor",
+        overriddenProperties: ["kotlinx.serialization.KSerializer.descriptor"],
+        file: "src/Serializer.kt",
+        line: 2,
+      },
+      {
+        id: "example.condition.<init>",
+        name: "condition",
+        kind: "initializer",
+        property: "example.condition",
+        file: "src/Condition.kt",
+        line: 2,
+      },
+      {
+        id: "example.condition.<init>$lambda@1",
+        name: "<anonymous>",
+        kind: "lambda",
+        parent: "example.condition.<init>",
+        file: "src/Condition.kt",
+        line: 2,
+      },
+      fn("apply", "src/Condition.kt", 3),
+      fn("origins", "src/Condition.kt", 3),
+      {
+        id: "example.Kind.A.<init>()",
+        name: "<init>",
+        kind: "constructor",
+        owner: "example.Kind.A",
+        file: "src/Condition.kt",
+        line: 2,
+      },
+      {
+        id: "example.Service.<init>(example.Clock)",
+        name: "<init>",
+        kind: "constructor",
+        owner: "example.Service",
+        file: "src/Koin.kt",
+        line: 2,
+      },
+      fn("AppModule.clock", "src/Koin.kt", 3, {
+        id: "example.AppModule.clock()",
+        name: "clock",
+        owner: "example.AppModule",
+        annotations: [{ type: "org.koin.core.annotation.Single", arguments: {} }],
+      }),
+      fn("module", "src/Main.kt", 2, { id: "example.module(^Application)", receiver: application }),
+      {
+        id: "example.module(^Application)$lambda@1",
+        name: "<anonymous>",
+        kind: "lambda",
+        parent: "example.module(^Application)",
+        call: 0,
+        parameter: "configure",
+        file: "src/Main.kt",
+        line: 2,
+      },
+      fn("open", "src/Main.kt", 3),
+      fn("describe", "src/Main.kt", 4),
+      fn("check", "src/Main.kt", 5),
+      fn("makeClock", "src/Main.kt", 6),
+      fn("audit", "src/Main.kt", 7),
+      {
+        id: "org.koin.plugin.hints.componentscan_example(example.Service)",
+        name: "componentscan_example",
+        kind: "function",
+        file: "src/Koin.kt",
+      },
+    ],
+    [
+      {
+        from: "example.module(^Application)",
+        target:
+          "io.ktor.server.application.install(^io.ktor.server.application.Application,io.ktor.server.application.Plugin,kotlin.Function1)",
+        name: "io.ktor.server.application.install",
+        package: "io.ktor.server.application",
+        kind: "call",
+        external: true,
+        arguments: [{ name: "plugin", kind: "Regular", type: "example.Audit" }],
+        file: "src/Main.kt",
+        line: 2,
+      },
+      {
+        from: "example.module(^Application)$lambda@1",
+        target: "example.audit()",
+        name: "example.audit",
+        kind: "call",
+        file: "src/Main.kt",
+        line: 2,
+      },
+      {
+        from: "example.use()",
+        target: "example.Provider.<get-database>()",
+        name: "example.Provider.database",
+        kind: "get",
+        property: "example.Provider.database",
+        file: "src/Provider.kt",
+        line: 4,
+      },
+      {
+        from: "example.ProviderImpl.database.<init>",
+        target: "example.open()",
+        name: "example.open",
+        kind: "call",
+        file: "src/Provider.kt",
+        line: 3,
+      },
+      {
+        from: "example.Codec.descriptor.<init>",
+        target: "example.describe()",
+        name: "example.describe",
+        kind: "call",
+        file: "src/Serializer.kt",
+        line: 2,
+      },
+      {
+        from: "example.condition.<init>$lambda@1",
+        target: "example.check()",
+        name: "example.check",
+        kind: "call",
+        file: "src/Condition.kt",
+        line: 2,
+      },
+      {
+        from: "example.apply()",
+        target: "example.<get-condition>()",
+        name: "example.condition",
+        kind: "get",
+        property: "example.condition",
+        file: "src/Condition.kt",
+        line: 3,
+      },
+      {
+        from: "example.origins()",
+        target: "example.ProviderImpl.<get-database>()",
+        name: "example.ProviderImpl.database",
+        kind: "reference",
+        property: "example.ProviderImpl.database",
+        file: "src/Condition.kt",
+        line: 3,
+      },
+      {
+        from: "example.Kind.A.<init>()",
+        target: "example.check()",
+        name: "example.check",
+        kind: "call",
+        file: "src/Condition.kt",
+        line: 2,
+      },
+      {
+        from: "example.Service.<init>(example.Clock)",
+        target: "example.Clock.now()",
+        name: "example.Clock.now",
+        kind: "call",
+        file: "src/Koin.kt",
+        line: 2,
+      },
+      {
+        from: "example.AppModule.clock()",
+        target: "example.makeClock()",
+        name: "example.makeClock",
+        kind: "call",
+        file: "src/Koin.kt",
+        line: 3,
+      },
+      {
+        from: "org.koin.plugin.hints.componentscan_example(example.Service)",
+        target: "example.makeClock()",
+        name: "example.makeClock",
+        kind: "call",
+        file: "src/Koin.kt",
+      },
+    ],
+    [
+      {
+        id: "example.Provider",
+        name: "Provider",
+        kind: "INTERFACE",
+        file: "src/Provider.kt",
+        line: 2,
+        supertypes: [],
+        annotations: [],
+        properties: [{ id: "example.Provider.database", name: "database", type: "kotlin.String" }],
+      },
+      {
+        id: "example.ProviderImpl",
+        name: "ProviderImpl",
+        kind: "CLASS",
+        file: "src/Provider.kt",
+        line: 3,
+        supertypes: ["example.Provider"],
+        annotations: [],
+        properties: [
+          {
+            id: "example.ProviderImpl.database",
+            name: "database",
+            type: "kotlin.String",
+            overrides: ["example.Provider.database"],
+          },
+        ],
+      },
+      {
+        id: "example.Kind.A",
+        name: "A",
+        kind: "ENUM_ENTRY",
+        file: "src/Condition.kt",
+        line: 2,
+        supertypes: [],
+        annotations: [],
+      },
+      {
+        id: "example.Service",
+        name: "Service",
+        kind: "CLASS",
+        file: "src/Koin.kt",
+        line: 2,
+        supertypes: [],
+        annotations: [{ type: "org.koin.core.annotation.Single", arguments: {} }],
+      },
+    ],
+  );
+  const directory = await writeEvidence(root, module);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [createKotlinAdapter([{ root: ".", directory }], [ktorRules, koinRules])],
+    resolvers: [],
+  });
+  /**
+   * The node of a recorded declaration.
+   */
+  const node = (id: string) =>
+    snapshot.nodes.find((item) => item.properties?.kotlinSignature === id)!;
+  /**
+   * Labels of the nodes a node links to.
+   */
+  const targets = (from: string) =>
+    snapshot.edges
+      .filter((edge) => edge.from === from)
+      .map(
+        (edge) => snapshot.nodes.find((item) => item.id === edge.to)!.properties?.kotlinSignature,
+      )
+      .sort();
+  // Reading an overridden property reads the override, and a library's property override is
+  // marked as one the library reads.
+  assert.ok(targets(node("example.use()").id).includes("example.ProviderImpl.database.<init>"));
+  assert.equal(node("example.Codec.descriptor.<init>").properties?.libraryOverride, true);
+  // An initializer whose lambda calls something is a node that reading the property reaches.
+  assert.ok(targets(node("example.apply()").id).includes("example.condition.<init>"));
+  assert.ok(targets(node("example.condition.<init>").id).includes("example.check()"));
+  // Referring to a property reads it, and an enum entry's own class is constructed with the enum.
+  assert.ok(targets(node("example.origins()").id).includes("example.ProviderImpl.database.<init>"));
+  assert.equal(node("example.Kind.A.<init>()").properties?.runsWithConstruction, true);
+  // Koin builds annotated classes and calls annotated providers.
+  const koin = snapshot.nodes.find((item) => item.properties?.entrypoint === "koin-definitions")!;
+  assert.deepEqual(targets(koin.id), [
+    "example.AppModule.clock()",
+    "example.Service.<init>(example.Clock)",
+  ]);
+  // A compiler plugin's hint without a source position is compiler-generated.
+  assert.equal(
+    node("org.koin.plugin.hints.componentscan_example(example.Service)").properties
+      ?.compilerGenerated,
+    true,
+  );
+  // The server runs its application modules, and installing a plugin runs its configuration.
+  const entry = snapshot.nodes.find(
+    (item) => item.properties?.entrypoint === "ktor-application-module",
+  )!;
+  assert.deepEqual(targets(entry.id), ["example.module(^Application)"]);
+  assert.ok(
+    targets(node("example.module(^Application)").id).includes(
+      "example.module(^Application)$lambda@1",
+    ),
+  );
+});
+
+test("graphql-kotlin field resolvers are reached through property types, subtypes, and supertypes", async (t) => {
+  const sources = {
+    "src/Schema.kt":
+      'package example\nclass Queries : Query { fun connection() = Connection(); fun node(): Node = Item() }\nclass Connection(val edges: List<Edge>)\nclass Edge { fun favorite() = true }\ninterface Node\nclass Item : Node, Owner { fun name() = "" }\ninterface Owner { fun image() = "" }\n',
+  };
+  const root = await sourceWorkspace(sources);
+  /**
+   * A member function declared on one line of the source.
+   */
+  const member = (owner: string, name: string, line: number, returns: string) =>
+    ({
+      id: `example.${owner}.${name}()`,
+      name,
+      kind: "function",
+      owner: `example.${owner}`,
+      visibility: "public",
+      returns,
+      file: "src/Schema.kt",
+      line,
+    }) as EvidenceDeclaration;
+  /**
+   * A class declared on one line of the source.
+   */
+  const type = (name: string, line: number, extra: object = {}) => ({
+    id: `example.${name}`,
+    name,
+    kind: "CLASS",
+    file: "src/Schema.kt",
+    line,
+    supertypes: [] as string[],
+    annotations: [],
+    ...extra,
+  });
+  const module = evidence(
+    sources,
+    [
+      member("Queries", "connection", 2, "example.Connection"),
+      member("Queries", "node", 2, "example.Node"),
+      member("Edge", "favorite", 4, "kotlin.Boolean"),
+      member("Item", "name", 6, "kotlin.String"),
+      member("Owner", "image", 7, "kotlin.String"),
+      { ...member("Edge", "copy", 4, "example.Edge"), generated: true },
+    ],
+    [],
+    [
+      type("Queries", 2, { supertypes: ["com.expediagroup.graphql.server.operations.Query"] }),
+      type("Connection", 3, {
+        properties: [
+          {
+            id: "example.Connection.edges",
+            name: "edges",
+            type: "kotlin.collections.List<example.Edge>",
+            visibility: "public",
+          },
+        ],
+      }),
+      type("Edge", 4),
+      type("Node", 5, { kind: "INTERFACE" }),
+      type("Item", 6, { supertypes: ["example.Node", "example.Owner"] }),
+      type("Owner", 7, { kind: "INTERFACE" }),
+    ],
+  );
+  const directory = await writeEvidence(root, module);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [createKotlinAdapter([{ root: ".", directory }], [graphqlKotlinRules])],
+    resolvers: [],
+  });
+  /**
+   * Labels of the functions an endpoint reaches.
+   */
+  const reached = (label: string) => {
+    const endpoint = snapshot.nodes.find((node) => node.label === label)!;
+    const found = trace(snapshot, endpoint.id, "down").nodes;
+    return snapshot.nodes
+      .filter((node) => node.kind === "function" && found.has(node.id))
+      .map((node) => node.label)
+      .sort();
+  };
+  assert.deepEqual(reached("QUERY connection"), ["Edge.favorite", "Queries.connection"]);
+  // An interface's default method serves the types implementing it.
+  assert.deepEqual(reached("QUERY node"), ["Item.name", "Owner.image", "Queries.node"]);
+  // A resolver reaches the resolvers of the type it returns, so the endpoint links only its own.
+  const connection = snapshot.nodes.find((node) => node.label === "Queries.connection")!;
+  const favorite = snapshot.nodes.find((node) => node.label === "Edge.favorite")!;
+  assert.ok(snapshot.edges.some((edge) => edge.from === connection.id && edge.to === favorite.id));
 });

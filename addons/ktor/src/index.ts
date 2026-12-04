@@ -121,6 +121,7 @@ export function ktorRules(c: KotlinContext): KotlinRule {
   const applicationReceiver = "io.ktor.server.application.Application";
   const called = new Set([...callsFrom.values()].flat().map((call) => call.target));
   const reachedBy = new Map<string, Set<string>>();
+  const modules: EvidenceDeclaration[] = [];
   for (const module of c.declarations.values()) {
     if (
       module.receiver !== applicationReceiver ||
@@ -128,6 +129,7 @@ export function ktorRules(c: KotlinContext): KotlinRule {
       !c.captured(module.file)
     )
       continue;
+    modules.push(module);
     const pending = [module.id];
     const seen = new Set(pending);
     while (pending.length) {
@@ -268,6 +270,26 @@ export function ktorRules(c: KotlinContext): KotlinRule {
      * Propagate path prefixes through route-registering functions and register each route.
      */
     finish() {
+      // The server loads its application modules by name from its configuration, or an
+      // embedded server runs them, so nothing in the sources calls them.
+      for (const module of modules) {
+        const node = c.node(module.id);
+        if (!node) continue;
+        const at = c.location(module);
+        const entry = c.addNode("entrypoint", `${module.name} (Ktor application module)`, at, {
+          runtime: "server",
+          properties: { entrypoint: "ktor-application-module" },
+        });
+        c.addEdge(entry, node, at, "call", "resolved", "ktor-application-module");
+      }
+      // Installing a plugin runs the configuration lambda given to `install`.
+      for (const call of [...applicationInstalls, ...[...installs.values()].flat()]) {
+        const configure = c.lambdas(call).find((lambda) => lambda.parameter === "configure");
+        const node = configure && c.node(configure.id);
+        const owner = c.owner(call.from);
+        if (node && owner && owner !== node)
+          c.addEdge(owner, node, c.location(call), "call", "resolved", "ktor-plugin-configure");
+      }
       /**
        * Prefix and installed plugins that apply to routes registered in one declaration.
        */
