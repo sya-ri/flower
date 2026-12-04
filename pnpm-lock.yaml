@@ -404,6 +404,15 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
+  addons/koin:
+    dependencies:
+      '@flower-code-analysis/kotlin':
+        specifier: workspace:*
+        version: link:../kotlin
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
   addons/komapper:
     dependencies:
       '@flower-code-analysis/kotlin':
