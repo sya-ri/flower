@@ -68,6 +68,7 @@ export function reachability(snapshot: Snapshot) {
       !node.properties?.compilerGenerated &&
       !node.properties?.generatedSource &&
       !node.properties?.libraryOverride &&
+      !node.properties?.libraryImplementation &&
       !node.properties?.runsWithConstruction,
   );
   const unreferenced = functions

@@ -502,6 +502,32 @@ export function createKotlinAdapter(
           for (const constructor of declarations.values())
             if (constructor.kind === "constructor" && constructor.owner === declaration.owner)
               callers.add(constructor.id);
+      // So does the constructor of a class with functions a library calls, which constructing the
+      // class reaches, whether the sources or a container such as Koin construct it.
+      const called = new Set(
+        [...declarations.values()]
+          .filter(
+            (declaration) =>
+              declaration.owner &&
+              declaration.overrides?.some(
+                (overridden) =>
+                  !declarations.has(overridden) && !overridden.startsWith("kotlin.Any."),
+              ),
+          )
+          .map((declaration) => declaration.owner!),
+      );
+      /**
+       * Whether a class or one of its source superclasses declares a function a library calls.
+       */
+      const exposes = (type: string, seen = new Set<string>()): boolean =>
+        !seen.has(type) &&
+        (called.has(type) ||
+          (classes.get(type)?.supertypes ?? []).some((supertype) =>
+            exposes(supertype, seen.add(type)),
+          ));
+      for (const constructor of declarations.values())
+        if (constructor.kind === "constructor" && constructor.owner && exposes(constructor.owner))
+          callers.add(constructor.id);
       // A call inside a lambda is a call of the declaration holding the lambda, as for an
       // initializer whose value is a lambda. Holders added here are visited too.
       for (const from of callers) {
@@ -550,6 +576,13 @@ export function createKotlinAdapter(
               declaration.overriddenProperties?.some((overridden) => !properties.has(overridden))
                 ? { libraryOverride: true }
                 : {}),
+              // Code outside the sources, such as generated code, a service loader, or a container,
+              // may construct a class that a library calls through.
+              ...(declaration.kind === "constructor" &&
+              declaration.owner &&
+              exposes(declaration.owner)
+                ? { libraryImplementation: true }
+                : {}),
             },
           },
         );
@@ -590,6 +623,22 @@ export function createKotlinAdapter(
           if (from)
             context.addEdge(from, node, location(block), "call", "resolved", "kotlin-init-block");
         }
+      }
+
+      // Constructing a class, or using an object, hands the instance to whatever library it is
+      // given to, which calls the functions the class overrides.
+      for (const constructor of declarations.values()) {
+        const node = constructor.kind === "constructor" && byDeclaration.get(constructor.id);
+        if (!node || !constructor.owner) continue;
+        for (const method of context.callbacks(constructor.owner))
+          context.addEdge(
+            node,
+            method,
+            location(constructor),
+            "callback",
+            "inferred",
+            "kotlin-library-callback",
+          );
       }
 
       const libraries = new Map<string, GraphNode>();
@@ -638,23 +687,6 @@ export function createKotlinAdapter(
         if (!owner) continue;
         const invocation = invocationOf(call, owner);
         current = invocation && { at: location(call), invocation };
-        // Constructing a class, or using an object, hands the instance to whatever library it is
-        // given to, which calls the methods the class overrides.
-        const constructed =
-          call.kind === "constructor" || call.kind === "reference"
-            ? declarations.get(call.target)
-            : undefined;
-        if (constructed?.kind === "constructor" && constructed.owner)
-          for (const method of context.callbacks(constructed.owner))
-            if (method !== owner)
-              context.addEdge(
-                owner,
-                method,
-                location(call),
-                "callback",
-                "inferred",
-                "kotlin-library-callback",
-              );
         if (active.some((rule) => rule.call?.(call, owner) === true)) continue;
         const at = location(call);
         const target = byDeclaration.get(call.target);

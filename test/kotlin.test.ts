@@ -2962,3 +2962,72 @@ test("Ktor client requests supply their query parameters, body members, and path
   assert.deepEqual(names(endpoint.uncertainInputs), ["header:X-App"]);
   assert.deepEqual(endpoint.undeclaredInputs, []);
 });
+
+test("A class a container builds reaches the functions a library calls on it", async (t) => {
+  const sources = {
+    "src/Hook.kt":
+      'package example\n@Single class Hook : Library.Callback { override fun check() = connect() }\nfun connect() = "c"\n',
+  };
+  const root = await sourceWorkspace(sources);
+  const module = evidence(
+    sources,
+    [
+      {
+        id: "example.Hook.<init>()",
+        name: "<init>",
+        kind: "constructor",
+        owner: "example.Hook",
+        file: "src/Hook.kt",
+        line: 2,
+      },
+      {
+        id: "example.Hook.check()",
+        name: "check",
+        kind: "function",
+        owner: "example.Hook",
+        overrides: ["vendor.Library.Callback.check()"],
+        file: "src/Hook.kt",
+        line: 2,
+        column: 42,
+      },
+      { id: "example.connect()", name: "connect", kind: "function", file: "src/Hook.kt", line: 3 },
+    ],
+    [
+      {
+        from: "example.Hook.check()",
+        target: "example.connect()",
+        name: "example.connect",
+        package: "example",
+        kind: "call",
+        file: "src/Hook.kt",
+        line: 2,
+        column: 63,
+      },
+    ],
+    [
+      {
+        id: "example.Hook",
+        name: "Hook",
+        kind: "CLASS",
+        file: "src/Hook.kt",
+        line: 2,
+        supertypes: ["vendor.Library.Callback"],
+        annotations: [{ type: "org.koin.core.annotation.Single", arguments: {} }],
+      },
+    ],
+  );
+  const directory = await writeEvidence(root, module);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [createKotlinAdapter([{ root: ".", directory }], [koinRules])],
+    resolvers: [],
+  });
+  const entry = snapshot.nodes.find((node) => node.label === "Koin definitions")!;
+  const reached = trace(snapshot, entry.id, "down").nodes;
+  // The constructor calls nothing, but Koin builds the class, and the library calls `check`.
+  assert.ok(snapshot.nodes.some((node) => node.label === "Hook.check" && reached.has(node.id)));
+  assert.ok(snapshot.nodes.some((node) => node.label === "connect" && reached.has(node.id)));
+});
