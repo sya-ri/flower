@@ -51,3 +51,26 @@ test("inspection separates source references from protocol calls across deployed
   assert.equal(result.codeDependencies.find((row) => row.to === "remote")?.references, 1);
   assert.equal(result.codeDependencies.find((row) => row.to === "library")?.references, 1);
 });
+
+test("an external system that several projects call adds no dependency between them", () => {
+  const snapshot = fixture();
+  snapshot.projects.push({ id: "other", name: "other", root: "other" });
+  snapshot.nodes.push({
+    ...snapshot.nodes[1],
+    id: "external:storage",
+    kind: "external",
+    label: "storage",
+    // The analyzer records the project of the first caller it saw on the shared node.
+    projectId: "other",
+  });
+  snapshot.edges.push({
+    ...snapshot.edges[0],
+    id: "storage-call",
+    to: "external:storage",
+    kind: "put",
+  });
+  assert.equal(
+    inspect(snapshot).codeDependencies.find((row) => row.to === "other"),
+    undefined,
+  );
+});
