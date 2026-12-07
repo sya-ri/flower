@@ -572,9 +572,13 @@ class _Visitor extends GeneralizingAstVisitor<void> {
         if (id == null) break;
         final receiver = receivers[node];
         // A closure runs under the guards where it is passed, and for each element when the call
-        // receiving it iterates.
+        // receiving it iterates. One passed to a constructor is a callback the new object keeps
+        // and runs later, so the guards around its registration do not hold when it runs.
+        final callback =
+            receiver != null &&
+            recorder.calls[receiver.$1]['kind'] == 'constructor';
         final conditions = [
-          ...guards,
+          if (!callback) ...guards,
           if (receiver != null) ?loops[receiver.$1],
         ];
         recorder.declarations.add({

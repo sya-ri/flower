@@ -931,9 +931,11 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
     ].join("\n"),
     "lib/flow.dart": [
       "abstract class Api { Future<int> load(String key); void log(String message); }",
+      "class Button { Button(this.onTap); final void Function() onTap; }",
       "Future<int> flow(Api api, List<String> keys, bool force) async {",
       "  if (keys.isEmpty) return 0;",
       "  for (final key in keys) api.log(key);",
+      "  for (final key in keys) Button(() => api.log('tap'));",
       "  keys.forEach((key) { if (force) api.log('each'); });",
       "  final first = force ? await api.load('awaited') : 0;",
       "  try { api.log('try'); } catch (e) { api.log('caught'); }",
@@ -995,6 +997,8 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
     ["after-exit", "loop"],
   );
   assert.deepEqual(guards(flow("each")), [["then", "force"]]);
+  // A callback a constructor keeps runs later, outside the loop that registers it.
+  assert.deepEqual(guards(flow("tap")), []);
   assert.equal(flow("awaited").completion, "awaited");
   assert.deepEqual(guards(flow("awaited")), [exit, ["then", "force"]]);
   assert.deepEqual(guards(flow("try")), [exit]);
