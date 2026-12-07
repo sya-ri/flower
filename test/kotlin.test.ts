@@ -2116,6 +2116,14 @@ fun sync(store: Store, keys: List<String>, force: Boolean): String? {
 data class Entry(val key: String, val note: String?)
 fun build(block: () -> Unit) = block()
 fun first(store: Store) = store.read("returned")
+fun checked(store: Store, key: String?, allowed: Boolean): String? {
+ if (!allowed) return null
+ val present = key ?: return null
+ require(present.isNotEmpty())
+ present.toIntOrNull()?.let { return it.toString() }
+ if (present == "x") store.write("branch") else store.write("both")
+ return store.read("checked")
+}
 `,
   });
   const output = join(root, "evidence");
@@ -2170,6 +2178,24 @@ fun first(store: Store) = store.read("returned")
   assert.deepEqual(branches(store("try")), []);
   assert.deepEqual(branches(store("catch")), ["catch"]);
   assert.equal(store("returned").completion, "returned");
+  // Statements after an early exit run only when the block was not left.
+  assert.deepEqual(
+    store("checked").conditions?.map((item) => [item.branch, item.expression]),
+    [
+      ["after-exit", "!allowed"],
+      ["after-exit", "key"],
+      ["after-exit", "present.isNotEmpty()"],
+      ["after-exit", "present.toIntOrNull()"],
+    ],
+  );
+  // An `if` whose branches both continue does not guard what follows.
+  assert.deepEqual(branches(store("both")), [
+    "after-exit",
+    "after-exit",
+    "after-exit",
+    "after-exit",
+    "else",
+  ]);
   // A lambda that `map` runs for each element is passed under a loop; one run once is not.
   const each = module.calls.find(
     (call) =>

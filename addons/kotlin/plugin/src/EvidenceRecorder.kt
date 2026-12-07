@@ -1,6 +1,7 @@
 package dev.flower.kotlin
 
 import org.jetbrains.kotlin.ir.IrElement
+import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.declarations.IrAnonymousInitializer
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrConstructor
@@ -17,8 +18,10 @@ import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrTypeParameter
 import org.jetbrains.kotlin.ir.declarations.IrValueParameter
+import org.jetbrains.kotlin.ir.declarations.IrVariable
 import org.jetbrains.kotlin.ir.expressions.IrBlock
 import org.jetbrains.kotlin.ir.expressions.IrBlockBody
+import org.jetbrains.kotlin.ir.expressions.IrBreakContinue
 import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrClassReference
 import org.jetbrains.kotlin.ir.expressions.IrConst
@@ -39,6 +42,7 @@ import org.jetbrains.kotlin.ir.expressions.IrReturn
 import org.jetbrains.kotlin.ir.expressions.IrRichFunctionReference
 import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
 import org.jetbrains.kotlin.ir.expressions.IrStringConcatenation
+import org.jetbrains.kotlin.ir.expressions.IrThrow
 import org.jetbrains.kotlin.ir.expressions.IrTry
 import org.jetbrains.kotlin.ir.expressions.IrTypeOperator
 import org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall
@@ -48,6 +52,7 @@ import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.IrTypeProjection
 import org.jetbrains.kotlin.ir.types.classFqName
+import org.jetbrains.kotlin.ir.types.isNothing
 import org.jetbrains.kotlin.ir.types.isUnit
 import org.jetbrains.kotlin.ir.util.kotlinFqName
 import org.jetbrains.kotlin.ir.util.primaryConstructor
@@ -385,14 +390,95 @@ class EvidenceRecorder(
             // A block of type Unit, such as a loop body, has no value to use.
             if (value != null && !handling.containsKey(unwrapped(value)))
                 (handling[expression] ?: "discarded".takeIf { expression.type.isUnit() })?.let { handling[unwrapped(value)] = it }
-            expression.acceptChildrenVoid(this)
+            visitStatements(expression.statements)
         }
 
         override fun visitBlockBody(body: IrBlockBody) {
             for (statement in body.statements)
                 if (statement is IrExpression) handling.putIfAbsent(unwrapped(statement), "discarded")
-            body.acceptChildrenVoid(this)
+            visitStatements(body.statements)
         }
+
+        /**
+         * Visit a block's statements in order. A statement that leaves the block when a test holds,
+         * such as `if (test) return`, `value ?: return`, or `require(test)`, guards the statements
+         * after it with an `after-exit` guard, since they run only when the block was not left.
+         */
+        private fun visitStatements(statements: List<IrStatement>) {
+            val outer = guards
+            try {
+                for (statement in statements) {
+                    statement.acceptVoid(this)
+                    if (!synthetic) earlyExit(statement)?.let { guards = guards + it }
+                }
+            } finally {
+                guards = outer
+            }
+        }
+
+        /**
+         * The `after-exit` guard a statement adds when it leaves the block on a test: an `if` with
+         * one tested branch that exits and an `else` that does not, an elvis whose right side exits,
+         * a safe call of a scope function whose lambda exits, or a precondition call. The guard's
+         * text is the test, or the value tested for null.
+         */
+        private fun earlyExit(statement: IrStatement): Json.Obj? {
+            val value =
+                when (statement) {
+                    is IrVariable -> statement.initializer
+                    is IrExpression -> statement
+                    else -> null
+                } ?: return null
+            // A statement whose value is unused is converted to Unit around the expression.
+            var expression = value
+            while (expression is IrTypeOperatorCall) expression = expression.argument
+            if (expression is IrWhen && expression.origin == IrStatementOrigin.IF) {
+                val tested = expression.branches.filter { it !is IrElseBranch }
+                val otherwise = expression.branches.firstOrNull { it is IrElseBranch }
+                if (tested.size != 1 || !exits(tested[0].result) || exits(otherwise?.result)) return null
+                return guard(tested[0].condition, "after-exit", true)
+            }
+            // `value?.let { …; return }` leaves when the value is not null.
+            if (expression is IrBlock && expression.origin == IrStatementOrigin.SAFE_CALL) {
+                val subject = (expression.statements.firstOrNull() as? IrVariable)?.initializer ?: return null
+                val choice = expression.statements.filterIsInstance<IrWhen>().firstOrNull() ?: return null
+                val call = choice.branches.lastOrNull()?.result?.let(::unwrapped) as? IrCall ?: return null
+                if (resolved(call.symbol.owner).kotlinFqName.asString() !in SCOPE_FUNCTIONS) return null
+                val block = call.arguments.firstNotNullOfOrNull { it?.let(::lambdaOf) } ?: return null
+                val last = (block.body as? IrBlockBody)?.statements?.lastOrNull() ?: return null
+                val leaves =
+                    if (last is IrReturn && last.returnTargetSymbol == block.symbol) exits(last.value) else exits(last)
+                return if (leaves) guard(subject, "after-exit", true) else null
+            }
+            if (expression is IrBlock && expression.origin == IrStatementOrigin.ELVIS) {
+                val subject = (expression.statements.firstOrNull() as? IrVariable)?.initializer ?: return null
+                val choice = expression.statements.filterIsInstance<IrWhen>().firstOrNull() ?: return null
+                if (!exits(choice.branches.firstOrNull()?.result)) return null
+                return guard(subject, "after-exit", true)
+            }
+            if (expression is IrCall) {
+                val target = resolved(expression.symbol.owner)
+                if (target.kotlinFqName.asString() !in PRECONDITIONS) return null
+                val index = target.parameters.indexOfFirst { it.kind == IrParameterKind.Regular }
+                val test = expression.arguments.getOrNull(index) ?: return null
+                return guard(test, "after-exit", true)
+            }
+            return null
+        }
+
+        /**
+         * Whether evaluating an element always leaves the enclosing block: a `return`, `throw`,
+         * `break`, or `continue`, a call that never returns such as `error(…)` or a raise, or a
+         * block ending in one.
+         */
+        private fun exits(element: IrElement?): Boolean =
+            when (element) {
+                is IrReturn, is IrThrow, is IrBreakContinue -> true
+                is IrContainerExpression -> exits(element.statements.lastOrNull())
+                is IrTypeOperatorCall -> exits(element.argument)
+                is IrExpression -> element.type.isNothing()
+                else -> false
+            }
 
         override fun visitReturn(expression: IrReturn) {
             handling[unwrapped(expression.value)] = "returned"
@@ -797,6 +883,23 @@ class EvidenceRecorder(
             "calls" to calls,
         ).toString()
 }
+
+/**
+ * Functions that return only when their first value argument holds, or is not null, and otherwise
+ * throw or raise: the standard library's preconditions and Arrow's `Raise` checks.
+ */
+private val PRECONDITIONS =
+    setOf(
+        "kotlin.require",
+        "kotlin.check",
+        "kotlin.requireNotNull",
+        "kotlin.checkNotNull",
+        "arrow.core.raise.ensure",
+        "arrow.core.raise.ensureNotNull",
+    )
+
+/** Scope functions that run their lambda once on the value they are called on. */
+private val SCOPE_FUNCTIONS = setOf("kotlin.let", "kotlin.run", "kotlin.also", "kotlin.apply")
 
 /** Longest guard text kept, as the TypeScript analyzer keeps it. */
 private const val CONDITION_LENGTH = 160
