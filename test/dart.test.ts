@@ -967,6 +967,8 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
     "lib/flow.dart": [
       "abstract class Api { Future<int> load(String key); void log(String message); }",
       "class Button { Button(this.onTap); final void Function() onTap; }",
+      "enum Mode { quick('q'), full('f'); const Mode(this.code); final String code; }",
+      "String quickCode() => Mode.quick.code;",
       "Future<int> flow(Api api, List<String> keys, bool force) async {",
       "  if (keys.isEmpty) return 0;",
       "  for (final key in keys) api.log(key);",
@@ -1047,6 +1049,26 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
   assert.deepEqual(guards(flow("other")), [exit, ["default", undefined]]);
   assert.equal(flow("dropped").completion, "discarded");
   assert.equal(flow("last").completion, "returned");
+  // An enum value is an initializer calling the enum's constructor, and `values` reads each value.
+  const modes = "package:sample/flow.dart#Mode";
+  const quick = recorded.declarations.find((item) => item.id === `init:${modes}.quick`)!;
+  assert.equal(quick.kind, "initializer");
+  assert.equal(quick.property, `get:${modes}.quick`);
+  assert.ok(
+    recorded.calls.some(
+      (call) =>
+        call.from === quick.id && call.kind === "constructor" && call.target === `new:${modes}.new`,
+    ),
+  );
+  assert.deepEqual(
+    recorded.calls
+      .filter((call) => call.from === `init:${modes}.values`)
+      .map((call) => [call.kind, call.target]),
+    [
+      ["get", `get:${modes}.quick`],
+      ["get", `get:${modes}.full`],
+    ],
+  );
   const each = recorded.calls.find((call) => call.name === "each")!;
   assert.equal(each.arguments?.[1]?.closure, true);
   const closure = recorded.declarations.find(

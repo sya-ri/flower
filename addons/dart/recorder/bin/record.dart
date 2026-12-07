@@ -595,6 +595,8 @@ class _Visitor extends GeneralizingAstVisitor<void> {
       case VariableDeclaration(:final initializer?, :final declaredFragment?)
           when declaredFragment.element is LocalVariableElement && node.isFinal:
         localInitializers[declaredFragment.element] = initializer;
+      case EnumConstantDeclaration(:final declaredFragment?):
+        return enumConstant(node, declaredFragment.element);
       case Declaration():
         if (declaration(node) case final id?) {
           stack.add(id);
@@ -637,6 +639,61 @@ class _Visitor extends GeneralizingAstVisitor<void> {
         if (branches(node)) return;
     }
     node.visitChildren(this);
+  }
+
+  /// Initializers of enums' `values`, by the enum, which read each of its values.
+  final enumValues = <Element, String>{};
+
+  /// An enum value is a static field whose initializer calls the enum's constructor with the
+  /// arguments written after its name, as `information('information')` does, when the value is
+  /// first read. Reading the enum's `values` reads every value.
+  void enumConstant(EnumConstantDeclaration node, FieldElement field) {
+    final owner = field.enclosingElement;
+    final id = 'init:${identity(owner) ?? ''}.${field.name ?? ''}';
+    final offset = node.name.offset;
+    recorder.declarations.add({
+      'id': id,
+      'name': field.name ?? '',
+      'kind': 'initializer',
+      'owner': identity(owner),
+      'property': identity(field.getter),
+      'static': true,
+      'returns': type(field.type),
+      'annotations': annotations(field),
+      ...span(node, offset),
+    });
+    final outer = guards;
+    guards = [];
+    stack.add(id);
+    call(
+      node,
+      node.constructorElement,
+      'constructor',
+      node.arguments?.argumentList,
+      offset,
+    );
+    node.visitChildren(this);
+    stack.removeLast();
+    final values = enumValues.putIfAbsent(owner, () {
+      final getter = owner is InterfaceElement
+          ? owner.getField('values')?.getter
+          : null;
+      final valuesId = 'init:${identity(owner) ?? ''}.values';
+      recorder.declarations.add({
+        'id': valuesId,
+        'name': 'values',
+        'kind': 'initializer',
+        'owner': identity(owner),
+        'property': identity(getter),
+        'static': true,
+        ...span(node.parent ?? node, owner.firstFragment.nameOffset),
+      });
+      return valuesId;
+    });
+    stack.add(values);
+    call(node, field.getter, 'get', null, offset);
+    stack.removeLast();
+    guards = outer;
   }
 
   /// A constructor that writes no `super(…)` or `this(…)` initializer still calls its superclass's
