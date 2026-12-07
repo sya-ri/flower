@@ -454,6 +454,7 @@ export function createDartAdapter(
             dartIdentity: declaration.id,
             ...(declaration.abstract ? { abstract: true } : {}),
             ...(generated.has(declaration.file) ? { generatedSource: true } : {}),
+            ...(declaration.generated ? { compilerGenerated: true } : {}),
             // A library calls what overrides its members, through the type it declares.
             ...(declaration.overrides?.some((overridden) => !declarations.has(overridden))
               ? { libraryOverride: true }

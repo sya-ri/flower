@@ -1060,6 +1060,10 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
         call.from === quick.id && call.kind === "constructor" && call.target === `new:${modes}.new`,
     ),
   );
+  assert.equal(
+    recorded.declarations.find((item) => item.id === `init:${modes}.values`)?.generated,
+    true,
+  );
   assert.deepEqual(
     recorded.calls
       .filter((call) => call.from === `init:${modes}.values`)

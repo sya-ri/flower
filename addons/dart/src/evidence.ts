@@ -189,6 +189,11 @@ export interface DartDeclaration extends DartSpan {
    * Evaluated value of a constant variable.
    */
   constant?: DartConstant;
+  /**
+   * Whether the language provides the declaration rather than the source, as it does an enum's
+   * `values`.
+   */
+  generated?: boolean;
 }
 
 /**

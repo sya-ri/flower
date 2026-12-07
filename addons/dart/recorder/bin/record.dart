@@ -683,6 +683,7 @@ class _Visitor extends GeneralizingAstVisitor<void> {
         'id': valuesId,
         'name': 'values',
         'kind': 'initializer',
+        'generated': true,
         'owner': identity(owner),
         'property': identity(getter),
         'static': true,
