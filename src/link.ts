@@ -1,4 +1,4 @@
-import { edgeId, type GraphNode, type Snapshot } from "./model.ts";
+import { edgeId, type GraphNode, type Snapshot, type SuppliedInputs } from "./model.ts";
 import type { BoundaryRequest } from "./analysis-types.ts";
 import { isMissingApiDefinition } from "./graph.ts";
 
@@ -179,7 +179,9 @@ export function linkRequests(
         confidence: candidates.has(target) ? ("candidate" as const) : ("inferred" as const),
         evidence: [request.evidence, resolution.evidence].filter(Boolean).join(" · "),
         invocation: request.invocation,
-        ...(request.supplied ? { supplied: request.supplied } : {}),
+        ...(request.supplied
+          ? { supplied: withAddressPath(request.supplied, request.address, byId.get(target)!) }
+          : {}),
         file: request.file,
         line: request.line,
         column: request.column,
@@ -189,4 +191,36 @@ export function linkRequests(
       snapshot.edges.push({ id: edgeId(edge), ...edge });
     }
   }
+}
+
+/**
+ * Add the path parameters a request's address fills. A request that reached a route with a value in
+ * one of its templated segments, such as the `{param}` a string template leaves, supplied that
+ * parameter; a segment that keeps the route's own `{name}` template, as a client filling it from
+ * separate parameters writes it, does not. Routes with catch-all segments are left as they are.
+ */
+function withAddressPath(
+  supplied: SuppliedInputs,
+  address: string,
+  target: GraphNode,
+): SuppliedInputs {
+  const endpoint = target.endpoint;
+  if (endpoint?.protocol !== "http" || !endpoint.path) return supplied;
+  const route = endpoint.path.split("/").filter(Boolean);
+  if (route.some((segment) => /\{[^}]*[*+]\}/.test(segment))) return supplied;
+  const sent = address
+    .replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+|^\{origin\}/i, "")
+    .split(/[?#]/)[0]
+    .split("/")
+    .filter(Boolean);
+  if (sent.length < route.length) return supplied;
+  const aligned = sent.slice(sent.length - route.length);
+  const known = new Set(supplied.inputs.map((input) => `${input.location}:${input.name}`));
+  const filled = route.flatMap((segment, index) => {
+    const name = /^\{([^}]+)\}$/.exec(segment)?.[1];
+    return name && aligned[index] !== segment && !known.has(`path:${name}`)
+      ? [{ location: "path", name }]
+      : [];
+  });
+  return filled.length ? { ...supplied, inputs: [...supplied.inputs, ...filled] } : supplied;
 }

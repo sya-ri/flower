@@ -96,6 +96,10 @@ export interface EvidenceProperty {
    * Qualified names of the properties it overrides.
    */
   overrides?: string[];
+  /**
+   * Annotations on the property, such as a serial name.
+   */
+  annotations?: EvidenceAnnotation[];
 }
 
 /**

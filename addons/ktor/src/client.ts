@@ -5,6 +5,7 @@ import type {
   KotlinContext,
   KotlinRule,
 } from "@flower-code-analysis/kotlin";
+import type { OpaqueInputs, ProtocolInput, SuppliedInputs } from "flower-code-analysis";
 
 /**
  * Request functions of the Ktor client, by qualified name.
@@ -29,6 +30,25 @@ const verbs = new Map(
  * Functions whose method the request builder sets.
  */
 const generic = new Set([`${request}.request`, `${request}.prepareRequest`]);
+
+/**
+ * Request builder functions that supply an input, by qualified name, with the input's carrier.
+ */
+const builderInputs = new Map([
+  [`${request}.parameter`, "query"],
+  [`${request}.header`, "header"],
+]);
+
+/**
+ * How deep body members are followed into the classes of their properties.
+ */
+const bodyDepth = 5;
+
+/**
+ * Collections whose elements a serialized body member holds.
+ */
+const collections =
+  /^kotlin\.collections\.(?:List|MutableList|Set|MutableSet|Collection|Iterable)<(.+)>$/;
 
 /**
  * Most addresses one request may produce; more choices are not worth listing.
@@ -71,6 +91,10 @@ interface Sent {
    * source is not captured.
    */
   operation?: string;
+  /**
+   * Query parameters and body members the request builder supplies.
+   */
+  supplied: SuppliedInputs;
 }
 
 /**
@@ -241,6 +265,91 @@ export function ktorClientRules(c: KotlinContext, options?: unknown): KotlinRule
     return undefined;
   };
 
+  // Source subtypes of each class, for the variants a sealed type sends.
+  const subtypes = new Map<string, string[]>();
+  for (const type of c.classes.values())
+    for (const supertype of type.supertypes ?? [])
+      subtypes.set(supertype, [...(subtypes.get(supertype) ?? []), type.id]);
+
+  /**
+   * The members a serializable class sends as a body, under their serial names, following
+   * properties whose classes are serializable too. A sealed type sends the members of any of its
+   * serializable subtypes. A member whose class has no generated serializer, such as a JSON
+   * element, has members that are not known.
+   */
+  const members = (
+    type: string,
+    prefix: string,
+    depth: number,
+    seen: Set<string>,
+    supplied: SuppliedInputs,
+  ): boolean => {
+    if (depth > bodyDepth || seen.has(type)) return false;
+    if (!c.classes.has(`${type}.$serializer`)) {
+      let sent = false;
+      for (const variant of subtypes.get(type) ?? [])
+        sent = members(variant, prefix, depth + 1, new Set([...seen, type]), supplied) || sent;
+      return sent;
+    }
+    for (const property of c.classes.get(type)?.properties ?? []) {
+      const serial = property.annotations?.find(
+        (annotation) => annotation.type === "kotlinx.serialization.SerialName",
+      )?.arguments.value;
+      if (
+        property.annotations?.some(
+          (annotation) => annotation.type === "kotlinx.serialization.Transient",
+        )
+      )
+        continue;
+      const name = `${prefix}${typeof serial === "string" ? serial : property.name}`;
+      supplied.inputs.push({ location: "body", name });
+      const declared = (property.type ?? "").replace(/\?$/, "");
+      const element = collections.exec(declared)?.[1].replace(/\?$/, "") ?? declared;
+      if (/^(?:kotlin|java)\./.test(element) && !element.startsWith("kotlinx.serialization.json"))
+        continue;
+      if (!members(element, `${name}.`, depth + 1, new Set([...seen, type]), supplied))
+        supplied.opaque.push({ location: "body", name });
+    }
+    return true;
+  };
+
+  /**
+   * The query parameters, headers, and body members a request builder supplies. Other headers stay
+   * unknown: client plugins and default requests configured elsewhere add them to every request. A
+   * builder handed in from elsewhere leaves every carrier unknown.
+   */
+  const suppliedBy = (call: EvidenceCall, builder: EvidenceCall[]): SuppliedInputs => {
+    const inputs: ProtocolInput[] = [];
+    const opaque: OpaqueInputs[] = [{ location: "header" }];
+    const supplied = { inputs, opaque };
+    const passed = call.arguments?.some(
+      (argument) => argument.type.startsWith("kotlin.Function") && !argument.lambda,
+    );
+    if (passed) {
+      opaque.push({ location: "query" }, { location: "body" }, { location: "cookie" });
+      return supplied;
+    }
+    for (const item of builder) {
+      const location = builderInputs.get(item.name);
+      if (location) {
+        const key = item.arguments?.find((argument) => argument.name === "key");
+        if (typeof key?.value === "string") inputs.push({ location, name: key.value });
+        else opaque.push({ location });
+      } else if (item.name === `${request}.setBody`) {
+        const type = item.typeArguments?.[0];
+        if (!type || !members(type, "", 0, new Set(), supplied)) opaque.push({ location: "body" });
+      }
+    }
+    return {
+      inputs: [
+        ...new Map(inputs.map((input) => [`${input.location}:${input.name}`, input])).values(),
+      ],
+      opaque: [
+        ...new Map(opaque.map((scope) => [`${scope.location}:${scope.name}`, scope])).values(),
+      ],
+    };
+  };
+
   /**
    * The method and addresses a Ktor client request call sends, or nothing for other calls.
    */
@@ -260,6 +369,7 @@ export function ktorClientRules(c: KotlinContext, options?: unknown): KotlinRule
     return {
       method: method === "UNKNOWN" ? (builderMethod(builder) ?? method) : method,
       addresses: [...new Set(found.length ? found : ["{param}"])].map(originless),
+      supplied: suppliedBy(call, builder),
     };
   };
 
@@ -305,7 +415,7 @@ export function ktorClientRules(c: KotlinContext, options?: unknown): KotlinRule
           c.addEdge(owner, target, at, method, "inferred", "ktor-client-runtime-destination");
         return true;
       }
-      for (const { method, addresses, operation: named } of found)
+      for (const { method, addresses, operation: named, supplied } of found)
         for (const address of addresses)
           c.fragment.requests.push({
             from: owner.id,
@@ -315,6 +425,7 @@ export function ktorClientRules(c: KotlinContext, options?: unknown): KotlinRule
             serviceId: owner.serviceId,
             evidence: "ktor-client",
             ...(named ? { logicalOperation: named } : {}),
+            supplied,
             ...at,
           });
       return true;

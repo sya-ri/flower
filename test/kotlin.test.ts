@@ -8,6 +8,8 @@ import { join, resolve } from "node:path";
 import { sourceWorkspace } from "./helpers.ts";
 import { analyze } from "../src/analyze.ts";
 import { trace } from "../src/graph.ts";
+import { contractCoverage } from "../src/contracts.ts";
+import type { ProtocolInput } from "../src/model.ts";
 import { createHttpResolver, httpResolver } from "../addons/http/src/index.ts";
 import { openapiAdapter } from "../addons/openapi/src/index.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
@@ -2669,4 +2671,268 @@ test("A library call naming a serializable class as a type argument reaches its 
     ],
     [31],
   );
+});
+
+test("Ktor client requests supply their query parameters, body members, and path segments to contract checks", async (t) => {
+  const kotlin = {
+    "src/Order.kt":
+      "package example\nsuspend fun order(api: OrdersApi, shop: String, body: OrderBody) = api.createOrder(shop, body)\n",
+  };
+  const root = await sourceWorkspace({
+    ...Object.fromEntries(Object.entries(kotlin).map(([path, text]) => [`client/${path}`, text])),
+    "api/openapi.yaml": [
+      "openapi: 3.1.0",
+      "info: { title: orders, version: '1' }",
+      "paths:",
+      "  /shops/{shop_code}/orders:",
+      "    post:",
+      "      operationId: createOrder",
+      "      parameters:",
+      "        - { name: shop_code, in: path, required: true, schema: { type: string } }",
+      "        - { name: dry, in: query, schema: { type: boolean } }",
+      "        - { name: lang, in: query, required: true, schema: { type: string } }",
+      "        - { name: X-App, in: header, required: true, schema: { type: string } }",
+      "      requestBody:",
+      "        required: true",
+      "        content:",
+      "          application/json:",
+      "            schema:",
+      "              type: object",
+      "              required: [order_no, amount]",
+      "              properties:",
+      "                order_no: { type: string }",
+      "                amount: { type: integer }",
+      "                items:",
+      "                  type: array",
+      "                  items: { type: object, properties: { code: { type: string } } }",
+      "                note: { type: object }",
+      "                choice:",
+      "                  type: object",
+      "                  required: [value]",
+      "                  properties: { value: { type: string } }",
+      "",
+    ].join("\n"),
+  });
+  const request = "io.ktor.client.request";
+  const api = "example.OrdersApi.createOrder(kotlin.String,example.OrderBody)";
+  const builder = `${api}$lambda@90`;
+  const generated = "build/generated/OrdersApi.kt";
+  const module = evidence(
+    kotlin,
+    [
+      {
+        id: "example.order(OrdersApi,kotlin.String,OrderBody)",
+        name: "order",
+        kind: "function",
+        file: "src/Order.kt",
+        line: 2,
+      },
+      {
+        id: api,
+        name: "createOrder",
+        kind: "function",
+        owner: "example.OrdersApi",
+        file: generated,
+        line: 5,
+      },
+      {
+        id: builder,
+        name: "<anonymous>",
+        kind: "lambda",
+        parent: api,
+        call: 1,
+        parameter: "block",
+        file: generated,
+        line: 6,
+      },
+    ],
+    [
+      {
+        from: "example.order(OrdersApi,kotlin.String,OrderBody)",
+        target: api,
+        name: "example.OrdersApi.createOrder",
+        owner: "example.OrdersApi",
+        package: "example",
+        kind: "call",
+        targetFile: generated,
+        arguments: [
+          { name: "shopCode", kind: "Regular", type: "kotlin.String", parameter: "shop" },
+        ],
+        file: "src/Order.kt",
+        line: 2,
+        column: 70,
+      },
+      {
+        from: api,
+        target: `${request}.post(HttpClient,kotlin.String,Function1)`,
+        name: `${request}.post`,
+        package: request,
+        kind: "call",
+        external: true,
+        arguments: [
+          {
+            name: "urlString",
+            kind: "Regular",
+            type: "kotlin.String",
+            template: [
+              { dynamic: true },
+              { text: "/shops/" },
+              { parameter: "shopCode" },
+              { text: "/orders" },
+            ],
+          },
+          { name: "block", kind: "Regular", type: "kotlin.Function1", lambda: true },
+        ],
+        file: generated,
+        line: 6,
+        column: 5,
+      },
+      {
+        from: builder,
+        target: `${request}.parameter(^HttpRequestBuilder,kotlin.String,kotlin.Any)`,
+        name: `${request}.parameter`,
+        package: request,
+        kind: "call",
+        external: true,
+        arguments: [{ name: "key", kind: "Regular", type: "kotlin.String", value: "dry" }],
+        file: generated,
+        line: 7,
+        column: 7,
+      },
+      {
+        from: builder,
+        target: `${request}.setBody(^HttpRequestBuilder,T)`,
+        name: `${request}.setBody`,
+        package: request,
+        kind: "call",
+        external: true,
+        typeArguments: ["example.OrderBody"],
+        file: generated,
+        line: 8,
+        column: 7,
+      },
+    ],
+    [
+      {
+        id: "example.OrderBody",
+        name: "OrderBody",
+        kind: "CLASS",
+        file: generated,
+        line: 20,
+        supertypes: ["kotlin.Any"],
+        annotations: [],
+        properties: [
+          {
+            id: "example.OrderBody.orderNo",
+            name: "orderNo",
+            type: "kotlin.String",
+            annotations: [
+              { type: "kotlinx.serialization.SerialName", arguments: { value: "order_no" } },
+            ],
+          },
+          {
+            id: "example.OrderBody.items",
+            name: "items",
+            type: "kotlin.collections.List<example.OrderItem>?",
+          },
+          {
+            id: "example.OrderBody.note",
+            name: "note",
+            type: "kotlinx.serialization.json.JsonObject?",
+          },
+          // A sealed type has no generated serializer of its own; each variant has one.
+          { id: "example.OrderBody.choice", name: "choice", type: "example.Choice" },
+        ],
+      },
+      {
+        id: "example.OrderBody.$serializer",
+        name: "$serializer",
+        kind: "OBJECT",
+        file: generated,
+        line: 21,
+        supertypes: [],
+        annotations: [],
+      },
+      {
+        id: "example.OrderItem",
+        name: "OrderItem",
+        kind: "CLASS",
+        file: generated,
+        line: 22,
+        supertypes: ["kotlin.Any"],
+        annotations: [],
+        properties: [{ id: "example.OrderItem.code", name: "code", type: "kotlin.String" }],
+      },
+      {
+        id: "example.OrderItem.$serializer",
+        name: "$serializer",
+        kind: "OBJECT",
+        file: generated,
+        line: 23,
+        supertypes: [],
+        annotations: [],
+      },
+      {
+        id: "example.Choice",
+        name: "Choice",
+        kind: "INTERFACE",
+        file: generated,
+        line: 24,
+        supertypes: [],
+        annotations: [],
+      },
+      {
+        id: "example.Choice.Fixed",
+        name: "Fixed",
+        kind: "CLASS",
+        file: generated,
+        line: 25,
+        supertypes: ["example.Choice"],
+        annotations: [],
+        properties: [{ id: "example.Choice.Fixed.value", name: "value", type: "kotlin.String" }],
+      },
+      {
+        id: "example.Choice.Fixed.$serializer",
+        name: "$serializer",
+        kind: "OBJECT",
+        file: generated,
+        line: 26,
+        supertypes: [],
+        annotations: [],
+      },
+    ],
+  );
+  const directory = await writeEvidence(root, module);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createKotlinAdapter([{ root: "client", directory }], [ktorClientRules]),
+      openapiAdapter,
+    ],
+    config: {
+      services: [
+        { root: "client", name: "client" },
+        { root: "api", name: "orders" },
+      ],
+    },
+    resolvers: [httpResolver],
+  });
+  const endpoint = contractCoverage(snapshot).endpoints.find((item) =>
+    item.label.includes("/orders"),
+  )!;
+  assert.equal(endpoint.callers, 1);
+  assert.equal(endpoint.requestsWithoutInputEvidence, 0);
+  /**
+   * Inputs as `location:name`, sorted.
+   */
+  const names = (inputs: ProtocolInput[]) =>
+    inputs.map((input) => `${input.location}:${input.name}`).sort();
+  // The required query parameter and body member the client never sends.
+  assert.deepEqual(names(endpoint.unusedInputs), ["body:amount", "query:lang"]);
+  // Client plugins may add headers to every request, so a header is not known to be missing.
+  assert.deepEqual(names(endpoint.uncertainInputs), ["header:X-App"]);
+  assert.deepEqual(endpoint.undeclaredInputs, []);
 });

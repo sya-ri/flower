@@ -194,6 +194,7 @@ class EvidenceRecorder(
                                 "type" to (property.getter?.returnType ?: property.backingField?.type)?.let(::renderWithArguments),
                                 "visibility" to property.visibility.name,
                                 "overrides" to property.overriddenSymbols.map { propertyId(it.owner) },
+                                "annotations" to annotations(property).takeIf { it.isNotEmpty() },
                             )
                         },
                 )
