@@ -147,8 +147,9 @@ export function reachability(snapshot: Snapshot) {
       })),
     }));
   // A function nothing else links to: no call, registration, dispatch, or value read reaches it.
-  // What the compiler writes, what a library calls through a type it declares, and stand-ins for
-  // values rather than declarations are not candidates.
+  // What the compiler writes, what a library calls through a type it declares, stand-ins for
+  // values rather than declarations, members kept for tests to inspect, and private constructors
+  // that only keep a class from being instantiated are not candidates.
   const linked = new Set(
     snapshot.edges.filter((edge) => edge.from !== edge.to).map((edge) => edge.to),
   );
@@ -161,7 +162,9 @@ export function reachability(snapshot: Snapshot) {
       !node.properties?.generatedSource &&
       !node.properties?.libraryOverride &&
       !node.properties?.libraryImplementation &&
-      !node.properties?.runsWithConstruction,
+      !node.properties?.runsWithConstruction &&
+      !node.properties?.visibleForTesting &&
+      !node.properties?.preventsInstances,
   );
   const unreferenced = functions
     .filter((node) => !linked.has(node.id))

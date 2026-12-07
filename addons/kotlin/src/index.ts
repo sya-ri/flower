@@ -557,6 +557,12 @@ export function createKotlinAdapter(
             properties: {
               kotlinSignature: declaration.id,
               ...(declaration.abstract ? { abstract: true } : {}),
+              // A member kept for tests to inspect, as `@VisibleForTesting` marks it.
+              ...(declaration.annotations?.some((annotation) =>
+                /(^|\.)VisibleForTesting$/.test(annotation.type ?? ""),
+              )
+                ? { visibleForTesting: true }
+                : {}),
               // A declaration without a source position, such as a compiler plugin's hint, is
               // written by the compiler.
               ...(declaration.generated || declaration.line === undefined
@@ -867,6 +873,7 @@ export interface LibraryContract {
  */
 export function libraryContractRules(context: KotlinContext, options?: unknown): KotlinRule {
   const contracts = (Array.isArray(options) ? options : []) as LibraryContract[];
+  const warned = new Set<string>();
   const patterns = contracts.map((contract) => ({
     contract,
     clients: contract.clients?.map(
@@ -904,6 +911,15 @@ export function libraryContractRules(context: KotlinContext, options?: unknown):
           )
         )
           continue;
+        // The package's own sources are analyzed too, so what they call is cut off behind the system.
+        if (context.declarations.has(call.target) && !warned.has(contract.package)) {
+          warned.add(contract.package);
+          context.fragment.diagnostics.push({
+            code: "LIBRARY_CONTRACT_COVERS_SOURCES",
+            message: `The library contract for ${contract.package} matches calls into analyzed sources, so their own calls are not followed; exclude those sources or narrow the contract`,
+            file: call.file,
+          });
+        }
         const label = contract.label.replaceAll("{name}", match[1] ?? "");
         const kind = contract.kind ?? "external";
         const at = context.location(call);

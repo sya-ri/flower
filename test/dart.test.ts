@@ -972,6 +972,9 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
       "abstract class Api { Future<int> load(String key); void log(String message); }",
       "class Button { Button(this.onTap); final void Function() onTap; }",
       "enum Mode { quick('q'), full('f'); const Mode(this.code); final String code; }",
+      "class Util { const Util._(); static int one() => 1; }",
+      "class Lazy { Lazy.builder({required String Function(int) itemBuilder}); }",
+      "void items(Api api, bool force) { if (force) Lazy.builder(itemBuilder: (index) { api.log('item'); return ''; }); }",
       "String quickCode() => Mode.quick.code;",
       "Future<int> flow(Api api, List<String> keys, bool force) async {",
       "  if (keys.isEmpty) return 0;",
@@ -1053,6 +1056,19 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
   assert.deepEqual(guards(flow("other")), [exit, ["default", undefined]]);
   assert.equal(flow("dropped").completion, "discarded");
   assert.equal(flow("last").completion, "returned");
+  // A private constructor that takes and does nothing is recorded as empty.
+  assert.equal(
+    recorded.declarations.find((item) => item.id === "new:package:sample/flow.dart#Util._")?.empty,
+    true,
+  );
+  // An item builder is a callback run once for each item, whatever guards its registration.
+  const builder = recorded.declarations.find(
+    (item) => item.kind === "closure" && item.parameter === "itemBuilder",
+  )!;
+  assert.deepEqual(
+    guards(builder).map(([branch]) => branch),
+    ["loop"],
+  );
   // An enum value is an initializer calling the enum's constructor, and `values` reads each value.
   const modes = "package:sample/flow.dart#Mode";
   const quick = recorded.declarations.find((item) => item.id === `init:${modes}.quick`)!;
@@ -1491,4 +1507,90 @@ test("Dart edges carry how the call's value is used and the guards of the closur
       ["then", "key.isNotEmpty", 71],
     ],
   );
+});
+
+test("Dart members kept for tests and private constructors that block instances are not unreferenced, and a contract over sources is reported", async (t) => {
+  const sources = {
+    "lib/main.dart":
+      "class Util { const Util._(); static int one() => 1; @visibleForTesting int inspect() => 1; int unused() => 1; }\nvoid main() { Sdk().send(); }\nclass Sdk { void send() {} }\n",
+  };
+  const root = await sourceWorkspace(sources);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(`${root}-evidence`, { recursive: true, force: true });
+  });
+  const library = "package:app/main.dart";
+  /**
+   * A member of the utility class on the first line.
+   */
+  const member = (name: string, extra: Partial<DartDeclaration> = {}): DartDeclaration => ({
+    id: `${library}#Util.${name}`,
+    name,
+    kind: "method",
+    owner: `${library}#Util`,
+    file: "lib/main.dart",
+    line: 1,
+    ...extra,
+  });
+  const path = await writeEvidence(
+    root,
+    "app.json",
+    evidence(
+      sources,
+      [
+        member("_", { id: `new:${library}#Util._`, kind: "constructor", empty: true }),
+        member("one", { static: true }),
+        member("inspect", {
+          annotations: [
+            {
+              type: "dart:core#Object",
+              value: { type: "package:meta/meta.dart#_VisibleForTesting", fields: {} },
+            },
+          ],
+        }),
+        member("unused"),
+        { id: `${library}#main`, name: "main", kind: "function", file: "lib/main.dart", line: 2 },
+        {
+          id: `${library}#Sdk.send`,
+          name: "send",
+          kind: "method",
+          owner: `${library}#Sdk`,
+          file: "lib/main.dart",
+          line: 3,
+        },
+      ],
+      [
+        {
+          from: `${library}#main`,
+          target: `${library}#Sdk.send`,
+          name: "send",
+          owner: `${library}#Sdk`,
+          library,
+          kind: "call",
+          file: "lib/main.dart",
+          line: 2,
+          column: 22,
+        },
+      ],
+    ),
+  );
+  const snapshot = await analyze(root, {
+    adapters: [
+      createDartAdapter(
+        [{ root: ".", path }],
+        [(context) => libraryContractRules(context, [{ library: "package:app", label: "SDK" }])],
+      ),
+    ],
+    resolvers: [],
+  });
+  assert.deepEqual(
+    snapshot.diagnostics
+      .filter((item) => item.code === "LIBRARY_CONTRACT_COVERS_SOURCES")
+      .map((item) => item.file),
+    ["lib/main.dart"],
+  );
+  const unreferenced = reachability(snapshot).functions.unreferenced.map((node) => node.label);
+  assert.ok(unreferenced.includes("Util.unused"));
+  assert.ok(!unreferenced.includes("Util.inspect"));
+  assert.ok(!unreferenced.includes("Util._"));
 });

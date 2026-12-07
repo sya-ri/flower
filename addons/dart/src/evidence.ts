@@ -174,6 +174,10 @@ export interface DartDeclaration extends DartSpan {
    */
   factory?: boolean;
   /**
+   * Whether a constructor takes nothing and does nothing, as a private `Util._()` does.
+   */
+  empty?: boolean;
+  /**
    * Identities of the supertype members this member overrides.
    */
   overrides?: string[];

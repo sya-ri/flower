@@ -88,6 +88,20 @@ const iteratingCollection = {
   'whereNotIndexed',
 };
 
+/// Parameters that run the closure they receive once for each item, as a lazily built list's
+/// `itemBuilder` does, whichever widget library declares them.
+const itemBuilderParameters = {'itemBuilder', 'separatorBuilder'};
+
+/// Whether a member's parameter runs the closure it receives for each item: an `itemBuilder` or
+/// `separatorBuilder`, or the builder of Flutter's `SliverChildBuilderDelegate`.
+bool buildsEachItem(Element? target, String parameter) {
+  if (itemBuilderParameters.contains(parameter)) return true;
+  final owner = target?.enclosingElement;
+  return parameter == 'builder' &&
+      owner?.name == 'SliverChildBuilderDelegate' &&
+      (target?.library?.uri.toString() ?? '').startsWith('package:flutter/');
+}
+
 /// Whether a member runs the closure it receives for each element or repeatedly.
 bool iterates(Element? target) {
   final name = target?.name;
@@ -276,6 +290,10 @@ class _Visitor extends GeneralizingAstVisitor<void> {
 
   /// The `loop` guard of a recorded call that runs the closures it receives for each element.
   final loops = <int, Map<String, Object?>>{};
+
+  /// Recorded calls by position, with their targets, for closures to look up the parameter they
+  /// are passed to.
+  final targets = <int, (Element?, AstNode)>{};
 
   /// Calls by the expression recorded for them, and arguments waiting for the calls they hold.
   final callsByNode = <AstNode, int>{};
@@ -577,9 +595,19 @@ class _Visitor extends GeneralizingAstVisitor<void> {
         final callback =
             receiver != null &&
             recorder.calls[receiver.$1]['kind'] == 'constructor';
+        // A list's item builder is a callback too, run once for each item.
+        final builder = switch (receiver) {
+          (final index, final parameter) => switch (targets[index]) {
+            (final target, final call) when buildsEachItem(target, parameter) =>
+              guard(call, 'loop'),
+            _ => null,
+          },
+          null => null,
+        };
         final conditions = [
           if (!callback) ...guards,
           if (receiver != null) ?loops[receiver.$1],
+          ?builder,
         ];
         recorder.declarations.add({
           'id': id,
@@ -779,6 +807,8 @@ class _Visitor extends GeneralizingAstVisitor<void> {
           if (element.isStatic) 'static': true,
           if (element is ConstructorElement && element.isFactory)
             'factory': true,
+          if (node is ConstructorDeclaration && emptyConstructor(node))
+            'empty': true,
           'overrides': overrides(element),
           'returns': type(element.returnType),
           'annotations': annotations(element),
@@ -789,6 +819,19 @@ class _Visitor extends GeneralizingAstVisitor<void> {
         return null;
     }
   }
+
+  /// Whether a constructor takes nothing and does nothing, as the private `const Util._();` that a
+  /// class of static members declares so that no instance is made.
+  bool emptyConstructor(ConstructorDeclaration node) =>
+      node.factoryKeyword == null &&
+      node.redirectedConstructor == null &&
+      node.initializers.isEmpty &&
+      node.parameters.parameters.isEmpty &&
+      switch (node.body) {
+        EmptyFunctionBody() => true,
+        BlockFunctionBody(:final block) => block.statements.isEmpty,
+        _ => false,
+      };
 
   void recordClass(Declaration node, InstanceElement element) {
     recorder.classes.add({
@@ -880,6 +923,7 @@ class _Visitor extends GeneralizingAstVisitor<void> {
     final location = target?.baseElement.firstFragment.libraryFragment;
     final enclosing = target?.enclosingElement;
     if (iterates(target)) loops[index] = guard(node, 'loop');
+    targets[index] = (target, node);
     recorder.calls.add({
       'id': index,
       'from': stack.last,

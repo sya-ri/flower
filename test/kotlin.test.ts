@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { sourceWorkspace } from "./helpers.ts";
 import { analyze } from "../src/analyze.ts";
 import { trace } from "../src/graph.ts";
+import { reachability } from "../src/reachability.ts";
 import { contractCoverage } from "../src/contracts.ts";
 import type { ProtocolInput } from "../src/model.ts";
 import { createHttpResolver, httpResolver } from "../addons/http/src/index.ts";
@@ -2552,6 +2553,82 @@ test("Library contracts limited to client classes leave request models, builders
     ["putObject"],
   );
   assert.ok(snapshot.nodes.some((node) => node.runtime === "library"));
+});
+
+test("A library contract over analyzed sources is reported, and members kept for tests are not unreferenced", async (t) => {
+  const sources = {
+    "src/Llm.kt": "package example.llm\nclass LlmClient { fun ask() = 1 }\n",
+    "src/Main.kt":
+      "package example\nfun run(client: example.llm.LlmClient) = client.ask()\n@VisibleForTesting fun inspect() = 1\nfun unused() = 1\n",
+  };
+  const root = await sourceWorkspace(sources);
+  const module = evidence(
+    sources,
+    [
+      {
+        id: "example.llm.LlmClient.ask()",
+        name: "ask",
+        kind: "function",
+        owner: "example.llm.LlmClient",
+        file: "src/Llm.kt",
+        line: 2,
+      },
+      {
+        id: "example.run(example.llm.LlmClient)",
+        name: "run",
+        kind: "function",
+        file: "src/Main.kt",
+        line: 2,
+      },
+      {
+        id: "example.inspect()",
+        name: "inspect",
+        kind: "function",
+        annotations: [{ type: "androidx.annotation.VisibleForTesting", arguments: {} }],
+        file: "src/Main.kt",
+        line: 3,
+      },
+      { id: "example.unused()", name: "unused", kind: "function", file: "src/Main.kt", line: 4 },
+    ],
+    [
+      {
+        from: "example.run(example.llm.LlmClient)",
+        target: "example.llm.LlmClient.ask()",
+        name: "example.llm.LlmClient.ask",
+        owner: "example.llm.LlmClient",
+        package: "example.llm",
+        kind: "call",
+        external: true,
+        arguments: [{ name: "<this>", kind: "DispatchReceiver", type: "example.llm.LlmClient" }],
+        file: "src/Main.kt",
+        line: 2,
+        column: 50,
+      },
+    ],
+  );
+  const directory = await writeEvidence(root, module);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createKotlinAdapter(
+        [{ root: ".", directory }],
+        [(c) => libraryContractRules(c, [{ package: "example.llm", label: "LLM" }])],
+      ),
+    ],
+    resolvers: [],
+  });
+  assert.deepEqual(
+    snapshot.diagnostics
+      .filter((item) => item.code === "LIBRARY_CONTRACT_COVERS_SOURCES")
+      .map((item) => item.file),
+    ["src/Main.kt"],
+  );
+  const unreferenced = reachability(snapshot).functions.unreferenced.map((node) => node.label);
+  assert.ok(unreferenced.includes("unused"));
+  assert.ok(!unreferenced.includes("inspect"));
 });
 
 test("Constructing a class reaches its init blocks and the methods a library calls on it", async (t) => {

@@ -13,6 +13,7 @@ import {
 } from "flower-code-analysis";
 import {
   readEvidence,
+  type DartAnnotation,
   type DartArgument,
   type DartCall,
   type DartClass,
@@ -455,6 +456,17 @@ export function createDartAdapter(
             ...(declaration.abstract ? { abstract: true } : {}),
             ...(generated.has(declaration.file) ? { generatedSource: true } : {}),
             ...(declaration.generated ? { compilerGenerated: true } : {}),
+            // A member kept for tests to inspect, as `@visibleForTesting` marks it.
+            ...(declaration.annotations?.some(visibleForTesting)
+              ? { visibleForTesting: true }
+              : {}),
+            // A private constructor that takes nothing and does nothing keeps a class of static
+            // members from being instantiated; nothing is meant to call it.
+            ...(declaration.kind === "constructor" &&
+            declaration.empty &&
+            declaration.name.startsWith("_")
+              ? { preventsInstances: true }
+              : {}),
             // A library calls what overrides its members, through the type it declares.
             ...(declaration.overrides?.some((overridden) => !declarations.has(overridden))
               ? { libraryOverride: true }
@@ -629,6 +641,15 @@ export function createDartAdapter(
 }
 
 /**
+ * Whether an annotation is `@visibleForTesting` or a `VisibleForTesting` class of any package.
+ */
+function visibleForTesting(annotation: DartAnnotation): boolean {
+  const value = annotation.value;
+  const type = value && typeof value === "object" && !Array.isArray(value) ? value.type : undefined;
+  return [annotation.type, type].some((name) => /#_?VisibleForTesting$/.test(name ?? ""));
+}
+
+/**
  * A package whose calls reach a configured system instead of a library node.
  */
 export interface DartLibraryContract {
@@ -653,6 +674,7 @@ export interface DartLibraryContract {
  */
 export function libraryContractRules(context: DartContext, options?: unknown): DartRule {
   const contracts = (Array.isArray(options) ? options : []) as DartLibraryContract[];
+  const warned = new Set<string>();
   return {
     id: "dart-library-contracts",
 
@@ -666,6 +688,15 @@ export function libraryContractRules(context: DartContext, options?: unknown): D
         (item) => library === item.library || library.startsWith(`${item.library}/`),
       );
       if (!contract) return;
+      // The package's own sources are analyzed too, so what they call is cut off behind the system.
+      if (!call.external && !warned.has(contract.library)) {
+        warned.add(contract.library);
+        context.fragment.diagnostics.push({
+          code: "LIBRARY_CONTRACT_COVERS_SOURCES",
+          message: `The library contract for ${contract.library} matches calls into analyzed sources, so their own calls are not followed; exclude those sources or narrow the contract`,
+          file: call.file,
+        });
+      }
       const kind = contract.kind ?? "external";
       const at = context.location(call);
       const target = context.addNode(kind, contract.label, at, {
