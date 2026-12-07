@@ -705,7 +705,8 @@ export function createKotlinAdapter(
 
       for (const call of calls) {
         current = undefined;
-        if (!usable(call.file)) continue;
+        // A class literal names a class for the rules that read it; it calls nothing.
+        if (call.kind === "class" || !usable(call.file)) continue;
         const owner = context.owner(call.from);
         if (!owner) continue;
         const invocation = invocationOf(call, owner);

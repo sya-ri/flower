@@ -1146,34 +1146,39 @@ test("GraphQL field resolvers run only for the fields an operation selects, thro
         package: "example",
       },
     ],
-    classes: ["HomeQuery", "HomeLayout", "Banner", "Section", "Store"].map((name, index) => ({
-      id: `example.${name}`,
-      name,
-      kind: "CLASS",
-      supertypes: name === "HomeQuery" ? ["com.expediagroup.graphql.server.operations.Query"] : [],
-      annotations: [],
-      ...(name === "HomeLayout"
-        ? {
-            properties: [
-              { id: "example.HomeLayout.banner", name: "banner", type: "example.Banner" },
-              // A property the schema leaves out holds what the resolvers use, not a field.
-              {
-                id: "example.HomeLayout.store",
-                name: "store",
-                type: "example.Store",
-                annotations: [
-                  {
-                    type: "com.expediagroup.graphql.generator.annotations.GraphQLIgnore",
-                    arguments: {},
-                  },
-                ],
-              },
-            ],
-          }
-        : {}),
-      file: "src/HomeQuery.kt",
-      line: index + 1,
-    })),
+    classes: ["HomeQuery", "HomeLayout", "Banner", "Section", "Store", "Code", "Hooks"].map(
+      (name, index) => ({
+        id: `example.${name}`,
+        name,
+        kind: "CLASS",
+        supertypes:
+          name === "HomeQuery" ? ["com.expediagroup.graphql.server.operations.Query"] : [],
+        annotations: [],
+        ...(name === "HomeLayout"
+          ? {
+              properties: [
+                { id: "example.HomeLayout.banner", name: "banner", type: "example.Banner" },
+                // A schema hook serves this type as a custom scalar.
+                { id: "example.HomeLayout.code", name: "code", type: "example.Code" },
+                // A property the schema leaves out holds what the resolvers use, not a field.
+                {
+                  id: "example.HomeLayout.store",
+                  name: "store",
+                  type: "example.Store",
+                  annotations: [
+                    {
+                      type: "com.expediagroup.graphql.generator.annotations.GraphQLIgnore",
+                      arguments: {},
+                    },
+                  ],
+                },
+              ],
+            }
+          : {}),
+        file: "src/HomeQuery.kt",
+        line: index + 1,
+      }),
+    ),
     declarations: [
       fun("HomeQuery", "homeLayout", 1, "example.HomeLayout"),
       fun("HomeLayout", "sections", 2, "kotlin.collections.List<example.Section>"),
@@ -1182,8 +1187,25 @@ test("GraphQL field resolvers run only for the fields an operation selects, thro
       fun("Section", "items", 5, "kotlin.String"),
       fun("Section", "title", 6, "kotlin.String"),
       fun("Store", "load", 7, "kotlin.String"),
+      fun("Code", "isSpecial", 8, "kotlin.Boolean"),
+      {
+        ...fun("Hooks", "willGenerateGraphQLType", 9, "graphql.schema.GraphQLType"),
+        overrides: [
+          "com.expediagroup.graphql.generator.hooks.SchemaGeneratorHooks.willGenerateGraphQLType(kotlin.reflect.KType)",
+        ],
+      },
     ],
-    calls: [] as EvidenceCall[],
+    calls: [
+      {
+        id: 0,
+        from: "example.Hooks.willGenerateGraphQLType()",
+        target: "example.Code",
+        name: "example.Code",
+        kind: "class",
+        file: "src/HomeQuery.kt",
+        line: 9,
+      },
+    ] as EvidenceCall[],
   };
   const kotlinDirectory = `${root}-evidence/kotlin`;
   await mkdir(kotlinDirectory, { recursive: true });
@@ -1209,9 +1231,11 @@ test("GraphQL field resolvers run only for the fields an operation selects, thro
   // Nothing selects `footer`, and `title` is selected only on another type.
   assert.ok(!runs("HomeLayout.footer"));
   assert.ok(!runs("Section.title"));
-  // An ignored property is not followed into its type's functions.
-  const load = snapshot.nodes.find((node) => node.label === "Store.load")!;
-  assert.ok(!snapshot.edges.some((edge) => edge.to === load.id && edge.fieldPaths));
+  // An ignored property, and a type a schema hook maps, are not followed into their functions.
+  for (const label of ["Store.load", "Code.isSpecial"]) {
+    const node = snapshot.nodes.find((item) => item.label === label)!;
+    assert.ok(!snapshot.edges.some((edge) => edge.to === node.id && edge.fieldPaths), label);
+  }
   // A trace still follows every edge.
   assert.ok(
     snapshot.nodes.some(

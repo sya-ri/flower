@@ -22,6 +22,14 @@ const operationTypes = new Map([
 const nameAnnotation = "com.expediagroup.graphql.generator.annotations.GraphQLName";
 
 /**
+ * Hook through which a schema generator maps a Kotlin type to a schema type of the application's
+ * choosing, such as a custom scalar.
+ * See https://opensource.expediagroup.com/graphql-kotlin/docs/schema-generator/customizing-schemas/custom-type-reference.
+ */
+const schemaTypeHook =
+  "com.expediagroup.graphql.generator.hooks.SchemaGeneratorHooks.willGenerateGraphQLType(";
+
+/**
  * Annotation leaving a function out of the schema.
  */
 const ignoreAnnotation = "com.expediagroup.graphql.generator.annotations.GraphQLIgnore";
@@ -217,13 +225,37 @@ export function graphqlKotlinRules(context: KotlinContext): KotlinRule {
         ),
       });
       /**
+       * The named declaration around a declaration, looking through lambdas.
+       */
+      const named = (id: string) => {
+        let current = context.declarations.get(id);
+        while (current?.kind === "lambda" && current.parent)
+          current = context.declarations.get(current.parent);
+        return current?.id;
+      };
+      // Classes that `SchemaGeneratorHooks.willGenerateGraphQLType` names by class literal, which
+      // the schema maps to a type of its own, such as a custom scalar.
+      const hooks = new Set(
+        [...context.declarations.values()]
+          .filter((declaration) =>
+            declaration.overrides?.some((item) => item.startsWith(schemaTypeHook)),
+          )
+          .map((declaration) => declaration.id),
+      );
+      const mapped = new Set(
+        context.calls
+          .filter((call) => call.kind === "class" && hooks.has(named(call.from) ?? ""))
+          .map((call) => call.target),
+      );
+      /**
        * Whether a class becomes a schema type with fields: an enum becomes an enum, and a value
-       * class a scalar, whose functions are not fields.
+       * class or a class a schema hook maps a scalar, whose functions are not fields.
        */
       const objectType = (name: string) => {
         const type = context.classes.get(name);
         return (
           !!type &&
+          !mapped.has(name) &&
           type.kind !== "ENUM_CLASS" &&
           !type.annotations.some((item) => item.type === "kotlin.jvm.JvmInline")
         );

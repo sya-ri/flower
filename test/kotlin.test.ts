@@ -2273,6 +2273,7 @@ fun sync(store: Store, keys: List<String>, force: Boolean): String? {
  val value = store.read("left") ?: store.read("elvis")
  try { store.read("try") } catch (e: Exception) { store.write("catch") }
  build { store.read("once") }
+ Store::class
  return value
 }
 data class Entry(val key: String, val note: String?)
@@ -2371,6 +2372,9 @@ fun checked(store: Store, key: String?, allowed: Boolean): String? {
     [["loop", "keys.map { store.read(it) }"]],
   );
   assert.equal(each.completion, "returned");
+  // A class literal names its class.
+  const literal = module.calls.find((call) => call.kind === "class")!;
+  assert.equal(literal.target, "example.Store");
   const once = module.declarations.find((declaration) => declaration.id === store("once").from)!;
   assert.equal(once.conditions, undefined);
   // Members the compiler writes, such as a data class's `equals`, branch at the class's own span,

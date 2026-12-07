@@ -282,9 +282,9 @@ export interface EvidenceCall extends EvidenceSpan {
    */
   package?: string;
   /**
-   * Access role.
+   * Access role; `class` is a class literal such as `Type::class`, whose target is the class.
    */
-  kind: "call" | "get" | "set" | "constructor" | "reference" | "field";
+  kind: "call" | "get" | "set" | "constructor" | "reference" | "field" | "class";
   /**
    * Property an accessor or field access reads or writes.
    */

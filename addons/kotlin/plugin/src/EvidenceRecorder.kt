@@ -565,6 +565,24 @@ class EvidenceRecorder(
             expression.acceptChildrenVoid(this)
         }
 
+        override fun visitClassReference(expression: IrClassReference) {
+            // A class literal such as `Type::class` names the class, as a framework hook that maps
+            // classes to something else reads it.
+            val type = expression.classType.classFqName?.asString()
+            if (type != null && owners.isNotEmpty())
+                calls +=
+                    Json.obj(
+                        "id" to calls.size,
+                        "from" to owners.last(),
+                        "target" to type,
+                        "name" to type,
+                        "kind" to "class",
+                        "file" to path,
+                        *span(expression).toTypedArray(),
+                    )
+            expression.acceptChildrenVoid(this)
+        }
+
         override fun visitGetObjectValue(expression: IrGetObjectValue) {
             // Using an object constructs it the first time.
             expression.symbol.owner.primaryConstructor?.let { reference(expression, it) }
