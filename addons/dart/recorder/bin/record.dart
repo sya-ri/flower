@@ -600,7 +600,13 @@ class _Visitor extends GeneralizingAstVisitor<void> {
       case Declaration():
         if (declaration(node) case final id?) {
           stack.add(id);
-          if (node is ConstructorDeclaration) implicitSuper(node);
+          if (node is ConstructorDeclaration) {
+            implicitSuper(node);
+            // A redirecting factory, as `factory Shape.square() = Square;`, calls the constructor it
+            // names.
+            if (node.redirectedConstructor case final target?)
+              call(target, target.element, 'constructor', null);
+          }
           stack.removeLast();
           return enter(id, node);
         }

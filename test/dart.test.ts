@@ -963,6 +963,8 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
       "List<Item> items(List<Map<String, Object?>> rows) => parse(rows, Item.fromJson);",
       "sealed class Shape { const Shape(); }",
       "class Square extends Shape { const Square(); }",
+      "abstract class Edge { const Edge(); const factory Edge.start() = _Start; }",
+      "class _Start extends Edge { const _Start(); }",
     ].join("\n"),
     "lib/flow.dart": [
       "abstract class Api { Future<int> load(String key); void log(String message); }",
@@ -1118,6 +1120,15 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
         call.kind === "constructor" &&
         call.target.endsWith("#Shape.new") &&
         call.from.endsWith("#Square.new"),
+    ),
+  );
+  // A redirecting factory calls the constructor it names.
+  assert.ok(
+    recorded.calls.some(
+      (call) =>
+        call.kind === "constructor" &&
+        call.target.endsWith("#_Start.new") &&
+        call.from.endsWith("#Edge.start"),
     ),
   );
   // An object pattern reads the getter its field names.
