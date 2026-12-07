@@ -642,6 +642,29 @@ export function createKotlinAdapter(
       }
 
       const libraries = new Map<string, GraphNode>();
+      // Nodes standing for properties that source classes declare without an initializer or
+      // accessor node, by qualified property name.
+      const propertyNodes = new Map<string, GraphNode>();
+      /**
+       * The node standing for a property a source class declares, placed at the class. The
+       * compiler writes the property's default accessor, so the node is compiler-generated.
+       * Properties of classes outside the captured sources have none.
+       */
+      const propertyNode = (property: string): GraphNode | undefined => {
+        const existing = propertyNodes.get(property);
+        if (existing) return existing;
+        const ownerName = property.slice(0, property.lastIndexOf("."));
+        const type = classes.get(ownerName);
+        if (!type || type.line === undefined || !usable(type.file)) return undefined;
+        const name = property.slice(ownerName.length + 1);
+        const at = location(type);
+        const created = context.addNode("function", `${type.name}.${name} (get)`, at, {
+          id: `function:${at.file}:property:${property}`,
+          properties: { kotlinSignature: property, kotlinProperty: true, compilerGenerated: true },
+        });
+        propertyNodes.set(property, created);
+        return created;
+      };
       const initializers = new Map<string, EvidenceDeclaration>();
       for (const declaration of declarations.values())
         if (declaration.kind === "initializer" && declaration.property)
@@ -722,6 +745,15 @@ export function createKotlinAdapter(
               "resolved",
               "kotlin-property-initializer",
             );
+          // A property a source class declares without an initializer node reads the value the
+          // class holds, so the read depends on the declaring class, whichever module compiled
+          // it. A backing field access stays inside its own class.
+          const declared =
+            !node && call.property && call.kind !== "field"
+              ? propertyNode(call.property)
+              : undefined;
+          if (declared && declared !== owner)
+            context.addEdge(owner, declared, at, "reference", "resolved", "kotlin-property-read");
           // Reading an overridden property reads each override the sources declare.
           for (const property of call.property ? overriding(call.property) : []) {
             for (const declaration of [
@@ -740,7 +772,8 @@ export function createKotlinAdapter(
                 );
             }
           }
-          if (!call.external) continue;
+          // A property of a source class is not a library's.
+          if (!call.external || node || declared) continue;
         }
         // Declarations without a node of their own, such as generated code, plain constructors,
         // and default accessors, add no edge.

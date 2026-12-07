@@ -1994,6 +1994,145 @@ test("Property overrides, lambdas held by initializers, Koin definitions, and Kt
   );
 });
 
+test("Reading a source class's property reaches the class, whichever module compiled it", async (t) => {
+  const sources = {
+    "src/Money.kt": "package example\ndata class Money(val amount: Int, val currency: String)\n",
+    "src/Price.kt":
+      'package example\nclass Price { val label: String = format() }\nfun format() = ""\n',
+    "src/Use.kt":
+      "package example\nfun total(money: Money) = money.amount\nfun pick(items: List<Money>) = items.map(Money::currency)\nfun show(price: Price) = price.label\nfun open(box: Box) = box.let(Box::content)\n",
+  };
+  const root = await sourceWorkspace(sources);
+  /**
+   * A top-level function declared on one line of a source.
+   */
+  const fn = (id: string, name: string, line: number, file = "src/Use.kt") =>
+    ({ id, name, kind: "function", file, line }) as EvidenceDeclaration;
+  /**
+   * A read of a property that another module compiled.
+   */
+  const read = (
+    from: string,
+    owner: string,
+    name: string,
+    line: number,
+    kind: "get" | "reference",
+  ) => ({
+    from,
+    target: `${owner}.<get-${name}>()`,
+    name: `${owner}.${name}`,
+    owner,
+    package: owner.slice(0, owner.lastIndexOf(".")),
+    property: `${owner}.${name}`,
+    kind,
+    external: true,
+    file: "src/Use.kt",
+    line,
+  });
+  const module = evidence(
+    sources,
+    [
+      fn("example.total(example.Money)", "total", 2),
+      fn("example.pick(kotlin.collections.List)", "pick", 3),
+      fn("example.show(example.Price)", "show", 4),
+      fn("example.open(com.vendor.Box)", "open", 5),
+      fn("example.format()", "format", 3, "src/Price.kt"),
+      {
+        id: "example.Price.label.<init>",
+        name: "label",
+        kind: "initializer",
+        owner: "example.Price",
+        property: "example.Price.label",
+        file: "src/Price.kt",
+        line: 2,
+      },
+    ],
+    [
+      read("example.total(example.Money)", "example.Money", "amount", 2, "get"),
+      read("example.pick(kotlin.collections.List)", "example.Money", "currency", 3, "reference"),
+      read("example.show(example.Price)", "example.Price", "label", 4, "get"),
+      read("example.open(com.vendor.Box)", "com.vendor.Box", "content", 5, "reference"),
+      {
+        from: "example.Price.label.<init>",
+        target: "example.format()",
+        name: "example.format",
+        kind: "call",
+        file: "src/Price.kt",
+        line: 2,
+      },
+    ],
+    [
+      {
+        id: "example.Money",
+        name: "Money",
+        kind: "CLASS",
+        supertypes: [],
+        annotations: [],
+        properties: [
+          { id: "example.Money.amount", name: "amount", type: "kotlin.Int" },
+          { id: "example.Money.currency", name: "currency", type: "kotlin.String" },
+        ],
+        file: "src/Money.kt",
+        line: 2,
+      },
+      {
+        id: "example.Price",
+        name: "Price",
+        kind: "CLASS",
+        supertypes: [],
+        annotations: [],
+        properties: [{ id: "example.Price.label", name: "label", type: "kotlin.String" }],
+        file: "src/Price.kt",
+        line: 2,
+      },
+    ],
+  );
+  const directory = await writeEvidence(root, module);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [createKotlinAdapter([{ root: ".", directory }])],
+    resolvers: [],
+  });
+  /**
+   * The nodes a recorded declaration links to, by their recorded signature or label.
+   */
+  const targets = (from: string) => {
+    const source = snapshot.nodes.find((item) => item.properties?.kotlinSignature === from)!;
+    return snapshot.edges
+      .filter((edge) => edge.from === source.id)
+      .map((edge) => snapshot.nodes.find((item) => item.id === edge.to)!)
+      .map((node) => ({
+        target: node.properties?.kotlinSignature ?? node.label,
+        file: node.file,
+        kind: node.kind,
+      }));
+  };
+  // Reading a property of a source class, or referring to it, reaches a compiler-generated node
+  // for the property at the declaring class instead of a library boundary.
+  assert.deepEqual(targets("example.total(example.Money)"), [
+    { target: "example.Money.amount", file: "src/Money.kt", kind: "function" },
+  ]);
+  assert.deepEqual(targets("example.pick(kotlin.collections.List)"), [
+    { target: "example.Money.currency", file: "src/Money.kt", kind: "function" },
+  ]);
+  const amount = snapshot.nodes.find(
+    (item) => item.properties?.kotlinSignature === "example.Money.amount",
+  )!;
+  assert.equal(amount.properties?.compilerGenerated, true);
+  assert.equal(amount.label, "Money.amount (get)");
+  // A property whose initializer is a node is read through the initializer alone.
+  assert.deepEqual(targets("example.show(example.Price)"), [
+    { target: "example.Price.label.<init>", file: "src/Price.kt", kind: "function" },
+  ]);
+  // A property of a class outside the sources stays a library boundary.
+  assert.deepEqual(targets("example.open(com.vendor.Box)"), [
+    { target: "com.vendor::Box.content", file: "src/Use.kt", kind: "external" },
+  ]);
+});
+
 test("graphql-kotlin field resolvers are reached through property types, subtypes, and supertypes", async (t) => {
   const sources = {
     "src/Schema.kt":
