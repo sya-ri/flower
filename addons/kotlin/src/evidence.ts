@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import type { InvocationCondition } from "flower-code-analysis";
 
 /**
  * A source span recorded by the compiler plugin, with one-based lines and UTF-16 columns.
@@ -114,6 +115,11 @@ export interface EvidenceDeclaration extends EvidenceSpan {
    */
   kind: "function" | "constructor" | "getter" | "setter" | "lambda" | "initializer";
   /**
+   * For a lambda, the branches, loops, and catch blocks around the place it is passed, with a loop
+   * when the function receiving it runs it for each element.
+   */
+  conditions?: EvidenceCondition[];
+  /**
    * Qualified name of the containing class.
    */
   owner?: string;
@@ -180,6 +186,16 @@ export interface EvidenceDeclaration extends EvidenceSpan {
    */
   returns?: string;
 }
+
+/**
+ * A branch, loop, or catch block recorded around a call or lambda. One the compiler wrote, rather
+ * than the source, has no position.
+ */
+export type EvidenceCondition = Omit<
+  InvocationCondition,
+  "file" | "line" | "column" | "endLine" | "endColumn"
+> &
+  EvidenceSpan;
 
 /**
  * A value argument of a recorded call.
@@ -289,6 +305,14 @@ export interface EvidenceCall extends EvidenceSpan {
    * Arguments, including receivers.
    */
   arguments?: EvidenceArgument[];
+  /**
+   * How the enclosing expression uses the call's value: returned, discarded, or captured.
+   */
+  completion?: string;
+  /**
+   * Branches, loops, and catch blocks around the call inside its declaration, outermost first.
+   */
+  conditions?: EvidenceCondition[];
 }
 
 /**

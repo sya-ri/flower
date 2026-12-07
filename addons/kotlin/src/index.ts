@@ -6,6 +6,7 @@ import {
   type AnalysisFragment,
   type GraphEdge,
   type GraphNode,
+  type Invocation,
   type LanguageAdapter,
   type NodeKind,
   type SourceFile,
@@ -15,6 +16,7 @@ import {
   readEvidence,
   type EvidenceCall,
   type EvidenceClass,
+  type EvidenceCondition,
   type EvidenceDeclaration,
   type EvidenceSpan,
   type ModuleEvidence,
@@ -253,9 +255,13 @@ export function createKotlinAdapter(
             stale.add(path);
         }
         evidence.classes.forEach(map);
-        evidence.declarations.forEach(map);
+        for (const declaration of evidence.declarations) {
+          map(declaration);
+          declaration.conditions?.forEach(map);
+        }
         for (const call of evidence.calls) {
           map(call);
+          call.conditions?.forEach(map);
           if (call.targetFile && !posix.isAbsolute(call.targetFile))
             call.targetFile = workspacePath(root, call.targetFile);
         }
@@ -322,6 +328,17 @@ export function createKotlinAdapter(
         ...(span.endColumn ? { endColumn: span.endColumn } : {}),
       });
 
+      /**
+       * The call being linked, whose use and guards each edge from its source position carries.
+       */
+      let current:
+        | {
+            /** Source position of the call. */
+            at: SourceLocation;
+            /** Use of the call's value and the guards around it. */
+            invocation: Invocation;
+          }
+        | undefined;
       const context: KotlinContext = {
         workspace,
         files,
@@ -396,6 +413,12 @@ export function createKotlinAdapter(
             confidence,
             evidence,
             ...at,
+            ...(current &&
+            current.at.file === at.file &&
+            current.at.line === at.line &&
+            current.at.column === at.column
+              ? { invocation: current.invocation }
+              : {}),
             ...extra,
           };
           if (!edgeIds.has(edge.id)) {
@@ -538,10 +561,38 @@ export function createKotlinAdapter(
             declaration,
           ]);
 
+      /**
+       * How a call's value is used and the guards around it, with those of the lambdas holding it
+       * inside its owner's node, outermost first. Evidence without them records none.
+       */
+      const invocationOf = (call: EvidenceCall, owner: GraphNode): Invocation | undefined => {
+        if (call.completion === undefined) return undefined;
+        /**
+         * Guards at workspace positions; one the compiler wrote without a position takes the
+         * position of the call or lambda it surrounds.
+         */
+        const placed = (guards: EvidenceCondition[] | undefined, at: EvidenceSpan) =>
+          (guards ?? []).map((guard) => ({
+            ...guard,
+            ...location(guard.line === undefined ? at : guard),
+          }));
+        const conditions = placed(call.conditions, call);
+        for (
+          let holder = declarations.get(call.from);
+          holder?.kind === "lambda" && byDeclaration.get(holder.id) !== owner;
+          holder = holder.parent ? declarations.get(holder.parent) : undefined
+        )
+          conditions.unshift(...placed(holder.conditions, holder));
+        return { completion: call.completion, conditions };
+      };
+
       for (const call of calls) {
+        current = undefined;
         if (!usable(call.file)) continue;
         const owner = context.owner(call.from);
         if (!owner) continue;
+        const invocation = invocationOf(call, owner);
+        current = invocation && { at: location(call), invocation };
         if (active.some((rule) => rule.call?.(call, owner) === true)) continue;
         const at = location(call);
         const target = byDeclaration.get(call.target);
@@ -634,6 +685,7 @@ export function createKotlinAdapter(
         }
         context.addEdge(owner, library, at, "library", "resolved", "kotlin-compiler");
       }
+      current = undefined;
       for (const rule of active) rule.finish?.();
       return fragment;
     },

@@ -2081,3 +2081,194 @@ test("graphql-kotlin field resolvers are reached through property types, subtype
   const favorite = snapshot.nodes.find((node) => node.label === "Edge.favorite")!;
   assert.ok(snapshot.edges.some((edge) => edge.from === connection.id && edge.to === favorite.id));
 });
+
+test("The compiler plugin records how calls use their values and the branches, loops, and catch blocks around them", async (t) => {
+  let kotlinc: string;
+  try {
+    kotlinc = execFileSync("sh", ["-c", "command -v kotlinc"], { encoding: "utf8" }).trim();
+  } catch {
+    t.skip("kotlinc is not installed");
+    return;
+  }
+  const jar = execFileSync("sh", ["addons/kotlin/plugin/build.sh"], { encoding: "utf8" })
+    .trim()
+    .split("\n")
+    .at(-1)!;
+  const root = await sourceWorkspace({
+    "src/App.kt": `package example
+interface Store { fun read(key: String): String?
+ fun write(key: String) }
+fun sync(store: Store, keys: List<String>, force: Boolean): String? {
+ for (key in keys) store.write(key)
+ keys.map { store.read(it) }
+ if (force) store.write("then") else store.read("else")
+ when (keys.size) { 0 -> store.write("case")
+  else -> store.read("default") }
+ keys.isEmpty() && store.read("and") == null
+ val value = store.read("left") ?: store.read("elvis")
+ try { store.read("try") } catch (e: Exception) { store.write("catch") }
+ build { store.read("once") }
+ return value
+}
+fun build(block: () -> Unit) = block()
+fun first(store: Store) = store.read("returned")
+`,
+  });
+  const output = join(root, "evidence");
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+  execFileSync(
+    kotlinc,
+    [
+      join(root, "src/App.kt"),
+      `-Xplugin=${jar}`,
+      "-P",
+      `plugin:flower:output=${output}`,
+      "-P",
+      `plugin:flower:root=${root}`,
+      "-d",
+      join(root, "classes"),
+    ],
+    { stdio: "pipe" },
+  );
+  const module = JSON.parse(await readFile(join(output, "main.json"), "utf8")) as ModuleEvidence;
+  /**
+   * The store call passing a constant key.
+   */
+  const store = (key: string) =>
+    module.calls.find(
+      (call) =>
+        call.name.startsWith("example.Store.") &&
+        call.arguments?.some((argument) => argument.name === "key" && argument.value === key),
+    )!;
+  /**
+   * The guards around a call, innermost last.
+   */
+  const branches = (call: EvidenceCall) => (call.conditions ?? []).map((item) => item.branch);
+  // A `for` loop's body runs for each element.
+  const loop = module.calls.find(
+    (call) => call.name === "example.Store.write" && call.arguments?.some((a) => a.parameter),
+  )!;
+  assert.deepEqual(branches(loop), ["loop"]);
+  assert.equal(loop.completion, "discarded");
+  assert.equal(loop.conditions?.[0].expression, "for (key in keys) store.write(key)");
+  assert.deepEqual(branches(store("then")), ["then"]);
+  assert.equal(store("then").conditions?.[0].expression, "force");
+  assert.deepEqual(branches(store("else")), ["else"]);
+  assert.deepEqual(branches(store("case")), ["case"]);
+  assert.deepEqual(branches(store("default")), ["default"]);
+  assert.deepEqual(branches(store("and")), ["short-circuit-&&"]);
+  assert.equal(store("and").conditions?.[0].expression, "keys.isEmpty()");
+  assert.deepEqual(branches(store("elvis")), ["short-circuit-?:"]);
+  assert.deepEqual(branches(store("left")), []);
+  assert.equal(store("left").completion, "captured");
+  assert.deepEqual(branches(store("try")), []);
+  assert.deepEqual(branches(store("catch")), ["catch"]);
+  assert.equal(store("returned").completion, "returned");
+  // A lambda that `map` runs for each element is passed under a loop; one run once is not.
+  const each = module.calls.find(
+    (call) =>
+      call.name === "example.Store.read" &&
+      call.arguments?.some((argument) => argument.name === "key" && !("value" in argument)),
+  )!;
+  const mapped = module.declarations.find((declaration) => declaration.id === each.from)!;
+  assert.equal(mapped.kind, "lambda");
+  assert.deepEqual(
+    mapped.conditions?.map((item) => [item.branch, item.expression]),
+    [["loop", "keys.map { store.read(it) }"]],
+  );
+  assert.equal(each.completion, "returned");
+  const once = module.declarations.find((declaration) => declaration.id === store("once").from)!;
+  assert.equal(once.conditions, undefined);
+});
+
+test("Calls inside lambdas carry the guards of the lambdas their owner's node holds", async (t) => {
+  const sources = {
+    "src/Main.kt":
+      "package example\ninterface Store { fun read(key: String): String? }\nfun all(store: Store, keys: List<String>) = keys.map { if (it.isNotEmpty()) store.read(it) else null }\n",
+  };
+  const root = await sourceWorkspace(sources);
+  const span = { file: "src/Main.kt", line: 3, endLine: 3 };
+  const module = evidence(
+    sources,
+    [
+      {
+        id: "example.Store.read(kotlin.String)",
+        name: "read",
+        kind: "function",
+        owner: "example.Store",
+        abstract: true,
+        file: "src/Main.kt",
+        line: 2,
+      },
+      {
+        id: "example.all(example.Store,kotlin.collections.List)",
+        name: "all",
+        kind: "function",
+        file: "src/Main.kt",
+        line: 3,
+      },
+      {
+        id: "example.all(example.Store,kotlin.collections.List)$lambda@80",
+        name: "<anonymous>",
+        kind: "lambda",
+        parent: "example.all(example.Store,kotlin.collections.List)",
+        call: 0,
+        parameter: "transform",
+        conditions: [
+          { ...span, column: 47, endColumn: 112, branch: "loop", expression: "keys.map { … }" },
+        ],
+        file: "src/Main.kt",
+        line: 3,
+        column: 56,
+      },
+    ],
+    [
+      {
+        from: "example.all(example.Store,kotlin.collections.List)",
+        target: "kotlin.collections.map(^kotlin.collections.Iterable,kotlin.Function1)",
+        name: "kotlin.collections.map",
+        package: "kotlin.collections",
+        kind: "call",
+        external: true,
+        completion: "returned",
+        file: "src/Main.kt",
+        line: 3,
+        column: 47,
+      },
+      {
+        from: "example.all(example.Store,kotlin.collections.List)$lambda@80",
+        target: "example.Store.read(kotlin.String)",
+        name: "example.Store.read",
+        owner: "example.Store",
+        package: "example",
+        kind: "call",
+        completion: "returned",
+        conditions: [
+          { ...span, column: 62, endColumn: 78, branch: "then", expression: "it.isNotEmpty()" },
+        ],
+        file: "src/Main.kt",
+        line: 3,
+        column: 80,
+      },
+    ],
+  );
+  const directory = await writeEvidence(root, module);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [createKotlinAdapter([{ root: ".", directory }])],
+    resolvers: [],
+  });
+  const read = snapshot.nodes.find((node) => node.label === "Store.read")!;
+  const edge = snapshot.edges.find((item) => item.to === read.id)!;
+  assert.equal(edge.from, snapshot.nodes.find((node) => node.label === "all")!.id);
+  assert.equal(edge.invocation?.completion, "returned");
+  assert.deepEqual(
+    edge.invocation?.conditions.map((item) => item.branch),
+    ["loop", "then"],
+  );
+});

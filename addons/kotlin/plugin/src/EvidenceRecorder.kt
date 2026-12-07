@@ -17,10 +17,14 @@ import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrTypeParameter
 import org.jetbrains.kotlin.ir.declarations.IrValueParameter
+import org.jetbrains.kotlin.ir.expressions.IrBlock
+import org.jetbrains.kotlin.ir.expressions.IrBlockBody
 import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrClassReference
 import org.jetbrains.kotlin.ir.expressions.IrConst
 import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
+import org.jetbrains.kotlin.ir.expressions.IrContainerExpression
+import org.jetbrains.kotlin.ir.expressions.IrElseBranch
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrFunctionExpression
 import org.jetbrains.kotlin.ir.expressions.IrFunctionReference
@@ -28,16 +32,23 @@ import org.jetbrains.kotlin.ir.expressions.IrGetEnumValue
 import org.jetbrains.kotlin.ir.expressions.IrGetField
 import org.jetbrains.kotlin.ir.expressions.IrGetObjectValue
 import org.jetbrains.kotlin.ir.expressions.IrGetValue
+import org.jetbrains.kotlin.ir.expressions.IrLoop
 import org.jetbrains.kotlin.ir.expressions.IrMemberAccessExpression
 import org.jetbrains.kotlin.ir.expressions.IrPropertyReference
+import org.jetbrains.kotlin.ir.expressions.IrReturn
 import org.jetbrains.kotlin.ir.expressions.IrRichFunctionReference
+import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
 import org.jetbrains.kotlin.ir.expressions.IrStringConcatenation
+import org.jetbrains.kotlin.ir.expressions.IrTry
+import org.jetbrains.kotlin.ir.expressions.IrTypeOperator
 import org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall
 import org.jetbrains.kotlin.ir.expressions.IrVararg
+import org.jetbrains.kotlin.ir.expressions.IrWhen
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.IrTypeProjection
 import org.jetbrains.kotlin.ir.types.classFqName
+import org.jetbrains.kotlin.ir.types.isUnit
 import org.jetbrains.kotlin.ir.util.kotlinFqName
 import org.jetbrains.kotlin.ir.util.primaryConstructor
 import org.jetbrains.kotlin.ir.util.parentClassOrNull
@@ -54,6 +65,10 @@ import java.util.IdentityHashMap
  * Every call keeps its source span, the declaration that contains it, and the declaration it resolves
  * to. Lambdas are recorded as declarations of their own with the call and parameter that receive them,
  * so a reader can follow builder DSLs without reimplementing Kotlin's resolution.
+ *
+ * A call also keeps how its value is used and the branches, loops, and catch blocks around it inside
+ * its declaration. A lambda keeps those around the place it is passed, and a loop when the function
+ * receiving it runs it for each element, so a reader can join the two for calls made inside lambdas.
  */
 class EvidenceRecorder(
     private val root: File?,
@@ -136,6 +151,18 @@ class EvidenceRecorder(
     private inner class Visitor : IrVisitorVoid() {
         /** Innermost declaration owning the calls being visited. */
         private val owners = ArrayDeque<String>()
+
+        /** Branches, loops, and catch blocks around the element being visited, outermost first. */
+        private var guards: List<Json.Obj> = emptyList()
+
+        /** How the enclosing expression uses the value of an expression, such as returned or discarded. */
+        private val handling = IdentityHashMap<IrExpression, String>()
+
+        /** The guards a lambda is passed under, with a loop when the receiving function iterates. */
+        private val lambdaGuards = IdentityHashMap<IrFunction, List<Json.Obj>>()
+
+        /** `when` expressions the compiler writes for `?:` and `?.`, by the operator. */
+        private val operators = IdentityHashMap<IrWhen, IrStatementOrigin>()
 
         override fun visitElement(element: IrElement) {
             element.acceptChildrenVoid(this)
@@ -259,6 +286,7 @@ class EvidenceRecorder(
                     "annotations" to annotations(declaration),
                     "generated" to generated(declaration),
                     "returns" to renderWithArguments(declaration.returnType),
+                    "conditions" to (if (lambda) lambdaGuards.remove(declaration) ?: guards else null)?.takeIf { it.isNotEmpty() },
                     "file" to path,
                     *span(declaration).toTypedArray(),
                 )
@@ -281,6 +309,125 @@ class EvidenceRecorder(
                 }
             access(expression, target, kind, property)
             expression.acceptChildrenVoid(this)
+        }
+
+        override fun visitWhen(expression: IrWhen) {
+            val operator = operators.remove(expression)
+            // `?.` tests its receiver for null before calling; the call is not a branch of the source.
+            if (operator == IrStatementOrigin.SAFE_CALL) {
+                expression.acceptChildrenVoid(this)
+                return
+            }
+            val first = expression.branches.firstOrNull()?.condition
+            for ((index, branch) in expression.branches.withIndex()) {
+                branch.condition.acceptVoid(this)
+                val (label, test) =
+                    when {
+                        operator == IrStatementOrigin.ELVIS -> (if (index == 0) "short-circuit-?:" else null) to first
+                        expression.origin == IrStatementOrigin.ANDAND -> (if (index == 0) "short-circuit-&&" else null) to first
+                        expression.origin == IrStatementOrigin.OROR ->
+                            (if (branch is IrElseBranch) "short-circuit-||" else null) to first
+                        expression.origin == IrStatementOrigin.WHEN || expression.origin == IrStatementOrigin.WHEN_COMMA ->
+                            (if (branch is IrElseBranch) "default" else "case") to branch.condition.takeIf { branch !is IrElseBranch }
+                        else -> (if (branch is IrElseBranch) "else" else "then") to branch.condition.takeIf { branch !is IrElseBranch }
+                    }
+                if (label == null) {
+                    branch.result.acceptVoid(this)
+                } else {
+                    guarded(guard(test ?: branch.result, label, test != null)) { branch.result.acceptVoid(this) }
+                }
+            }
+        }
+
+        override fun visitLoop(loop: IrLoop) {
+            loop.condition.acceptVoid(this)
+            loop.body?.let { handling[unwrapped(it)] = "discarded" }
+            guarded(guard(loop, "loop", true)) { loop.body?.acceptVoid(this) }
+        }
+
+        override fun visitTry(aTry: IrTry) {
+            aTry.tryResult.acceptVoid(this)
+            for (catch in aTry.catches) {
+                catch.catchParameter.acceptVoid(this)
+                guarded(guard(catch, "catch", false)) { catch.result.acceptVoid(this) }
+            }
+            aTry.finallyExpression?.acceptVoid(this)
+        }
+
+        override fun visitBlock(expression: IrBlock) {
+            val origin = expression.origin
+            if (origin == IrStatementOrigin.ELVIS || origin == IrStatementOrigin.SAFE_CALL)
+                expression.statements.filterIsInstance<IrWhen>().forEach { operators[it] = origin }
+            visitContainerExpression(expression)
+        }
+
+        override fun visitContainerExpression(expression: IrContainerExpression) {
+            // Statements before the last are run for their effects; the last one is the block's value.
+            val statements = expression.statements.filterIsInstance<IrExpression>()
+            val value = statements.lastOrNull()
+            for (statement in statements)
+                if (statement !== value) handling.putIfAbsent(unwrapped(statement), "discarded")
+            // A block of type Unit, such as a loop body, has no value to use.
+            if (value != null && !handling.containsKey(unwrapped(value)))
+                (handling[expression] ?: "discarded".takeIf { expression.type.isUnit() })?.let { handling[unwrapped(value)] = it }
+            expression.acceptChildrenVoid(this)
+        }
+
+        override fun visitBlockBody(body: IrBlockBody) {
+            for (statement in body.statements)
+                if (statement is IrExpression) handling.putIfAbsent(unwrapped(statement), "discarded")
+            body.acceptChildrenVoid(this)
+        }
+
+        override fun visitReturn(expression: IrReturn) {
+            handling[unwrapped(expression.value)] = "returned"
+            expression.acceptChildrenVoid(this)
+        }
+
+        override fun visitTypeOperator(expression: IrTypeOperatorCall) {
+            if (expression.operator == IrTypeOperator.IMPLICIT_COERCION_TO_UNIT) handling[unwrapped(expression.argument)] = "discarded"
+            else handling[expression]?.let { handling.putIfAbsent(unwrapped(expression.argument), it) }
+            expression.acceptChildrenVoid(this)
+        }
+
+        /**
+         * A branch, loop, or catch block at an element's span, with the source text it tests.
+         */
+        private fun guard(
+            element: IrElement,
+            branch: String,
+            tested: Boolean,
+        ): Json.Obj {
+            val source = if (tested) sourceText(element) else null
+            val (start, end) = extent(element)
+            val at =
+                if (start < 0 || end < 0) {
+                    emptyList()
+                } else {
+                    val (line, column) = position(start)
+                    val (endLine, endColumn) = position(end)
+                    listOf("line" to line, "column" to column, "endLine" to endLine, "endColumn" to endColumn)
+                }
+            return Json.obj(
+                "file" to path,
+                *at.toTypedArray(),
+                "branch" to branch,
+                "expression" to source?.first,
+                "expressionTruncated" to source?.second?.takeIf { it },
+            )
+        }
+
+        private inline fun guarded(
+            guard: Json.Obj,
+            visit: () -> Unit,
+        ) {
+            val outer = guards
+            guards = outer + guard
+            try {
+                visit()
+            } finally {
+                guards = outer
+            }
         }
 
         override fun visitEnumEntry(declaration: IrEnumEntry) {
@@ -401,7 +548,10 @@ class EvidenceRecorder(
                     val parameter = parameters.getOrNull(index) ?: return@mapIndexedNotNull null
                     if (argument == null) return@mapIndexedNotNull null
                     val lambda = lambdaOf(argument)
-                    if (lambda != null) lambdaOrigins[lambda] = id to parameter.name.asString()
+                    if (lambda != null) {
+                        lambdaOrigins[lambda] = id to parameter.name.asString()
+                        lambdaGuards[lambda] = if (iterates(target)) guards + guard(expression, "loop", true) else guards
+                    }
                     Json.obj(
                         "name" to parameter.name.asString(),
                         "kind" to parameter.kind.name,
@@ -428,6 +578,8 @@ class EvidenceRecorder(
                     "type" to render(expression.type),
                     "typeArguments" to expression.typeArguments.map { it?.let(::render) ?: "?" },
                     "arguments" to arguments,
+                    "completion" to (handling.remove(expression) ?: "captured"),
+                    "conditions" to guards.takeIf { it.isNotEmpty() },
                     "file" to path,
                     *span(expression).toTypedArray(),
                 )
@@ -435,16 +587,73 @@ class EvidenceRecorder(
 
         private fun ownerOrFile(): String = owners.lastOrNull() ?: path
 
+        /**
+         * Visit a declaration's body, whose guards start afresh.
+         */
         private inline fun within(
             id: String,
             visit: () -> Unit,
         ) {
             owners.addLast(id)
+            val outer = guards
+            guards = emptyList()
             try {
                 visit()
             } finally {
                 owners.removeLast()
+                guards = outer
             }
+        }
+    }
+
+    /**
+     * Source text of an element on one line, shortened to a readable prefix, and whether it was shortened.
+     */
+    private fun sourceText(element: IrElement): Pair<String, Boolean>? {
+        val (start, end) = extent(element)
+        if (start < 0 || end > text.length || start >= end) return null
+        val whole = text.substring(start, end).replace(Regex("\\s+"), " ").trim()
+        if (whole.isEmpty()) return null
+        return if (whole.length > CONDITION_LENGTH) "${whole.take(CONDITION_LENGTH - 1)}…" to true else whole to false
+    }
+
+    /**
+     * Offsets covering an element and everything inside it, since the compiler starts a qualified
+     * call such as `items.isEmpty()` at the function's name rather than at its receiver.
+     */
+    private fun extent(element: IrElement): Pair<Int, Int> {
+        var start = element.startOffset
+        var end = element.endOffset
+        element.acceptChildrenVoid(
+            object : IrVisitorVoid() {
+                override fun visitElement(element: IrElement) {
+                    if (element.startOffset >= 0 && element.endOffset >= 0) {
+                        if (start < 0 || element.startOffset < start) start = element.startOffset
+                        if (element.endOffset > end) end = element.endOffset
+                    }
+                    // A lambda's body belongs to the lambda, which the guard text already covers.
+                    if (element !is IrFunction) element.acceptChildrenVoid(this)
+                }
+            },
+        )
+        return start to end
+    }
+
+    /**
+     * The expression an implicit conversion or cast wraps, whose use is the wrapper's use.
+     */
+    private fun unwrapped(expression: IrExpression): IrExpression =
+        if (expression is IrTypeOperatorCall && expression.operator in TRANSPARENT_OPERATORS) unwrapped(expression.argument) else expression
+
+    /**
+     * Whether a standard library function runs the lambdas it receives once for each element.
+     */
+    private fun iterates(function: IrFunction): Boolean {
+        val name = function.name.asString()
+        return when (function.packageName()) {
+            "kotlin" -> name == "repeat"
+            "kotlin.collections", "kotlin.sequences", "kotlin.text" -> name in ITERATING
+            else -> false
         }
     }
 
@@ -572,6 +781,39 @@ class EvidenceRecorder(
             "calls" to calls,
         ).toString()
 }
+
+/** Longest guard text kept, as the TypeScript analyzer keeps it. */
+private const val CONDITION_LENGTH = 160
+
+/** Conversions that pass a value on unchanged, so the value is used as the conversion is. */
+private val TRANSPARENT_OPERATORS =
+    setOf(
+        IrTypeOperator.IMPLICIT_CAST,
+        IrTypeOperator.IMPLICIT_NOTNULL,
+        IrTypeOperator.IMPLICIT_DYNAMIC_CAST,
+        IrTypeOperator.CAST,
+        IrTypeOperator.SAM_CONVERSION,
+    )
+
+/**
+ * Standard library functions over collections, sequences, and strings that run their lambda for each
+ * element, rather than once as `buildList`, `getOrPut`, or `ifEmpty` do.
+ */
+private val ITERATING =
+    setOf(
+        "all", "any", "associate", "associateBy", "associateByTo", "associateTo", "associateWith", "associateWithTo",
+        "chunked", "count", "distinctBy", "dropLastWhile", "dropWhile", "filter", "filterIndexed", "filterIndexedTo",
+        "filterIsInstance", "filterKeys", "filterNot", "filterNotTo", "filterTo", "filterValues", "find", "findLast",
+        "first", "firstNotNullOf", "firstNotNullOfOrNull", "firstOrNull", "flatMap", "flatMapIndexed", "flatMapTo",
+        "fold", "foldIndexed", "foldRight", "forEach", "forEachIndexed", "groupBy", "groupByTo", "groupingBy",
+        "indexOfFirst", "indexOfLast", "last", "lastOrNull", "map", "mapIndexed", "mapIndexedNotNull",
+        "mapIndexedNotNullTo", "mapIndexedTo", "mapKeys", "mapNotNull", "mapNotNullTo", "mapTo", "mapValues",
+        "maxBy", "maxByOrNull", "maxOf", "maxOfOrNull", "maxOfWith", "minBy", "minByOrNull", "minOf", "minOfOrNull",
+        "minOfWith", "none", "onEach", "onEachIndexed", "partition", "reduce", "reduceIndexed", "reduceOrNull",
+        "removeAll", "retainAll", "runningFold", "runningReduce", "scan", "single", "singleOrNull", "sortBy",
+        "sortByDescending", "sortedBy", "sortedByDescending", "sumOf", "takeLastWhile", "takeWhile", "windowed", "zip",
+        "zipWithNext",
+    )
 
 /**
  * The declaration a fake override stands for.
