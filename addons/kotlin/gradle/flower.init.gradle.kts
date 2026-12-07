@@ -9,21 +9,26 @@ allprojects {
     val plugin = providers.gradleProperty("flower.plugin").orNull ?: return@allprojects
     val output = providers.gradleProperty("flower.output").orNull ?: return@allprojects
     val root = rootDir.absolutePath
-    tasks.matching { it.name.startsWith("compile") && it.name.contains("Kotlin") }.configureEach {
-        val task = this
-        val options = task.javaClass.methods.firstOrNull { it.name == "getCompilerOptions" } ?: return@configureEach
-        @Suppress("UNCHECKED_CAST")
-        val arguments =
-            options.invoke(task).let { compilerOptions ->
-                compilerOptions.javaClass.methods.first { it.name == "getFreeCompilerArgs" }.invoke(compilerOptions)
-            } as org.gradle.api.provider.ListProperty<String>
-        val directory = "$output/${path.trim(':').replace(':', '_')}-${task.name}"
-        arguments.addAll(
-            "-Xplugin=$plugin",
-            "-P",
-            "plugin:flower:output=$directory",
-            "-P",
-            "plugin:flower:root=$root",
-        )
+    // Configure after the build script, so the Kotlin Gradle plugin has added its compiler plugins.
+    afterEvaluate {
+        tasks.matching { it.name.startsWith("compile") && it.name.contains("Kotlin") }.configureEach {
+            val task = this
+            val options = task.javaClass.methods.firstOrNull { it.name == "getCompilerOptions" } ?: return@configureEach
+            @Suppress("UNCHECKED_CAST")
+            val arguments =
+                options.invoke(task).let { compilerOptions ->
+                    compilerOptions.javaClass.methods.first { it.name == "getFreeCompilerArgs" }.invoke(compilerOptions)
+                } as org.gradle.api.provider.ListProperty<String>
+            val directory = "$output/${path.trim(':').replace(':', '_')}-${task.name}"
+            // Load the plugin after the compiler plugins the build adds, so it records the code their IR
+            // extensions generate, such as checks injected into `init` blocks.
+            arguments.addAll(
+                "-Xplugin=$plugin",
+                "-P",
+                "plugin:flower:output=$directory",
+                "-P",
+                "plugin:flower:root=$root",
+            )
+        }
     }
 }
