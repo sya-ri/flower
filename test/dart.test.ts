@@ -929,6 +929,20 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
       "sealed class Shape { const Shape(); }",
       "class Square extends Shape { const Square(); }",
     ].join("\n"),
+    "lib/flow.dart": [
+      "abstract class Api { Future<int> load(String key); void log(String message); }",
+      "Future<int> flow(Api api, List<String> keys, bool force) async {",
+      "  if (keys.isEmpty) return 0;",
+      "  for (final key in keys) api.log(key);",
+      "  keys.forEach((key) { if (force) api.log('each'); });",
+      "  final first = force ? await api.load('awaited') : 0;",
+      "  try { api.log('try'); } catch (e) { api.log('caught'); }",
+      "  if (force && keys.length > 1) api.log('and');",
+      "  switch (first) { case 1: api.log('one'); default: api.log('other'); }",
+      "  api.load('dropped');",
+      "  return api.load('last');",
+      "}",
+    ].join("\n"),
     "lib/main.g.dart": "// GENERATED CODE - DO NOT MODIFY BY HAND\nint generatedValue() => 1;\n",
   });
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -946,10 +960,54 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
   assert.deepEqual(
     recorded.files.map((file) => [file.path, file.generated]),
     [
+      ["lib/flow.dart", undefined],
       ["lib/main.dart", undefined],
       ["lib/main.g.dart", true],
     ],
   );
+  // Calls record how their value is used and the guards around them inside their declaration.
+  /**
+   * The call in the flow sample whose first argument is a literal.
+   */
+  const flow = (value: string) =>
+    recorded.calls.find(
+      (call) => call.file === "lib/flow.dart" && call.arguments?.[0]?.value === value,
+    )!;
+  /**
+   * Branch and tested text of each guard, outermost first.
+   */
+  const guards = (call: Pick<DartCall, "conditions">) =>
+    (call.conditions ?? []).map((item) => [item.branch, item.expression]);
+  const exit = ["after-exit", "keys.isEmpty"];
+  const looped = recorded.calls.find(
+    (call) => call.name === "log" && call.arguments?.[0]?.references?.length,
+  )!;
+  assert.equal(looped.completion, "discarded");
+  assert.deepEqual(guards(looped), [exit, ["loop", "for (final key in keys)"]]);
+  const forEach = recorded.calls.find(
+    (call) => call.name === "forEach" && call.file === "lib/flow.dart",
+  )!;
+  const body = recorded.declarations.find(
+    (item) => item.kind === "closure" && item.call === forEach.id,
+  )!;
+  assert.deepEqual(
+    guards(body).map(([branch]) => branch),
+    ["after-exit", "loop"],
+  );
+  assert.deepEqual(guards(flow("each")), [["then", "force"]]);
+  assert.equal(flow("awaited").completion, "awaited");
+  assert.deepEqual(guards(flow("awaited")), [exit, ["then", "force"]]);
+  assert.deepEqual(guards(flow("try")), [exit]);
+  assert.deepEqual(guards(flow("caught")), [exit, ["catch", undefined]]);
+  assert.deepEqual(guards(flow("and")), [exit, ["then", "force && keys.length > 1"]]);
+  const length = recorded.calls.find(
+    (call) => call.name === "length" && call.file === "lib/flow.dart",
+  )!;
+  assert.deepEqual(guards(length), [exit, ["short-circuit-&&", "force"]]);
+  assert.deepEqual(guards(flow("one")), [exit, ["case", "1"]]);
+  assert.deepEqual(guards(flow("other")), [exit, ["default", undefined]]);
+  assert.equal(flow("dropped").completion, "discarded");
+  assert.equal(flow("last").completion, "returned");
   const each = recorded.calls.find((call) => call.name === "each")!;
   assert.equal(each.arguments?.[1]?.closure, true);
   const closure = recorded.declarations.find(
@@ -1250,6 +1308,99 @@ test("GraphQL field resolvers run only for the fields an operation selects, thro
     [
       "HomeLayout.footer HomeQuery.homeLayout → footer",
       "Section.title HomeLayout.sections → title",
+    ],
+  );
+});
+
+test("Dart edges carry how the call's value is used and the guards of the closures holding it", async (t) => {
+  const sources = {
+    "lib/main.dart":
+      "abstract class Store { String? read(String key); }\nList<String?> all(Store store, List<String> keys) => keys.map((key) => key.isNotEmpty ? store.read(key) : null).toList();\n",
+  };
+  const root = await sourceWorkspace(sources);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(`${root}-evidence`, { recursive: true, force: true });
+  });
+  const library = "package:app/main.dart";
+  const span = { file: "lib/main.dart", line: 2, endLine: 2 };
+  const all = `${library}#all`;
+  const path = await writeEvidence(
+    root,
+    "app.json",
+    evidence(
+      sources,
+      [
+        {
+          id: `${library}#Store.read`,
+          name: "read",
+          kind: "method",
+          owner: `${library}#Store`,
+          abstract: true,
+          file: "lib/main.dart",
+          line: 1,
+        },
+        { id: all, name: "all", kind: "function", file: "lib/main.dart", line: 2 },
+        {
+          id: `${all}@70`,
+          name: "<closure>",
+          kind: "closure",
+          parent: all,
+          call: 0,
+          parameter: "toElement",
+          conditions: [
+            { ...span, column: 53, endColumn: 117, branch: "loop", expression: "keys.map(…)" },
+          ],
+          file: "lib/main.dart",
+          line: 2,
+          column: 62,
+        },
+      ],
+      [
+        {
+          from: all,
+          target: "dart:core#Iterable.map",
+          name: "map",
+          owner: "dart:core#Iterable",
+          library: "dart:core",
+          kind: "call",
+          external: true,
+          completion: "captured",
+          file: "lib/main.dart",
+          line: 2,
+          column: 53,
+        },
+        {
+          from: `${all}@70`,
+          target: `${library}#Store.read`,
+          name: "read",
+          owner: `${library}#Store`,
+          library,
+          kind: "call",
+          completion: "captured",
+          conditions: [
+            { ...span, column: 71, endColumn: 85, branch: "then", expression: "key.isNotEmpty" },
+          ],
+          file: "lib/main.dart",
+          line: 2,
+          column: 88,
+        },
+      ],
+    ),
+  );
+  const snapshot = await analyze(root, {
+    adapters: [createDartAdapter([{ root: ".", path }])],
+    resolvers: [],
+  });
+  const read = snapshot.nodes.find((node) => node.label === "Store.read")!;
+  const edge = snapshot.edges.find((item) => item.to === read.id)!;
+  assert.equal(edge.from, snapshot.nodes.find((node) => node.label === "all")!.id);
+  assert.equal(edge.invocation?.completion, "captured");
+  assert.deepEqual(
+    edge.invocation?.conditions.map((item) => [item.branch, item.expression, item.column]),
+    [
+      ["loop", "keys.map(…)", 53],
+      ["then", "key.isNotEmpty", 71],
     ],
   );
 });

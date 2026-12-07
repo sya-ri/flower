@@ -19,6 +19,87 @@ import 'package:crypto/crypto.dart';
 /// Nesting limit for rendered constant values, which keeps recursive structures finite.
 const constantDepth = 40;
 
+/// Longest guard text recorded before it is shortened with an ellipsis.
+const conditionLength = 160;
+
+/// Members of `dart:core` and `dart:collection` that run the closure they receive for each
+/// element, such as `map`, `forEach`, or `List.generate`.
+const iteratingCore = {
+  'any',
+  'every',
+  'expand',
+  'firstWhere',
+  'fold',
+  'forEach',
+  'generate',
+  'indexWhere',
+  'lastIndexWhere',
+  'lastWhere',
+  'map',
+  'reduce',
+  'removeWhere',
+  'replaceAllMapped',
+  'retainWhere',
+  'singleWhere',
+  'skipWhile',
+  'sort',
+  'splitMapJoin',
+  'takeWhile',
+  'updateAll',
+  'where',
+};
+
+/// Members of `dart:async` that run the closure they receive repeatedly.
+const iteratingAsync = {'doWhile', 'forEach'};
+
+/// Extensions of `package:collection` that run the closure they receive for each element.
+const iteratingCollection = {
+  'anyIndexed',
+  'everyIndexed',
+  'expandIndexed',
+  'firstWhereIndexedOrNull',
+  'firstWhereOrNull',
+  'foldIndexed',
+  'forEachIndexed',
+  'forEachIndexedWhile',
+  'forEachWhile',
+  'groupBy',
+  'groupFoldBy',
+  'groupListsBy',
+  'groupSetsBy',
+  'lastWhereIndexedOrNull',
+  'lastWhereOrNull',
+  'mapIndexed',
+  'maxBy',
+  'minBy',
+  'none',
+  'reduceIndexed',
+  'singleWhereIndexedOrNull',
+  'singleWhereOrNull',
+  'sortBy',
+  'sortByCompare',
+  'sortedBy',
+  'sortedByCompare',
+  'splitAfterIndexed',
+  'splitBeforeIndexed',
+  'splitBetweenIndexed',
+  'whereIndexed',
+  'whereNot',
+  'whereNotIndexed',
+};
+
+/// Whether a member runs the closure it receives for each element or repeatedly.
+bool iterates(Element? target) {
+  final name = target?.name;
+  final library = target?.library?.uri.toString() ?? '';
+  if (name == null) return false;
+  if (library == 'dart:core' || library == 'dart:collection')
+    return iteratingCore.contains(name);
+  if (library == 'dart:async') return iteratingAsync.contains(name);
+  return library.startsWith('package:collection/') &&
+      iteratingCollection.contains(name);
+}
+
 Future<void> main(List<String> args) async {
   String? root;
   String? out;
@@ -190,6 +271,12 @@ class _Visitor extends GeneralizingAstVisitor<void> {
   /// Initializers of final local variables, so an argument reading one stands for its value.
   final localInitializers = <Element, Expression>{};
 
+  /// Guards around the code being visited inside its declaration, outermost first.
+  var guards = <Map<String, Object?>>[];
+
+  /// The `loop` guard of a recorded call that runs the closures it receives for each element.
+  final loops = <int, Map<String, Object?>>{};
+
   /// Calls by the expression recorded for them, and arguments waiting for the calls they hold.
   final callsByNode = <AstNode, int>{};
   final pendingArguments = <(Map<String, Object?>, AstNode)>[];
@@ -202,9 +289,9 @@ class _Visitor extends GeneralizingAstVisitor<void> {
     pendingArguments.clear();
   }
 
-  Map<String, Object?> span(AstNode node, [int? offset]) {
+  Map<String, Object?> span(AstNode node, [int? offset, int? until]) {
     final start = result.lineInfo.getLocation(offset ?? node.offset);
-    final end = result.lineInfo.getLocation(node.end);
+    final end = result.lineInfo.getLocation(until ?? node.end);
     return {
       'file': recorder.relative(result.path),
       'line': start.lineNumber,
@@ -214,12 +301,262 @@ class _Visitor extends GeneralizingAstVisitor<void> {
     };
   }
 
-  /// Enter a declaration while visiting its children.
+  /// Enter a declaration while visiting its children. Guards outside it do not hold inside it.
   void enter(String id, AstNode node) {
+    final outer = guards;
+    guards = [];
     stack.add(id);
     node.visitChildren(this);
     stack.removeLast();
+    guards = outer;
   }
+
+  /// Source text between two offsets on one line, shortened when long.
+  (String, bool)? sourceText(int start, int end) {
+    if (start < 0 || end > result.content.length || start >= end) return null;
+    final whole = result.content
+        .substring(start, end)
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (whole.isEmpty) return null;
+    return whole.length > conditionLength
+        ? ('${whole.substring(0, conditionLength - 1)}…', true)
+        : (whole, false);
+  }
+
+  /// A branch, loop, or catch block at a span, with the source text it tests when it tests one.
+  Map<String, Object?> guard(
+    AstNode node,
+    String branch, {
+    bool tested = true,
+    int? start,
+    int? end,
+  }) {
+    final from = start ?? node.offset;
+    final until = end ?? node.end;
+    final text = tested ? sourceText(from, until) : null;
+    return {
+      ...span(node, from, until),
+      'branch': branch,
+      if (text != null) 'expression': text.$1,
+      if (text != null && text.$2) 'expressionTruncated': true,
+    };
+  }
+
+  /// Visit a node with one more guard around it.
+  void guarded(Map<String, Object?> guard, AstNode? node) {
+    if (node == null) return;
+    final outer = guards;
+    guards = [...outer, guard];
+    node.accept(this);
+    guards = outer;
+  }
+
+  /// Visit a block's statements in order. A statement that leaves the block when a test holds,
+  /// such as `if (test) return;` or `value ?? (throw …)`, guards the statements after it with an
+  /// `after-exit` guard, since they run only when the block was not left.
+  void statements(List<Statement> statements) {
+    final outer = guards;
+    for (final statement in statements) {
+      statement.accept(this);
+      if (earlyExit(statement) case final exit?) guards = [...guards, exit];
+    }
+    guards = outer;
+  }
+
+  /// The `after-exit` guard a statement adds when it leaves the block on a test: an `if` whose
+  /// branch leaves while its `else` does not, or a variable initialized with `value ?? (throw …)`.
+  Map<String, Object?>? earlyExit(Statement statement) {
+    switch (statement) {
+      case IfStatement(:final leftParenthesis, :final rightParenthesis)
+          when exits(statement.thenStatement) &&
+              !exits(statement.elseStatement):
+        return guard(
+          statement.expression,
+          'after-exit',
+          start: leftParenthesis.end,
+          end: rightParenthesis.offset,
+        );
+      case VariableDeclarationStatement(:final variables):
+        for (final variable in variables.variables) {
+          if (unwrap(variable.initializer) case BinaryExpression(
+            :final operator,
+            :final leftOperand,
+            :final rightOperand,
+          ) when operator.lexeme == '??' && exits(rightOperand))
+            return guard(leftOperand, 'after-exit');
+        }
+      case ExpressionStatement(:final expression):
+        if (unwrap(expression) case BinaryExpression(
+          :final operator,
+          :final leftOperand,
+          :final rightOperand,
+        ) when operator.lexeme == '??' && exits(rightOperand))
+          return guard(leftOperand, 'after-exit');
+      default:
+    }
+    return null;
+  }
+
+  /// An expression without the parentheses around it.
+  Expression? unwrap(Expression? expression) {
+    var current = expression;
+    while (current is ParenthesizedExpression) current = current.expression;
+    return current;
+  }
+
+  /// Whether running a statement or expression always leaves the enclosing block: a `return`,
+  /// `throw`, `rethrow`, `break`, or `continue`, a call of a function returning `Never`, or a
+  /// block ending in one.
+  bool exits(AstNode? node) => switch (node) {
+    ReturnStatement() || BreakStatement() || ContinueStatement() => true,
+    Block(:final statements) => exits(statements.lastOrNull),
+    ExpressionStatement(:final expression) => exits(expression),
+    ThrowExpression() || RethrowExpression() => true,
+    ParenthesizedExpression(:final expression) => exits(expression),
+    Expression(:final staticType?) => staticType.getDisplayString() == 'Never',
+    _ => false,
+  };
+
+  /// How the code uses the value of an expression right where it is computed.
+  String completion(AstNode node) {
+    var value = node;
+    while (true) {
+      final parent = value.parent;
+      if ((parent is PrefixedIdentifier && parent.identifier == value) ||
+          (parent is PropertyAccess && parent.propertyName == value) ||
+          parent is ParenthesizedExpression ||
+          parent is AsExpression ||
+          (parent is PostfixExpression && parent.operator.lexeme == '!')) {
+        value = parent!;
+        continue;
+      }
+      break;
+    }
+    final parent = value.parent;
+    return switch (parent) {
+      AwaitExpression() => 'awaited',
+      ReturnStatement() => 'returned',
+      ExpressionFunctionBody() => 'returned',
+      ExpressionStatement() => 'discarded',
+      CascadeExpression(:final cascadeSections)
+          when cascadeSections.contains(value) =>
+        'discarded',
+      ForParts(:final updaters) when updaters.contains(value) => 'discarded',
+      null => 'unknown',
+      _ => 'captured',
+    };
+  }
+
+  /// Visit the branches of control flow with the guards each one runs under. Returns whether the
+  /// node was handled.
+  bool branches(AstNode node) {
+    switch (node) {
+      case IfStatement(:final leftParenthesis, :final rightParenthesis):
+        node.expression.accept(this);
+        node.caseClause?.accept(this);
+        guarded(
+          guard(
+            node.expression,
+            'then',
+            start: leftParenthesis.end,
+            end: rightParenthesis.offset,
+          ),
+          node.thenStatement,
+        );
+        if (node.elseStatement case final otherwise?)
+          guarded(guard(otherwise, 'else', tested: false), otherwise);
+      case IfElement(:final leftParenthesis, :final rightParenthesis):
+        node.expression.accept(this);
+        node.caseClause?.accept(this);
+        guarded(
+          guard(
+            node.expression,
+            'then',
+            start: leftParenthesis.end,
+            end: rightParenthesis.offset,
+          ),
+          node.thenElement,
+        );
+        if (node.elseElement case final otherwise?)
+          guarded(guard(otherwise, 'else', tested: false), otherwise);
+      case ConditionalExpression():
+        node.condition.accept(this);
+        guarded(guard(node.condition, 'then'), node.thenExpression);
+        guarded(
+          guard(node.elseExpression, 'else', tested: false),
+          node.elseExpression,
+        );
+      case ForStatement(:final forLoopParts, :final body):
+        forLoopParts.accept(this);
+        guarded(guard(node, 'loop', end: node.rightParenthesis.end), body);
+      case ForElement(:final forLoopParts, :final body):
+        forLoopParts.accept(this);
+        guarded(guard(node, 'loop', end: node.rightParenthesis.end), body);
+      case WhileStatement(:final condition, :final body):
+        condition.accept(this);
+        guarded(guard(node, 'loop', end: node.rightParenthesis.end), body);
+      case DoStatement(:final condition, :final body):
+        guarded(guard(node, 'loop', start: node.whileKeyword.offset), body);
+        condition.accept(this);
+      case SwitchStatement(:final expression, :final members):
+        expression.accept(this);
+        for (final member in members) {
+          final (test, label) = switch (member) {
+            SwitchCase(:final expression) => (expression, 'case'),
+            SwitchPatternCase(:final guardedPattern) => (
+              guardedPattern,
+              defaults(guardedPattern) ? 'default' : 'case',
+            ),
+            _ => (null, 'default'),
+          };
+          test?.accept(this);
+          final outer = guards;
+          guards = [
+            ...outer,
+            guard(test ?? member, label, tested: label == 'case'),
+          ];
+          statements(member.statements);
+          guards = outer;
+        }
+      case SwitchExpression(:final expression, :final cases):
+        expression.accept(this);
+        for (final item in cases) {
+          final pattern = item.guardedPattern;
+          pattern.accept(this);
+          final label = defaults(pattern) ? 'default' : 'case';
+          guarded(
+            guard(pattern, label, tested: label == 'case'),
+            item.expression,
+          );
+        }
+      case TryStatement():
+        node.body.accept(this);
+        for (final clause in node.catchClauses)
+          guarded(guard(clause, 'catch', tested: false), clause);
+        node.finallyBlock?.accept(this);
+      case BinaryExpression(:final operator, :final leftOperand)
+          when const {'&&', '||', '??'}.contains(operator.lexeme):
+        leftOperand.accept(this);
+        guarded(
+          guard(leftOperand, 'short-circuit-${operator.lexeme}'),
+          node.rightOperand,
+        );
+      case AssignmentExpression(:final operator, :final leftHandSide)
+          when operator.lexeme == '??=':
+        leftHandSide.accept(this);
+        guarded(guard(leftHandSide, 'short-circuit-??'), node.rightHandSide);
+      case Block(:final statements):
+        this.statements(statements);
+      default:
+        return false;
+    }
+    return true;
+  }
+
+  /// Whether a case matches every value, as `_` or `default` does.
+  bool defaults(GuardedPattern pattern) =>
+      pattern.whenClause == null && pattern.pattern is WildcardPattern;
 
   @override
   void visitNode(AstNode node) {
@@ -234,6 +571,12 @@ class _Visitor extends GeneralizingAstVisitor<void> {
             : '${stack.lastOrNull ?? ''}@${node.offset}';
         if (id == null) break;
         final receiver = receivers[node];
+        // A closure runs under the guards where it is passed, and for each element when the call
+        // receiving it iterates.
+        final conditions = [
+          ...guards,
+          if (receiver != null) ?loops[receiver.$1],
+        ];
         recorder.declarations.add({
           'id': id,
           'name': '<closure>',
@@ -241,6 +584,7 @@ class _Visitor extends GeneralizingAstVisitor<void> {
           if (stack.isNotEmpty) 'parent': stack.last,
           if (receiver != null) 'call': receiver.$1,
           if (receiver != null) 'parameter': receiver.$2,
+          if (conditions.isNotEmpty) 'conditions': conditions,
           ...span(node),
         });
         return enter(id, node);
@@ -286,6 +630,7 @@ class _Visitor extends GeneralizingAstVisitor<void> {
         // An object pattern reads the getter its field names, also as `:final name`.
         call(node, element, 'get', null);
       default:
+        if (branches(node)) return;
     }
     node.visitChildren(this);
   }
@@ -460,6 +805,7 @@ class _Visitor extends GeneralizingAstVisitor<void> {
     callsByNode[node] = index;
     final location = target?.baseElement.firstFragment.libraryFragment;
     final enclosing = target?.enclosingElement;
+    if (iterates(target)) loops[index] = guard(node, 'loop');
     recorder.calls.add({
       'id': index,
       'from': stack.last,
@@ -480,6 +826,8 @@ class _Visitor extends GeneralizingAstVisitor<void> {
             in (arguments?.arguments ?? const <Argument>[]).indexed)
           this.argument(argument, position, index),
       ],
+      'completion': completion(node),
+      if (guards.isNotEmpty) 'conditions': [...guards],
       ...span(node, offset),
     });
   }

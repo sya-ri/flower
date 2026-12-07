@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import type { InvocationCondition } from "flower-code-analysis";
 
 /**
  * A source span recorded by the analyzer, with one-based lines and columns.
@@ -26,6 +27,15 @@ export interface DartSpan {
    */
   endColumn?: number;
 }
+
+/**
+ * A branch, loop, or catch block around a call or closure inside its declaration.
+ */
+export type DartCondition = Omit<
+  InvocationCondition,
+  "file" | "line" | "column" | "endLine" | "endColumn"
+> &
+  DartSpan;
 
 /**
  * A constant value the analyzer evaluated: a literal, a list, `{ entries }` for a map, `{ type,
@@ -142,6 +152,11 @@ export interface DartDeclaration extends DartSpan {
    * Parameter of that call receiving the closure.
    */
   parameter?: string;
+  /**
+   * Guards where a closure is passed, outermost first, with a `loop` when the function receiving
+   * it runs it for each element.
+   */
+  conditions?: DartCondition[];
   /**
    * Getter identity of the variable an initializer belongs to.
    */
@@ -276,6 +291,14 @@ export interface DartCall extends DartSpan {
    * Arguments in source order.
    */
   arguments?: DartArgument[];
+  /**
+   * How the code uses the call's value: awaited, returned, discarded, or captured.
+   */
+  completion?: string;
+  /**
+   * Branches, loops, and catch blocks around the call inside its declaration, outermost first.
+   */
+  conditions?: DartCondition[];
 }
 
 /**

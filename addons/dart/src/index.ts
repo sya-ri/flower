@@ -6,6 +6,7 @@ import {
   type AnalysisFragment,
   type GraphEdge,
   type GraphNode,
+  type Invocation,
   type LanguageAdapter,
   type NodeKind,
   type SourceLocation,
@@ -260,9 +261,13 @@ export function createDartAdapter(
             stale.add(path);
         }
         evidence.classes.forEach(map);
-        evidence.declarations.forEach(map);
+        for (const declaration of evidence.declarations) {
+          map(declaration);
+          declaration.conditions?.forEach(map);
+        }
         for (const call of evidence.calls) {
           map(call);
+          call.conditions?.forEach(map);
           if (call.targetFile && !posix.isAbsolute(call.targetFile))
             call.targetFile = workspacePath(root, call.targetFile);
         }
@@ -328,6 +333,17 @@ export function createDartAdapter(
         ...(span.endColumn ? { endColumn: span.endColumn } : {}),
       });
 
+      /**
+       * The call being linked, whose use and guards each edge from its source position carries.
+       */
+      let current:
+        | {
+            /** Source position of the call. */
+            at: SourceLocation;
+            /** Use of the call's value and the guards around it. */
+            invocation: Invocation;
+          }
+        | undefined;
       const context: DartContext = {
         workspace,
         declarations,
@@ -399,6 +415,12 @@ export function createDartAdapter(
             confidence,
             evidence,
             ...at,
+            ...(current &&
+            current.at.file === at.file &&
+            current.at.line === at.line &&
+            current.at.column === at.column
+              ? { invocation: current.invocation }
+              : {}),
             ...extra,
           };
           if (!edgeIds.has(edge.id)) {
@@ -495,10 +517,34 @@ export function createDartAdapter(
         if (declaration.kind === "initializer" && declaration.property)
           initializers.set(declaration.property, declaration);
 
+      /**
+       * How a call's value is used and the guards around it, with those of the closures holding it
+       * inside its owner's node, outermost first. Evidence without them records none.
+       */
+      const invocationOf = (call: DartCall, owner: GraphNode): Invocation | undefined => {
+        if (call.completion === undefined) return undefined;
+        const conditions = (call.conditions ?? []).map((guard) => ({
+          ...guard,
+          ...location(guard),
+        }));
+        for (
+          let holder = declarations.get(call.from);
+          holder?.kind === "closure" && byDeclaration.get(holder.id) !== owner;
+          holder = holder.parent ? declarations.get(holder.parent) : undefined
+        )
+          conditions.unshift(
+            ...(holder.conditions ?? []).map((guard) => ({ ...guard, ...location(guard) })),
+          );
+        return { completion: call.completion, conditions };
+      };
+
       for (const call of calls) {
+        current = undefined;
         if (!usable(call.file)) continue;
         const owner = context.owner(call.from);
         if (!owner) continue;
+        const invocation = invocationOf(call, owner);
+        current = invocation && { at: location(call), invocation };
         if (active.some((rule) => rule.call?.(call, owner) === true)) continue;
         const at = location(call);
         // Constructing a source class hands its library-defined callbacks to the library.
