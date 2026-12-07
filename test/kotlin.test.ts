@@ -423,6 +423,29 @@ test("Ktor routes accumulate prefixes through route lambdas and route functions,
     (edge) => edge.from === route.id && edge.kind === "middleware",
   )!;
   assert.equal(middleware.evidence, "ktor-route-plugin");
+  // The function that registers a route keeps its handler, so tracing up from the handler reaches
+  // the registration and the application module, while the route stays reached only by requests.
+  const handler = snapshot.edges.find(
+    (edge) => edge.from === route.id && edge.evidence === "ktor-route-handler",
+  )!.to;
+  const registration = snapshot.edges.find(
+    (edge) => edge.to === handler && edge.evidence === "ktor-route-registration",
+  )!;
+  assert.equal(snapshot.nodes.find((node) => node.id === registration.from)!.label, "items");
+  assert.equal(registration.kind, "callback");
+  const callers = trace(snapshot, handler, "up").nodes;
+  assert.ok(
+    callers.has(
+      snapshot.nodes.find(
+        (node) => node.properties?.kotlinSignature === "example.module(^Application)",
+      )!.id,
+    ),
+  );
+  assert.ok(
+    !snapshot.edges.some(
+      (edge) => edge.to === route.id && edge.evidence === "ktor-route-registration",
+    ),
+  );
 });
 
 test("Application plugins reach the routes of their own Ktor application only", async (t) => {

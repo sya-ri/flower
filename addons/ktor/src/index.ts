@@ -355,6 +355,20 @@ export function ktorRules(c: KotlinContext): KotlinRule {
         const routes = known ? bases : [{ prefix: join(...segments), plugins }];
         const target = c.node(handler.id);
         if (!target) continue;
+        // The handler is a lambda of the declaration that registers the route; giving it a node
+        // of its own must not cut it off from that declaration. The routing DSL calls it for each
+        // request, so the edge reaches the handler rather than the route, and only requests make
+        // a route called.
+        const registrar = c.owner(call.from);
+        if (registrar && registrar !== target)
+          c.addEdge(
+            registrar,
+            target,
+            c.location(call),
+            "callback",
+            "resolved",
+            "ktor-route-registration",
+          );
         const byPath = new Map<string, Set<GraphNode>>();
         for (const route of routes) {
           const path = normalize(join(route.prefix, own));
