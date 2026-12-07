@@ -312,6 +312,43 @@ export interface ProtocolInput {
 }
 
 /**
+ * One field a request selects below the field it requests, with the fields it selects in turn,
+ * such as a GraphQL selection set with its fragments spread in place.
+ */
+export interface FieldSelection {
+  /**
+   * Field name, with any alias resolved.
+   */
+  field: string;
+
+  /**
+   * Type condition of the fragment selecting the field, when one does.
+   */
+  on?: string;
+
+  /**
+   * Fields selected below this one.
+   */
+  selections?: FieldSelection[];
+}
+
+/**
+ * One field on the way from the value a resolver returns to what resolves a field below it.
+ */
+export interface FieldStep {
+  /**
+   * Field name.
+   */
+  name: string;
+
+  /**
+   * Names of the type that has the field and of its supertypes, any of which a type condition
+   * may name.
+   */
+  types: string[];
+}
+
+/**
  * Inputs supplied at one request site, with explicit uncertainty for opaque values.
  */
 export interface SuppliedInputs {
@@ -431,6 +468,17 @@ export interface GraphEdge extends SourceLocation {
    * Protocol inputs supplied by the request site, when an analyzer can establish them.
    */
   supplied?: SuppliedInputs;
+  /**
+   * Fields a request selects below the field it requests. Reachability follows the field edges of
+   * what resolves the requested field only along these selections.
+   */
+  selection?: FieldSelection[];
+  /**
+   * Paths of fields from the value the source resolves to the field the target resolves, one per
+   * way of reaching it. A request reaching the source follows this edge only when it selects one of
+   * them; reaching the source otherwise follows it as any edge.
+   */
+  fieldPaths?: FieldStep[][];
   /**
    * Identity of this source occurrence and relationship kind.
    */
@@ -738,6 +786,47 @@ export function validSuppliedInputs(value: unknown): value is SuppliedInputs {
 }
 
 /**
+ * Validate the fields a request selects, nested selections included.
+ */
+export function validFieldSelections(value: unknown): value is FieldSelection[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item) =>
+        typeof item === "object" &&
+        item !== null &&
+        typeof item.field === "string" &&
+        item.field.length > 0 &&
+        (item.on === undefined || (typeof item.on === "string" && item.on.length > 0)) &&
+        (item.selections === undefined || validFieldSelections(item.selections)),
+    )
+  );
+}
+
+/**
+ * Validate the field paths of a field edge.
+ */
+export function validFieldPaths(value: unknown): value is FieldStep[][] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (path) =>
+        Array.isArray(path) &&
+        path.length > 0 &&
+        path.every(
+          (step) =>
+            typeof step === "object" &&
+            step !== null &&
+            typeof step.name === "string" &&
+            step.name.length > 0 &&
+            Array.isArray(step.types) &&
+            step.types.every((type: unknown) => typeof type === "string"),
+        ),
+    )
+  );
+}
+
+/**
  * Validate saved analysis before graph traversal or HTML rendering.
  */
 export function parseSnapshot(value: unknown): Snapshot {
@@ -899,7 +988,9 @@ export function parseSnapshot(value: unknown): Snapshot {
                 (item.invocation.step.combined === undefined ||
                   text(item.invocation.step.combined)))))) &&
         (item.protocol === undefined || text(item.protocol)) &&
-        (item.supplied === undefined || validSuppliedInputs(item.supplied)),
+        (item.supplied === undefined || validSuppliedInputs(item.supplied)) &&
+        (item.selection === undefined || validFieldSelections(item.selection)) &&
+        (item.fieldPaths === undefined || validFieldPaths(item.fieldPaths)),
     )
   )
     throw new Error("Invalid edges");

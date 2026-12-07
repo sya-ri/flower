@@ -1,3 +1,4 @@
+import type { FieldSelection } from "flower-code-analysis";
 import type {
   DartConstant,
   DartContext,
@@ -23,9 +24,24 @@ interface Operation {
    */
   name?: string;
   /**
-   * Names of the fields selected at the root, aliases resolved.
+   * The fields selected at the root, aliases resolved.
    */
-  fields: string[];
+  fields: RootField[];
+}
+
+/**
+ * One field an operation selects at its root, with what it selects below.
+ */
+interface RootField {
+  /**
+   * Field name.
+   */
+  name: string;
+  /**
+   * Fields selected below it, with fragments spread in place; absent when a fragment it spreads is
+   * not in the document, so the fields it selects are not known.
+   */
+  selection?: FieldSelection[];
 }
 
 /**
@@ -49,24 +65,93 @@ function name(value: DartConstant | undefined): string | undefined {
 }
 
 /**
- * The operations a constant `DocumentNode` defines.
+ * The selections of a `SelectionSetNode`.
+ */
+function selectionsOf(value: DartConstant | undefined): DartConstant[] {
+  const selections = object(value, "SelectionSetNode")?.selections;
+  return Array.isArray(selections) ? selections : [];
+}
+
+/**
+ * The type a `TypeConditionNode` names.
+ */
+function condition(value: DartConstant | undefined): string | undefined {
+  return name(object(object(value, "TypeConditionNode")?.on, "NamedTypeNode")?.name);
+}
+
+/**
+ * The operations a constant `DocumentNode` defines, with the fields each selects. Fragment spreads
+ * are replaced by the fragment's fields, under the fragment's type condition, as inline fragments
+ * are.
  */
 export function documentOperations(value: DartConstant | undefined): Operation[] {
   const definitions = object(value, "DocumentNode")?.definitions;
   if (!Array.isArray(definitions)) return [];
+  const fragments = new Map<string, Record<string, DartConstant>>();
+  for (const definition of definitions) {
+    const fields = object(definition, "FragmentDefinitionNode");
+    const fragment = fields && name(fields.name);
+    if (fields && fragment) fragments.set(fragment, fields);
+  }
+  /**
+   * The fields a selection set selects, or undefined when it spreads a fragment the document lacks.
+   */
+  const selected = (
+    set: DartConstant | undefined,
+    on: string | undefined,
+    spread: string[],
+  ): FieldSelection[] | undefined => {
+    const result: FieldSelection[] = [];
+    for (const selection of selectionsOf(set)) {
+      const field = object(selection, "FieldNode");
+      if (field) {
+        const fieldName = name(field.name);
+        // Meta-fields such as `__typename` are answered by every GraphQL server itself.
+        if (!fieldName || fieldName.startsWith("__")) continue;
+        const below = selected(field.selectionSet, undefined, spread);
+        if (!below) return undefined;
+        result.push({
+          field: fieldName,
+          ...(on ? { on } : {}),
+          ...(below.length ? { selections: below } : {}),
+        });
+        continue;
+      }
+      const inline = object(selection, "InlineFragmentNode");
+      if (inline) {
+        const below = selected(inline.selectionSet, condition(inline.typeCondition) ?? on, spread);
+        if (!below) return undefined;
+        result.push(...below);
+        continue;
+      }
+      const reference = name(object(selection, "FragmentSpreadNode")?.name);
+      if (!reference) continue;
+      const fragment = fragments.get(reference);
+      if (!fragment) return undefined;
+      if (spread.includes(reference)) continue;
+      const below = selected(fragment.selectionSet, condition(fragment.typeCondition), [
+        ...spread,
+        reference,
+      ]);
+      if (!below) return undefined;
+      result.push(...below);
+    }
+    return result;
+  };
   const operations: Operation[] = [];
   for (const definition of definitions) {
     const fields = object(definition, "OperationDefinitionNode");
     const type = fields?.type;
     if (!fields || !type || typeof type !== "object" || Array.isArray(type) || !type.enum) continue;
-    const selections = object(fields.selectionSet, "SelectionSetNode")?.selections;
     operations.push({
       type: type.enum,
       name: name(fields.name),
-      fields: (Array.isArray(selections) ? selections : []).flatMap((selection) => {
-        const field = name(object(selection, "FieldNode")?.name);
-        // Meta-fields such as `__typename` are answered by every GraphQL server itself.
-        return field && !field.startsWith("__") ? [field] : [];
+      fields: selectionsOf(fields.selectionSet).flatMap((selection) => {
+        const field = object(selection, "FieldNode");
+        const fieldName = name(field?.name);
+        if (!field || !fieldName || fieldName.startsWith("__")) return [];
+        const below = selected(field.selectionSet, undefined, []);
+        return [{ name: fieldName, ...(below ? { selection: below } : {}) }];
       }),
     });
   }
@@ -75,8 +160,8 @@ export function documentOperations(value: DartConstant | undefined): Operation[]
 
 /**
  * Constant GraphQL documents built from the gql AST, as code generators such as graphql_codegen
- * and ferry emit them, become nodes that request each root field their operations select.
- * Reading the constant links its readers to the document.
+ * and ferry emit them, become nodes that request each root field their operations select, with
+ * the fields selected below it. Reading the constant links its readers to the document.
  */
 export function gqlRules(context: DartContext): DartRule {
   const documents = new Map<DartDeclaration, Operation[]>();
@@ -113,9 +198,10 @@ export function gqlRules(context: DartContext): DartRule {
               from: node.id,
               protocol: "graphql",
               method: operation.type,
-              address: field,
+              address: field.name,
               serviceId: node.serviceId,
               evidence: "gql-document",
+              ...(field.selection ? { selection: field.selection } : {}),
               ...at,
             });
       }

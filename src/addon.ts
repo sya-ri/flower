@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { parseConfig, type AddonConfig } from "./workspace.ts";
-import { parseSnapshot, validSuppliedInputs } from "./model.ts";
+import { parseSnapshot, validFieldSelections, validSuppliedInputs } from "./model.ts";
 import type { AnalysisContext, AnalysisFragment, LanguageAdapter } from "./analysis-types.ts";
 import { validCapturedInput } from "./provenance-model.ts";
 import { applyNodeContexts } from "./execution.ts";
@@ -202,6 +202,7 @@ export function parseFragment(response: unknown, context: AnalysisContext): Anal
         (request.targetServiceId === undefined ||
           context.services.some((service) => service.id === request.targetServiceId)) &&
         (request.supplied === undefined || validSuppliedInputs(request.supplied)) &&
+        (request.selection === undefined || validFieldSelections(request.selection)) &&
         (request.logicalOperation === undefined || typeof request.logicalOperation === "string") &&
         (request.candidateTargetIds === undefined ||
           (Array.isArray(request.candidateTargetIds) &&

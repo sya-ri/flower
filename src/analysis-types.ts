@@ -94,6 +94,12 @@ export interface BoundaryRequest extends SourceLocation {
   supplied?: import("./model.ts").SuppliedInputs;
 
   /**
+   * Fields the request selects below the field it requests, such as a GraphQL selection set; linked
+   * edges retain them, and reachability follows the requested resolver's field edges along them.
+   */
+  selection?: import("./model.ts").FieldSelection[];
+
+  /**
    * Source-proven destination scope supplied by an analyzer; an empty scope admits no targets.
    */
   candidateTargetIds?: string[];

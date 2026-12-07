@@ -182,6 +182,7 @@ export function linkRequests(
         ...(request.supplied
           ? { supplied: withAddressPath(request.supplied, request.address, byId.get(target)!) }
           : {}),
+        ...(request.selection ? { selection: request.selection } : {}),
         file: request.file,
         line: request.line,
         column: request.column,

@@ -1,5 +1,6 @@
-import type { GraphNode } from "flower-code-analysis";
+import type { FieldStep, GraphNode } from "flower-code-analysis";
 import type {
+  EvidenceAnnotation,
   EvidenceCall,
   EvidenceDeclaration,
   KotlinContext,
@@ -181,47 +182,119 @@ export function graphqlKotlinRules(context: KotlinContext): KotlinRule {
        */
       const field = (member: EvidenceDeclaration) =>
         (member.kind === "function" || member.kind === "getter") &&
-        // The schema leaves out what the compiler writes, such as a data class's `copy`.
+        // The schema leaves out what the compiler writes, such as a data class's `copy`, and the
+        // members every object has.
         !member.generated &&
+        !member.overrides?.some((overridden) => overridden.startsWith("kotlin.Any.")) &&
         (!member.visibility || member.visibility === "public") &&
         !member.annotations?.some((item) => item.type === ignoreAnnotation);
-      // Pairs of a resolving node and a type already connected, so each pair is visited once.
-      const visited = new Set<string>();
+      /**
+       * The schema name of a class or member: its `@GraphQLName`, or its own name.
+       */
+      const schemaName = (annotations: EvidenceAnnotation[] | undefined, fallback: string) => {
+        const renamed = annotations?.find((item) => item.type === nameAnnotation)?.arguments.value;
+        return typeof renamed === "string" ? renamed : fallback;
+      };
+      /**
+       * A class and its source supertypes, the class first.
+       */
+      const lineage = (name: string) => {
+        const owners = [name];
+        for (let index = 0; index < owners.length; index++)
+          for (const supertype of context.classes.get(owners[index]!)?.supertypes ?? [])
+            if (context.classes.has(supertype) && !owners.includes(supertype))
+              owners.push(supertype);
+        return owners;
+      };
+      /**
+       * A field of a class, with the schema names of the class and its supertypes that a type
+       * condition may name.
+       */
+      const step = (name: string, owner: string): FieldStep => ({
+        name,
+        types: lineage(owner).map((type) =>
+          schemaName(context.classes.get(type)?.annotations, type.split(".").at(-1)!),
+        ),
+      });
+      /**
+       * Whether a class becomes a schema type with fields: an enum becomes an enum, and a value
+       * class a scalar, whose functions are not fields.
+       */
+      const objectType = (name: string) => {
+        const type = context.classes.get(name);
+        return (
+          !!type &&
+          type.kind !== "ENUM_CLASS" &&
+          !type.annotations.some((item) => item.type === "kotlin.jvm.JvmInline")
+        );
+      };
+      // Field edges by their source and target, with each path of fields that leads to the target.
+      const fields = new Map<
+        string,
+        {
+          /** Resolving node. */
+          from: GraphNode;
+          /** Field resolver. */
+          to: GraphNode;
+          /** Field resolver's declaration. */
+          member: EvidenceDeclaration;
+          /** Paths of fields, keyed by their names and types. */
+          paths: Map<string, FieldStep[]>;
+        }
+      >();
+      // Resolving nodes whose returned types are already followed.
+      const expanded = new Set<string>();
 
       /**
        * Connect what resolves a value to the field resolvers of the value's type, one level at a
        * time: a resolver reaches the resolvers of the type it returns. A type is followed into the
        * types of its public properties and its subtypes, and serves the fields its source
-       * supertypes implement, as an interface's default methods.
+       * supertypes implement, as an interface's default methods. Each edge keeps the paths of
+       * fields from the resolved value to the field it resolves, so a request reaches only the
+       * fields it selects.
        */
-      const resolvers = (from: GraphNode, type: string | undefined) => {
+      const resolvers = (
+        from: GraphNode,
+        type: string | undefined,
+        path: FieldStep[] = [],
+        within: string[] = [],
+      ) => {
+        if (!path.length) {
+          const key = `${from.id}|${type}`;
+          if (expanded.has(key)) return;
+          expanded.add(key);
+        }
         for (const name of mentioned(type)) {
-          const key = `${from.id}|${name}`;
-          if (visited.has(key)) continue;
-          visited.add(key);
+          // A type that contains itself through its properties ends the path there.
+          if (within.includes(name) || !objectType(name)) continue;
+          const inside = [...within, name];
           for (const property of context.classes.get(name)?.properties ?? [])
-            if (!property.visibility || property.visibility === "public")
-              resolvers(from, property.type);
-          for (const subtype of subtypes.get(name) ?? []) resolvers(from, subtype);
-          const owners = [name];
-          for (let index = 0; index < owners.length; index++)
-            for (const supertype of context.classes.get(owners[index]!)?.supertypes ?? [])
-              if (context.classes.has(supertype) && !owners.includes(supertype))
-                owners.push(supertype);
-          for (const owner of owners)
+            if (
+              (!property.visibility || property.visibility === "public") &&
+              !property.annotations?.some((item) => item.type === ignoreAnnotation)
+            )
+              resolvers(
+                from,
+                property.type,
+                [...path, step(schemaName(property.annotations, property.name), name)],
+                inside,
+              );
+          for (const subtype of subtypes.get(name) ?? []) resolvers(from, subtype, path, inside);
+          for (const owner of lineage(name))
             for (const member of members.get(owner) ?? []) {
               if (!field(member)) continue;
               const node = context.node(member.id);
               if (!node) continue;
-              if (node !== from)
-                context.addEdge(
-                  from,
-                  node,
-                  context.location(member),
-                  "call",
-                  "inferred",
-                  "graphql-kotlin-field",
-                );
+              if (node !== from) {
+                const fieldPath = [
+                  ...path,
+                  step(schemaName(member.annotations, member.name), name),
+                ];
+                const key = `${from.id}>${node.id}`;
+                const entry = fields.get(key) ?? { from, to: node, member, paths: new Map() };
+                entry.paths.set(JSON.stringify(fieldPath), fieldPath);
+                fields.set(key, entry);
+              }
               resolvers(node, member.returns);
             }
         }
@@ -253,6 +326,18 @@ export function graphqlKotlinRules(context: KotlinContext): KotlinRule {
           resolvers(node, member.returns);
         }
       }
+      for (const { from, to, member, paths } of fields.values())
+        context.addEdge(
+          from,
+          to,
+          context.location(member),
+          "call",
+          "inferred",
+          "graphql-kotlin-field",
+          {
+            fieldPaths: [...paths.values()],
+          },
+        );
     },
   };
 }

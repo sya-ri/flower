@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { sourceWorkspace } from "./helpers.ts";
 import { analyze } from "../src/analyze.ts";
 import { trace } from "../src/graph.ts";
+import { reach, reachability } from "../src/reachability.ts";
 import {
   createDartAdapter,
   type DartCall,
@@ -1014,5 +1015,217 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
         names: [{ type: "package:sample/main.dart#Name", fields: { value: "home" } }],
       },
     },
+  );
+});
+
+test("GraphQL field resolvers run only for the fields an operation selects, through fragments and type conditions", async (t) => {
+  const app = {
+    "app/lib/main.dart": "void main() => documentNodeQueryHome;\n",
+    "app/lib/home.graphql.dart": "const documentNodeQueryHome = DocumentNode(definitions: []);\n",
+  };
+  const server = {
+    "server/src/HomeQuery.kt":
+      'class HomeQuery : Query { fun homeLayout() = HomeLayout() }\nclass HomeLayout(val banner: Banner) { fun sections(): List<Section> = listOf()\n fun footer() = "" }\nclass Banner { fun text() = "" }\nclass Section { fun items() = ""\n fun title() = "" }\n',
+  };
+  const root = await sourceWorkspace({ ...app, ...server });
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(`${root}-evidence`, { recursive: true, force: true });
+  });
+  /**
+   * A selection set of the given selections.
+   */
+  const set = (...selections: DartConstant[]) => ast("SelectionSetNode", { selections });
+  /**
+   * A field selection, with the fields it selects below.
+   */
+  const field = (name: string, ...below: DartConstant[]) =>
+    ast("FieldNode", {
+      name: named(name),
+      alias: null,
+      ...(below.length ? { selectionSet: set(...below) } : {}),
+    });
+  /**
+   * A type condition naming a type.
+   */
+  const on = (type: string) =>
+    ast("TypeConditionNode", { on: ast("NamedTypeNode", { name: named(type) }) });
+  // query Home { homeLayout { sections { ...SectionItems ... on Other { title } } banner { text } } }
+  // fragment SectionItems on Section { items }
+  const document = ast("DocumentNode", {
+    definitions: [
+      ast("OperationDefinitionNode", {
+        type: { type: "package:gql/src/ast/ast.dart#OperationType", enum: "query" },
+        name: named("Home"),
+        selectionSet: set(
+          field(
+            "homeLayout",
+            field(
+              "sections",
+              ast("FragmentSpreadNode", { name: named("SectionItems") }),
+              ast("InlineFragmentNode", {
+                typeCondition: on("Other"),
+                selectionSet: set(field("title")),
+              }),
+            ),
+            field("banner", field("text")),
+          ),
+        ),
+      }),
+      ast("FragmentDefinitionNode", {
+        name: named("SectionItems"),
+        typeCondition: on("Section"),
+        selectionSet: set(field("items")),
+      }),
+    ],
+  });
+  const dartPath = await writeEvidence(
+    root,
+    "app.json",
+    evidence(
+      {
+        "lib/main.dart": app["app/lib/main.dart"],
+        "lib/home.graphql.dart": app["app/lib/home.graphql.dart"],
+      },
+      [
+        {
+          id: "package:app/main.dart#main",
+          name: "main",
+          kind: "function",
+          file: "lib/main.dart",
+          line: 1,
+        },
+        {
+          id: "init:package:app/home.graphql.dart.documentNodeQueryHome",
+          name: "documentNodeQueryHome",
+          kind: "initializer",
+          property: "get:package:app/home.graphql.dart.documentNodeQueryHome",
+          static: true,
+          constant: document,
+          file: "lib/home.graphql.dart",
+          line: 1,
+        },
+      ],
+      [
+        {
+          from: "package:app/main.dart#main",
+          target: "get:package:app/home.graphql.dart.documentNodeQueryHome",
+          name: "documentNodeQueryHome",
+          library: "package:app/home.graphql.dart",
+          kind: "get",
+          file: "lib/main.dart",
+          line: 1,
+        },
+      ],
+    ),
+  );
+  /**
+   * A Kotlin function declaration in the server source.
+   */
+  const fun = (
+    owner: string,
+    name: string,
+    line: number,
+    returns: string,
+  ): EvidenceDeclaration => ({
+    id: `example.${owner}.${name}()`,
+    name,
+    kind: "function",
+    owner: `example.${owner}`,
+    returns,
+    file: "src/HomeQuery.kt",
+    line,
+  });
+  const kotlin: ModuleEvidence = {
+    schema: "flower-kotlin-ir/1",
+    module: "<main>",
+    files: [
+      {
+        path: "src/HomeQuery.kt",
+        sha256: createHash("sha256").update(server["server/src/HomeQuery.kt"]).digest("hex"),
+        package: "example",
+      },
+    ],
+    classes: ["HomeQuery", "HomeLayout", "Banner", "Section", "Store"].map((name, index) => ({
+      id: `example.${name}`,
+      name,
+      kind: "CLASS",
+      supertypes: name === "HomeQuery" ? ["com.expediagroup.graphql.server.operations.Query"] : [],
+      annotations: [],
+      ...(name === "HomeLayout"
+        ? {
+            properties: [
+              { id: "example.HomeLayout.banner", name: "banner", type: "example.Banner" },
+              // A property the schema leaves out holds what the resolvers use, not a field.
+              {
+                id: "example.HomeLayout.store",
+                name: "store",
+                type: "example.Store",
+                annotations: [
+                  {
+                    type: "com.expediagroup.graphql.generator.annotations.GraphQLIgnore",
+                    arguments: {},
+                  },
+                ],
+              },
+            ],
+          }
+        : {}),
+      file: "src/HomeQuery.kt",
+      line: index + 1,
+    })),
+    declarations: [
+      fun("HomeQuery", "homeLayout", 1, "example.HomeLayout"),
+      fun("HomeLayout", "sections", 2, "kotlin.collections.List<example.Section>"),
+      fun("HomeLayout", "footer", 3, "kotlin.String"),
+      fun("Banner", "text", 4, "kotlin.String"),
+      fun("Section", "items", 5, "kotlin.String"),
+      fun("Section", "title", 6, "kotlin.String"),
+      fun("Store", "load", 7, "kotlin.String"),
+    ],
+    calls: [] as EvidenceCall[],
+  };
+  const kotlinDirectory = `${root}-evidence/kotlin`;
+  await mkdir(kotlinDirectory, { recursive: true });
+  await writeFile(join(kotlinDirectory, "main.json"), JSON.stringify(kotlin));
+  const snapshot = await analyze(root, {
+    adapters: [
+      createDartAdapter([{ root: "app", path: dartPath }], [gqlRules]),
+      createKotlinAdapter([{ root: "server", directory: kotlinDirectory }], [graphqlKotlinRules]),
+    ],
+    resolvers: [graphqlResolver],
+  });
+  const main = snapshot.nodes.find((node) => node.label === "main")!;
+  const { reached } = reach(snapshot, [main]);
+  /**
+   * Whether the node with the given label runs from `main`.
+   */
+  const runs = (label: string) =>
+    snapshot.nodes.some((node) => node.label === label && reached.has(node.id));
+  assert.ok(runs("HomeLayout.sections"));
+  // The fragment SectionItems spreads `items` on Section, and a property's type is followed into.
+  assert.ok(runs("Section.items"));
+  assert.ok(runs("Banner.text"));
+  // Nothing selects `footer`, and `title` is selected only on another type.
+  assert.ok(!runs("HomeLayout.footer"));
+  assert.ok(!runs("Section.title"));
+  // An ignored property is not followed into its type's functions.
+  const load = snapshot.nodes.find((node) => node.label === "Store.load")!;
+  assert.ok(!snapshot.edges.some((edge) => edge.to === load.id && edge.fieldPaths));
+  // A trace still follows every edge.
+  assert.ok(
+    snapshot.nodes.some(
+      (node) =>
+        node.label === "Section.title" && trace(snapshot, main.id, "down").nodes.has(node.id),
+    ),
+  );
+  assert.deepEqual(
+    reachability(snapshot)
+      .fields.unselected.map((item) => `${item.label} ${item.paths.join(" ")}`)
+      .sort(),
+    [
+      "HomeLayout.footer HomeQuery.homeLayout → footer",
+      "Section.title HomeLayout.sections → title",
+    ],
   );
 });
