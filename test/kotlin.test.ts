@@ -2111,6 +2111,7 @@ fun sync(store: Store, keys: List<String>, force: Boolean): String? {
  build { store.read("once") }
  return value
 }
+data class Entry(val key: String, val note: String?)
 fun build(block: () -> Unit) = block()
 fun first(store: Store) = store.read("returned")
 `,
@@ -2182,6 +2183,17 @@ fun first(store: Store) = store.read("returned")
   assert.equal(each.completion, "returned");
   const once = module.declarations.find((declaration) => declaration.id === store("once").from)!;
   assert.equal(once.conditions, undefined);
+  // Members the compiler writes, such as a data class's `equals`, branch at the class's own span,
+  // so their calls record no guards.
+  const generated = new Set(
+    module.declarations
+      .filter((declaration) => declaration.generated)
+      .map((declaration) => declaration.id),
+  );
+  assert.ok(module.calls.some((call) => generated.has(call.from)));
+  assert.ok(
+    module.calls.every((call) => !generated.has(call.from) || call.conditions === undefined),
+  );
 });
 
 test("Calls inside lambdas carry the guards of the lambdas their owner's node holds", async (t) => {

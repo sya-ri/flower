@@ -161,6 +161,12 @@ class EvidenceRecorder(
         /** The guards a lambda is passed under, with a loop when the receiving function iterates. */
         private val lambdaGuards = IdentityHashMap<IrFunction, List<Json.Obj>>()
 
+        /**
+         * Whether the innermost declaration is one the compiler or a compiler plugin wrote, whose
+         * branches carry the span of the source declaration they were generated for, or none.
+         */
+        private var synthetic = false
+
         /** `when` expressions the compiler writes for `?:` and `?.`, by the operator. */
         private val operators = IdentityHashMap<IrWhen, IrStatementOrigin>()
 
@@ -290,7 +296,15 @@ class EvidenceRecorder(
                     "file" to path,
                     *span(declaration).toTypedArray(),
                 )
-            within(id) { declaration.acceptChildrenVoid(this) }
+            val outer = synthetic
+            // A declaration without a source position, such as a serializer's `write$Self`, is written
+            // by the compiler too.
+            synthetic = generated(declaration) == true || declaration.startOffset < 0
+            try {
+                within(id) { declaration.acceptChildrenVoid(this) }
+            } finally {
+                synthetic = outer
+            }
         }
 
         override fun visitCall(expression: IrCall) {
@@ -421,6 +435,7 @@ class EvidenceRecorder(
             guard: Json.Obj,
             visit: () -> Unit,
         ) {
+            if (synthetic) return visit()
             val outer = guards
             guards = outer + guard
             try {
@@ -550,7 +565,7 @@ class EvidenceRecorder(
                     val lambda = lambdaOf(argument)
                     if (lambda != null) {
                         lambdaOrigins[lambda] = id to parameter.name.asString()
-                        lambdaGuards[lambda] = if (iterates(target)) guards + guard(expression, "loop", true) else guards
+                        lambdaGuards[lambda] = if (iterates(target) && !synthetic) guards + guard(expression, "loop", true) else guards
                     }
                     Json.obj(
                         "name" to parameter.name.asString(),
