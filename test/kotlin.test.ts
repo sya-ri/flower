@@ -23,6 +23,7 @@ import { sqldelightRules } from "../addons/sqldelight/src/index.ts";
 import { komapperRules } from "../addons/komapper/src/index.ts";
 import { koinRules } from "../addons/koin/src/index.ts";
 import { graphqlKotlinRules } from "../addons/graphql-kotlin/src/index.ts";
+import { serializationRules } from "../addons/kotlinx-serialization/src/index.ts";
 import { webRules, scriptExtensions } from "./rules.ts";
 
 /**
@@ -2270,5 +2271,390 @@ test("Calls inside lambdas carry the guards of the lambdas their owner's node ho
   assert.deepEqual(
     edge.invocation?.conditions.map((item) => item.branch),
     ["loop", "then"],
+  );
+});
+
+test("Library contracts limited to client classes leave request models, builders, and factories as library calls", async (t) => {
+  const sources = {
+    "src/Storage.kt":
+      'package example\nfun upload(client: StorageClient) { client.putObject(PutRequest.builder().key("k").build()) }\n',
+  };
+  const root = await sourceWorkspace(sources);
+  const sdk = "com.example.sdk.services.storage";
+  const receiver = [{ name: "<this>", kind: "DispatchReceiver", type: "?" }];
+  /**
+   * A call into the SDK at a column of the source line.
+   */
+  const call = (owner: string, member: string, column: number, instance: boolean) => ({
+    from: "example.upload(StorageClient)",
+    target: `${owner}.${member}()`,
+    name: `${owner}.${member}`,
+    owner,
+    package: owner.slice(0, owner.lastIndexOf(".")),
+    kind: "call" as const,
+    external: true,
+    arguments: instance ? receiver : [],
+    file: "src/Storage.kt",
+    line: 2,
+    column,
+  });
+  const module = evidence(
+    sources,
+    [
+      {
+        id: "example.upload(StorageClient)",
+        name: "upload",
+        kind: "function",
+        file: "src/Storage.kt",
+        line: 2,
+      },
+    ],
+    [
+      call(`${sdk}.StorageClient`, "putObject", 37, true),
+      call(`${sdk}.model.PutRequest`, "builder", 58, false),
+      call(`${sdk}.model.PutRequest.Builder`, "key", 68, true),
+      call(`${sdk}.model.PutRequest.Builder`, "build", 77, true),
+      call(`${sdk}.StorageClient`, "builder", 80, false),
+    ],
+  );
+  const directory = await writeEvidence(root, module);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [
+      createKotlinAdapter(
+        [{ root: ".", directory }],
+        [
+          (c) =>
+            libraryContractRules(c, [
+              {
+                package: "com.example.sdk.services.{name}",
+                label: "SDK {name}",
+                clients: ["*Client"],
+              },
+            ]),
+        ],
+      ),
+    ],
+    resolvers: [],
+  });
+  const storage = snapshot.nodes.find((node) => node.label === "SDK storage")!;
+  assert.deepEqual(
+    snapshot.edges.filter((edge) => edge.to === storage.id).map((edge) => edge.kind),
+    ["putObject"],
+  );
+  assert.ok(snapshot.nodes.some((node) => node.runtime === "library"));
+});
+
+test("Constructing a class reaches its init blocks and the methods a library calls on it", async (t) => {
+  const sources = {
+    "src/Main.kt":
+      'package example\nclass Provider { val client: String\n init { client = connect() } }\nfun connect() = "c"\nclass Checker : Library.Callback { override fun check() = connect() }\nfun main() { Provider(); Library.register(Checker()) }\n',
+  };
+  const root = await sourceWorkspace(sources);
+  const module = evidence(
+    sources,
+    [
+      {
+        id: "example.Provider.<init>()",
+        name: "<init>",
+        kind: "constructor",
+        owner: "example.Provider",
+        file: "src/Main.kt",
+        line: 2,
+      },
+      {
+        id: "example.Provider.<init>@40",
+        name: "init",
+        kind: "initializer",
+        owner: "example.Provider",
+        block: true,
+        file: "src/Main.kt",
+        line: 3,
+      },
+      { id: "example.connect()", name: "connect", kind: "function", file: "src/Main.kt", line: 4 },
+      {
+        id: "example.Checker.<init>()",
+        name: "<init>",
+        kind: "constructor",
+        owner: "example.Checker",
+        file: "src/Main.kt",
+        line: 5,
+      },
+      {
+        id: "example.Checker.check()",
+        name: "check",
+        kind: "function",
+        owner: "example.Checker",
+        overrides: ["vendor.Library.Callback.check()"],
+        file: "src/Main.kt",
+        line: 5,
+        column: 53,
+      },
+      {
+        id: "example.Checker.toString()",
+        name: "toString",
+        kind: "function",
+        owner: "example.Checker",
+        overrides: ["kotlin.Any.toString()"],
+        file: "src/Main.kt",
+        line: 5,
+        column: 70,
+      },
+      { id: "example.main()", name: "main", kind: "function", file: "src/Main.kt", line: 6 },
+    ],
+    [
+      {
+        from: "example.Provider.<init>@40",
+        target: "example.connect()",
+        name: "example.connect",
+        package: "example",
+        kind: "call",
+        file: "src/Main.kt",
+        line: 3,
+        column: 19,
+      },
+      {
+        from: "example.Checker.check()",
+        target: "example.connect()",
+        name: "example.connect",
+        package: "example",
+        kind: "call",
+        file: "src/Main.kt",
+        line: 5,
+        column: 74,
+      },
+      {
+        from: "example.main()",
+        target: "example.Provider.<init>()",
+        name: "example.Provider.<init>",
+        owner: "example.Provider",
+        package: "example",
+        kind: "constructor",
+        file: "src/Main.kt",
+        line: 6,
+        column: 14,
+      },
+      {
+        from: "example.main()",
+        target: "example.Checker.<init>()",
+        name: "example.Checker.<init>",
+        owner: "example.Checker",
+        package: "example",
+        kind: "constructor",
+        file: "src/Main.kt",
+        line: 6,
+        column: 42,
+      },
+    ],
+    [
+      {
+        id: "example.Provider",
+        name: "Provider",
+        kind: "CLASS",
+        file: "src/Main.kt",
+        line: 2,
+        supertypes: ["kotlin.Any"],
+        annotations: [],
+      },
+      {
+        id: "example.Checker",
+        name: "Checker",
+        kind: "CLASS",
+        file: "src/Main.kt",
+        line: 5,
+        supertypes: ["vendor.Library.Callback"],
+        annotations: [],
+      },
+    ],
+  );
+  const directory = await writeEvidence(root, module);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [createKotlinAdapter([{ root: ".", directory }])],
+    resolvers: [],
+  });
+  const main = snapshot.nodes.find((node) => node.label === "main")!;
+  const reached = trace(snapshot, main.id, "down").nodes;
+  const labels = snapshot.nodes.filter((node) => reached.has(node.id)).map((node) => node.label);
+  // The constructor calls nothing itself, but runs the `init` block that connects.
+  assert.ok(labels.includes("Provider.init"));
+  assert.ok(labels.includes("Checker.check"));
+  assert.ok(!labels.includes("Checker.toString"));
+  assert.equal(
+    snapshot.edges.find(
+      (edge) => edge.to === snapshot.nodes.find((node) => node.label === "Checker.check")!.id,
+    )?.evidence,
+    "kotlin-library-callback",
+  );
+});
+
+test("A library call naming a serializable class as a type argument reaches its generated serializer", async (t) => {
+  const sources = {
+    "src/Main.kt":
+      "package example\n@Serializable data class Request(val name: String) { init { require(name.isNotBlank()) } }\nfun handle(call: Call) { call.receive<Request>() }\n",
+  };
+  const root = await sourceWorkspace(sources);
+  const serializer = "example.Request.$serializer";
+  const module = evidence(
+    sources,
+    [
+      {
+        id: "example.Request.<init>(kotlin.String)",
+        name: "<init>",
+        kind: "constructor",
+        owner: "example.Request",
+        file: "src/Main.kt",
+        line: 2,
+      },
+      {
+        id: "example.Request.<init>@60",
+        name: "init",
+        kind: "initializer",
+        owner: "example.Request",
+        block: true,
+        file: "src/Main.kt",
+        line: 2,
+        column: 50,
+      },
+      {
+        id: `${serializer}.<init>()`,
+        name: "<init>",
+        kind: "constructor",
+        owner: serializer,
+        generated: true,
+        file: "src/Main.kt",
+        line: 2,
+      },
+      {
+        id: `${serializer}.deserialize(kotlinx.serialization.encoding.Decoder)`,
+        name: "deserialize",
+        kind: "function",
+        owner: serializer,
+        generated: true,
+        overrides: [
+          "kotlinx.serialization.DeserializationStrategy.deserialize(kotlinx.serialization.encoding.Decoder)",
+        ],
+        file: "src/Main.kt",
+        line: 2,
+        column: 2,
+      },
+      {
+        id: "example.Request.Companion.serializer()",
+        name: "serializer",
+        kind: "function",
+        owner: "example.Request.Companion",
+        generated: true,
+        file: "src/Main.kt",
+        line: 2,
+        column: 3,
+      },
+      {
+        id: "example.handle(Call)",
+        name: "handle",
+        kind: "function",
+        file: "src/Main.kt",
+        line: 3,
+      },
+    ],
+    [
+      {
+        from: "example.Request.<init>@60",
+        target: "kotlin.require(kotlin.Boolean)",
+        name: "kotlin.require",
+        package: "kotlin",
+        kind: "call",
+        external: true,
+        file: "src/Main.kt",
+        line: 2,
+        column: 57,
+      },
+      {
+        from: `${serializer}.deserialize(kotlinx.serialization.encoding.Decoder)`,
+        target: "example.Request.<init>(kotlin.String)",
+        name: "example.Request.<init>",
+        owner: "example.Request",
+        package: "example",
+        kind: "constructor",
+        file: "src/Main.kt",
+        line: 2,
+        column: 2,
+      },
+      {
+        from: "example.handle(Call)",
+        target: "io.ktor.server.request.receive(^Call)",
+        name: "io.ktor.server.request.receive",
+        package: "io.ktor.server.request",
+        kind: "call",
+        external: true,
+        typeArguments: ["example.Request"],
+        file: "src/Main.kt",
+        line: 3,
+        column: 31,
+      },
+      {
+        from: "example.handle(Call)",
+        target: "kotlin.collections.emptyList()",
+        name: "kotlin.collections.emptyList",
+        package: "kotlin.collections",
+        kind: "call",
+        external: true,
+        typeArguments: ["example.Request"],
+        file: "src/Main.kt",
+        line: 3,
+        column: 50,
+      },
+    ],
+    [
+      {
+        id: "example.Request",
+        name: "Request",
+        kind: "CLASS",
+        file: "src/Main.kt",
+        line: 2,
+        supertypes: ["kotlin.Any"],
+        annotations: [],
+      },
+      {
+        id: serializer,
+        name: "$serializer",
+        kind: "OBJECT",
+        file: "src/Main.kt",
+        line: 2,
+        supertypes: ["kotlinx.serialization.internal.GeneratedSerializer"],
+        annotations: [],
+      },
+    ],
+  );
+  const directory = await writeEvidence(root, module);
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
+  });
+  const snapshot = await analyze(root, {
+    adapters: [createKotlinAdapter([{ root: ".", directory }], [serializationRules])],
+    resolvers: [],
+  });
+  const handle = snapshot.nodes.find((node) => node.label === "handle")!;
+  const reached = trace(snapshot, handle.id, "down").nodes;
+  const labels = snapshot.nodes.filter((node) => reached.has(node.id)).map((node) => node.label);
+  assert.ok(labels.some((label) => label.endsWith("deserialize")));
+  assert.ok(labels.includes("Request.init"));
+  assert.ok(labels.some((label) => label.endsWith("serializer")));
+  // The standard library does not serialize the values it builds.
+  assert.deepEqual(
+    [
+      ...new Set(
+        snapshot.edges
+          .filter((edge) => edge.evidence === "kotlinx-serializer")
+          .map((edge) => edge.column),
+      ),
+    ],
+    [31],
   );
 });

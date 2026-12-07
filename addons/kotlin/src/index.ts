@@ -101,6 +101,13 @@ export interface KotlinContext {
   node(declaration: string): GraphNode | undefined;
 
   /**
+   * The methods a library calls on an instance of a source class: those overriding a library's
+   * declarations, in the class and its source superclasses, other than `equals`, `hashCode`, and
+   * `toString`. Call it once every declaration has its node.
+   */
+  callbacks(type: string): GraphNode[];
+
+  /**
    * Register a node at a source location of the workspace.
    */
   addNode(
@@ -329,6 +336,14 @@ export function createKotlinAdapter(
       });
 
       /**
+       * Declarations by the class that declares them.
+       */
+      const members = new Map<string, EvidenceDeclaration[]>();
+      for (const declaration of declarations.values())
+        if (declaration.owner)
+          members.set(declaration.owner, [...(members.get(declaration.owner) ?? []), declaration]);
+
+      /**
        * The call being linked, whose use and guards each edge from its source position carries.
        */
       let current:
@@ -374,6 +389,29 @@ export function createKotlinAdapter(
           return undefined;
         },
         node: (id) => byDeclaration.get(id),
+        /**
+         * Library overrides of a class and its source superclasses.
+         */
+        callbacks(type) {
+          const found: GraphNode[] = [];
+          const seen = new Set<string>();
+          const pending = [type];
+          while (pending.length) {
+            const current = pending.pop()!;
+            if (seen.has(current)) continue;
+            seen.add(current);
+            for (const declaration of members.get(current) ?? []) {
+              const node = byDeclaration.get(declaration.id);
+              if (
+                node?.properties?.libraryOverride &&
+                !declaration.overrides?.every((overridden) => overridden.startsWith("kotlin.Any."))
+              )
+                found.push(node);
+            }
+            pending.push(...(classes.get(current)?.supertypes ?? []));
+          }
+          return found;
+        },
         location,
         /**
          * Register a node once by identity.
@@ -457,6 +495,13 @@ export function createKotlinAdapter(
         return [...seen];
       };
       const callers = new Set(calls.map((call) => call.from));
+      // A constructor runs its class's `init { }` blocks, so it needs a node to reach them even
+      // when it calls nothing itself.
+      for (const declaration of declarations.values())
+        if (declaration.block && declaration.owner)
+          for (const constructor of declarations.values())
+            if (constructor.kind === "constructor" && constructor.owner === declaration.owner)
+              callers.add(constructor.id);
       // A call inside a lambda is a call of the declaration holding the lambda, as for an
       // initializer whose value is a lambda. Holders added here are visited too.
       for (const from of callers) {
@@ -593,6 +638,23 @@ export function createKotlinAdapter(
         if (!owner) continue;
         const invocation = invocationOf(call, owner);
         current = invocation && { at: location(call), invocation };
+        // Constructing a class, or using an object, hands the instance to whatever library it is
+        // given to, which calls the methods the class overrides.
+        const constructed =
+          call.kind === "constructor" || call.kind === "reference"
+            ? declarations.get(call.target)
+            : undefined;
+        if (constructed?.kind === "constructor" && constructed.owner)
+          for (const method of context.callbacks(constructed.owner))
+            if (method !== owner)
+              context.addEdge(
+                owner,
+                method,
+                location(call),
+                "callback",
+                "inferred",
+                "kotlin-library-callback",
+              );
         if (active.some((rule) => rule.call?.(call, owner) === true)) continue;
         const at = location(call);
         const target = byDeclaration.get(call.target);
@@ -711,6 +773,14 @@ export interface LibraryContract {
    * Destination label; `{name}` repeats the captured segment.
    */
   label: string;
+
+  /**
+   * Simple names of the classes whose methods reach the system, with `*` standing for any text,
+   * such as `*Client`. Only a method called on an instance of one of them reaches it; calls on the
+   * package's other classes, such as request models and their builders, and static factories such
+   * as `builder()`, stay library calls. Without it, every call into the package reaches the system.
+   */
+  clients?: string[];
 }
 
 /**
@@ -721,6 +791,15 @@ export function libraryContractRules(context: KotlinContext, options?: unknown):
   const contracts = (Array.isArray(options) ? options : []) as LibraryContract[];
   const patterns = contracts.map((contract) => ({
     contract,
+    clients: contract.clients?.map(
+      (client) =>
+        new RegExp(
+          `^${client
+            .split("*")
+            .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+            .join(".*")}$`,
+        ),
+    ),
     pattern: new RegExp(
       `^${contract.package
         .split("{name}")
@@ -736,9 +815,17 @@ export function libraryContractRules(context: KotlinContext, options?: unknown):
     call(call, owner) {
       if (!call.external) return;
       const subject = call.owner ?? call.name;
-      for (const { contract, pattern } of patterns) {
+      for (const { contract, pattern, clients } of patterns) {
         const match = pattern.exec(subject);
         if (!match) continue;
+        if (
+          clients &&
+          !(
+            clients.some((client) => client.test(subject.split(".").at(-1)!)) &&
+            call.arguments?.some((argument) => argument.kind === "DispatchReceiver")
+          )
+        )
+          continue;
         const label = contract.label.replaceAll("{name}", match[1] ?? "");
         const kind = contract.kind ?? "external";
         const at = context.location(call);

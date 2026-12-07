@@ -216,7 +216,7 @@ Each call also records how the expression around it uses its value (`returned`, 
 
 Select `flower-kotlin --index <workspace root>=<evidence directory>`. The workspace root is the directory that the build root corresponds to, such as `.` or `service`. A captured file whose digest differs from the compiled one reports `KOTLIN_EVIDENCE_STALE`, and its evidence is ignored; a captured file without evidence reports `KOTLIN_EVIDENCE_MISSING`.
 
-Named functions, constructors and accessors with bodies, and property initializers that call something become nodes. Calls inside a lambda belong to the enclosing declaration unless a rule promotes the lambda. A call to an overridden declaration reaches each override through an inferred `dispatch` edge. Nodes of generated declarations carry `compilerGenerated: true`, and functions that override a declaration outside the analyzed sources, which the library calls through the type it declares, carry `libraryOverride: true`. Each constructor of a class runs its `init { }` blocks, whose nodes carry `runsWithConstruction: true`. An enum entry's constructor arguments run as the entry's initializer when the enum loads, so its node carries `runsWithConstruction: true`, as does the constructor of an entry with a body, and reading the entry reaches it. Referring to a property as `Type::property` reads it as well. Reading a property also reads the initializers and getters of the properties the sources declare to override it, and an initializer or getter overriding a library's property carries `libraryOverride: true`. Calls inside a lambda count as calls of the declaration holding it, so an initializer whose value is a lambda, such as `val condition = { check() }`, becomes a node that reading the property reaches. Using an `object` reaches its constructor. Declarations without a source position, such as a compiler plugin's hint functions, carry `compilerGenerated: true`. Calls into `kotlin`, `kotlinx.coroutines`, `java`, and `javax` are standard API boundaries; other dependency calls reach library nodes.
+Named functions, constructors and accessors with bodies, and property initializers that call something become nodes. Calls inside a lambda belong to the enclosing declaration unless a rule promotes the lambda. A call to an overridden declaration reaches each override through an inferred `dispatch` edge. Nodes of generated declarations carry `compilerGenerated: true`, and functions that override a declaration outside the analyzed sources, which the library calls through the type it declares, carry `libraryOverride: true`. Each constructor of a class runs its `init { }` blocks, whose nodes carry `runsWithConstruction: true`; a constructor that calls nothing itself still becomes a node to reach them. Constructing a source class, or using an `object`, reaches through an inferred `callback` edge the functions of the class and its source superclasses that carry `libraryOverride: true`, such as a provider's `onAuthenticate` or a converter's `deserialize`, because the library the instance is handed to calls them; `equals`, `hashCode`, and `toString` are left out. An enum entry's constructor arguments run as the entry's initializer when the enum loads, so its node carries `runsWithConstruction: true`, as does the constructor of an entry with a body, and reading the entry reaches it. Referring to a property as `Type::property` reads it as well. Reading a property also reads the initializers and getters of the properties the sources declare to override it, and an initializer or getter overriding a library's property carries `libraryOverride: true`. Calls inside a lambda count as calls of the declaration holding it, so an initializer whose value is a lambda, such as `val condition = { check() }`, becomes a node that reading the property reaches. Using an `object` reaches its constructor. Declarations without a source position, such as a compiler plugin's hint functions, carry `compilerGenerated: true`. Calls into `kotlin`, `kotlinx.coroutines`, `java`, and `javax` are standard API boundaries; other dependency calls reach library nodes.
 
 Rules use `--rules module#export` and `--rule-options`, as for the TypeScript adapter. `--extension .sq` assigns additional files to the adapter.
 
@@ -224,15 +224,17 @@ Rules use `--rules module#export` and `--rule-options`, as for the TypeScript ad
 - `sqldelightRules` from `@flower-code-analysis/sqldelight` connects calls to a generated `<File>Queries` method to the labeled statement of `<File>.sq` and its tables. Select the `.sq` extension so the files are captured; the package comes from the path below `sqldelight/`. The `.sq` files of one source root, the directory ending in `sqldelight`, make one database, so a table one file creates is the table another file uses. Store nodes record the root as their `database`. `{ "databases": [{ "root": "app/src/main/sqldelight", "name": "main" }] }` names a root, matched as a suffix of its path; roots with the same name, such as several services on one database, share their tables.
 - `ktorClientRules` from `@flower-code-analysis/ktor` turns Ktor client calls such as `client.get(url)`, `client.post(url) { … }`, and `client.request { url(…); method = HttpMethod.Delete }` into HTTP requests. The URL may be a constant, a string template, or a parameter of the enclosing function, which takes the values its callers pass. Template parts that are not known become `{param}` segments, and an address whose origin is unknown, such as one built from a configured base URL, starts with `{origin}`. A call into code that the evidence covers but the workspace does not capture, such as an API client generated into `build/` and compiled with the project, sends the requests made inside it, with the arguments of that call. A rewrite of `flower-http` can then name the service those paths belong to. Such a request also carries the called function's name as its `logicalOperation`, since API client generators name functions after the contract's operations; when the address alone does not decide the route, as with a path built entirely from an argument, the HTTP resolver matches the one operation whose `operationId` has that name and whose method and path fit the request. A function or class that fetches URLs only data supplies, such as a probe of image URLs or a client of a sidecar whose URL comes from configuration, can name the system serving them: `{ "destinations": [{ "declaration": "com.example.ImageProbe", "label": "Image host" }] }` makes a request inside that declaration, its members, or their lambdas, whose path is entirely unknown, reach an external node with that label instead of remaining unresolved.
 - `komapperRules` from `@flower-code-analysis/komapper` connects Komapper calls whose arguments have an entity's metamodel type `_Entity` to the table named by `@KomapperTable`. A SQL template given to `fromTemplate` or `executeTemplate` as a constant reaches the tables its SQL reads and writes. `{ "database": "name" }` names the database of the store nodes. A project whose templates are loaded at run time can supply their SQL with a rule of its own that sets the argument's `value` in `prepare`.
-- `libraryContractRules` from `@flower-code-analysis/kotlin` turns calls on configured client packages into external systems or stores. A `{name}` placeholder captures one package segment.
+- `libraryContractRules` from `@flower-code-analysis/kotlin` turns calls on configured client packages into external systems or stores. A `{name}` placeholder captures one package segment, and subpackages belong to the same system. `clients` lists the simple names of the classes whose methods reach the system, with `*` for any text; only a method called on an instance of one of them then reaches it, so getters and builders of request and response models and static factories such as `builder()` stay library calls.
 
 ```json
 {
   "/tools/flower/addons/kotlin/dist/index.js#libraryContractRules": [
-    { "package": "com.example.sdk.services.{name}", "label": "SDK {name}" }
+    { "package": "com.example.sdk.services.{name}", "label": "SDK {name}", "clients": ["*Client"] }
   ]
 }
 ```
+
+- `serializationRules` from `@flower-code-analysis/kotlinx-serialization` connects a library call that names a `@Serializable` source class as a type argument, such as `call.receive<Request>()`, `respond<Response>(…)`, or `Json.decodeFromString<Value>(…)`, to the serializer the [serialization compiler plugin](https://github.com/Kotlin/kotlinx.serialization/blob/master/docs/serializers.md) generated for it: the `serialize` and `deserialize` of its `$serializer` object and its companion's `serializer()`. The library finds the serializer through the type, so the class's constructor and the validation in its `init { }` blocks are reached from the call, and nested serializable classes through the serializers that one uses.
 
 ## Dart analyzer evidence
 
@@ -265,49 +267,50 @@ Functions, methods, constructors, and accessors become nodes, and so do variable
 
 ## Available packages
 
-| Package          | Evidence                                                                                                                          |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `typescript`     | TypeScript / JavaScript functions, methods, import references, function callbacks, syntax metrics, and package scopes             |
-| `python`         | Python AST symbols, source scopes, and syntax metrics                                                                             |
-| `kotlin`         | Kotlin declarations, resolved calls, overrides, and library boundaries from compiler evidence                                     |
-| `dart`           | Dart declarations, resolved calls, overrides, framework callbacks, and library boundaries from analyzer evidence                  |
-| `jsx`            | JSX / TSX component and callback references                                                                                       |
-| `react`          | Imported React hooks, immutable state setters, reducers, effects, returned callback references, and React Router screens          |
-| `fastapi`        | FastAPI routers, route prefixes, handlers, and injected dependencies                                                              |
-| `ktor`           | Ktor routes, nested route prefixes, route functions, installed plugins, and client requests from Kotlin evidence                  |
-| `graphql-kotlin` | graphql-kotlin root fields and the field resolvers of the types they return, from Kotlin evidence                                 |
-| `koin`           | Koin annotation definitions built and called by the container, from Kotlin evidence                                               |
-| `gql`            | Operations of constant Dart gql documents and the root fields they request                                                        |
-| `auto-route`     | auto_route screens with nested paths, the pages they render, and the navigations opening them                                     |
-| `dart-http`      | package:http requests and the URLs built through `Uri.parse` and source helpers                                                   |
-| `sqlmodel`       | SQLModel table declarations and model reads / writes                                                                              |
-| `sqlalchemy`     | SQLAlchemy table declarations and query model references                                                                          |
-| `python-http`    | httpx / requests clients and HTTP operations                                                                                      |
-| `python-sql`     | Table references in literal SQL passed to Python query functions                                                                  |
-| `hono`           | Hono routes, middleware, router factories, and typed RPC                                                                          |
-| `express`        | Express routes and middleware                                                                                                     |
-| `tanstack`       | TanStack Router screens, loaders, and server handlers                                                                             |
-| `react-query`    | TanStack Query and Mutation callback registrations and option factories                                                           |
-| `redux-saga`     | Worker sagas taken for literal action types and the dispatched actions that run them                                              |
-| `hey-api`        | Declared operations in clients generated by Hey API                                                                               |
-| `openapi-fetch`  | openapi-fetch client requests and the parameter and body members they supply                                                      |
-| `zustand`        | Store state creator inputs and store API operations                                                                               |
-| `nextjs`         | Next.js App Router route handlers, page screens, navigations, and request interception                                            |
-| `openapi`        | OpenAPI and Swagger JSON or YAML operations as contract endpoints with declared inputs, across referenced files                   |
-| `fetch`          | Platform fetch, Request / URL constructors, immutable aliases, clones, and static method overrides                                |
-| `axios`          | Axios request aliases, callable instances, static defaults, and source URL builders                                               |
-| `web-platform`   | Optional compiler declarations and explicit standard API boundaries for Fetch values, streams, encoding, crypto, and cancellation |
-| `node`           | Optional Node.js and Undici declarations, standard API boundaries, and typed request / response methods                           |
-| `npm-types`      | Selected installed dependency declarations, package versions, and typed method boundaries                                         |
-| `cloudflare`     | Caller-scoped service bindings, WorkerEntrypoint methods, and Durable Object stub calls                                           |
-| `drizzle`        | Drizzle schemas and resolved or inferred table references                                                                         |
-| `sql`            | Table references in literal SQL passed to TypeScript query functions                                                              |
-| `sqldelight`     | SQLDelight generated query calls, labeled `.sq` statements, and their tables                                                      |
-| `komapper`       | Komapper queries reaching the tables of their entity metamodels and constant SQL templates                                        |
-| `discord`        | Registered REST transports and API defaults from selected @discordjs/rest declarations                                            |
-| `workbox`        | Same-origin navigation Request inputs registered with NavigationRoute                                                             |
-| `http`           | HTTP request matching by configured service, method, address, and route parameters                                                |
-| `graphql`        | GraphQL request matching by operation type and root field                                                                         |
+| Package                 | Evidence                                                                                                                          |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `typescript`            | TypeScript / JavaScript functions, methods, import references, function callbacks, syntax metrics, and package scopes             |
+| `python`                | Python AST symbols, source scopes, and syntax metrics                                                                             |
+| `kotlin`                | Kotlin declarations, resolved calls, overrides, and library boundaries from compiler evidence                                     |
+| `dart`                  | Dart declarations, resolved calls, overrides, framework callbacks, and library boundaries from analyzer evidence                  |
+| `jsx`                   | JSX / TSX component and callback references                                                                                       |
+| `react`                 | Imported React hooks, immutable state setters, reducers, effects, returned callback references, and React Router screens          |
+| `fastapi`               | FastAPI routers, route prefixes, handlers, and injected dependencies                                                              |
+| `ktor`                  | Ktor routes, nested route prefixes, route functions, installed plugins, and client requests from Kotlin evidence                  |
+| `graphql-kotlin`        | graphql-kotlin root fields and the field resolvers of the types they return, from Kotlin evidence                                 |
+| `koin`                  | Koin annotation definitions built and called by the container, from Kotlin evidence                                               |
+| `kotlinx-serialization` | Generated serializers of the classes library calls name as type arguments, from Kotlin evidence                                   |
+| `gql`                   | Operations of constant Dart gql documents and the root fields they request                                                        |
+| `auto-route`            | auto_route screens with nested paths, the pages they render, and the navigations opening them                                     |
+| `dart-http`             | package:http requests and the URLs built through `Uri.parse` and source helpers                                                   |
+| `sqlmodel`              | SQLModel table declarations and model reads / writes                                                                              |
+| `sqlalchemy`            | SQLAlchemy table declarations and query model references                                                                          |
+| `python-http`           | httpx / requests clients and HTTP operations                                                                                      |
+| `python-sql`            | Table references in literal SQL passed to Python query functions                                                                  |
+| `hono`                  | Hono routes, middleware, router factories, and typed RPC                                                                          |
+| `express`               | Express routes and middleware                                                                                                     |
+| `tanstack`              | TanStack Router screens, loaders, and server handlers                                                                             |
+| `react-query`           | TanStack Query and Mutation callback registrations and option factories                                                           |
+| `redux-saga`            | Worker sagas taken for literal action types and the dispatched actions that run them                                              |
+| `hey-api`               | Declared operations in clients generated by Hey API                                                                               |
+| `openapi-fetch`         | openapi-fetch client requests and the parameter and body members they supply                                                      |
+| `zustand`               | Store state creator inputs and store API operations                                                                               |
+| `nextjs`                | Next.js App Router route handlers, page screens, navigations, and request interception                                            |
+| `openapi`               | OpenAPI and Swagger JSON or YAML operations as contract endpoints with declared inputs, across referenced files                   |
+| `fetch`                 | Platform fetch, Request / URL constructors, immutable aliases, clones, and static method overrides                                |
+| `axios`                 | Axios request aliases, callable instances, static defaults, and source URL builders                                               |
+| `web-platform`          | Optional compiler declarations and explicit standard API boundaries for Fetch values, streams, encoding, crypto, and cancellation |
+| `node`                  | Optional Node.js and Undici declarations, standard API boundaries, and typed request / response methods                           |
+| `npm-types`             | Selected installed dependency declarations, package versions, and typed method boundaries                                         |
+| `cloudflare`            | Caller-scoped service bindings, WorkerEntrypoint methods, and Durable Object stub calls                                           |
+| `drizzle`               | Drizzle schemas and resolved or inferred table references                                                                         |
+| `sql`                   | Table references in literal SQL passed to TypeScript query functions                                                              |
+| `sqldelight`            | SQLDelight generated query calls, labeled `.sq` statements, and their tables                                                      |
+| `komapper`              | Komapper queries reaching the tables of their entity metamodels and constant SQL templates                                        |
+| `discord`               | Registered REST transports and API defaults from selected @discordjs/rest declarations                                            |
+| `workbox`               | Same-origin navigation Request inputs registered with NavigationRoute                                                             |
+| `http`                  | HTTP request matching by configured service, method, address, and route parameters                                                |
+| `graphql`               | GraphQL request matching by operation type and root field                                                                         |
 
 Select a Python interpreter that supports the target's syntax. The `python` add-on uses the interpreter on PATH or `FLOWER_PYTHON` and runs it with isolated `-I -S` options.
 

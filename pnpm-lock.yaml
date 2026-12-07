@@ -431,6 +431,15 @@ importers:
         specifier: workspace:*
         version: link:../..
 
+  addons/kotlinx-serialization:
+    dependencies:
+      '@flower-code-analysis/kotlin':
+        specifier: workspace:*
+        version: link:../kotlin
+      flower-code-analysis:
+        specifier: workspace:*
+        version: link:../..
+
   addons/ktor:
     dependencies:
       '@flower-code-analysis/kotlin':
