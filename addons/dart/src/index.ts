@@ -545,7 +545,19 @@ export function createDartAdapter(
         if (!owner) continue;
         const invocation = invocationOf(call, owner);
         current = invocation && { at: location(call), invocation };
-        if (active.some((rule) => rule.call?.(call, owner) === true)) continue;
+        const requested = fragment.requests.length;
+        const handled = active.some((rule) => rule.call?.(call, owner) === true);
+        // A request a rule makes at the call is made as the call is: awaited or not, under its guards.
+        if (current)
+          for (const request of fragment.requests.slice(requested))
+            if (
+              !request.invocation &&
+              request.file === current.at.file &&
+              request.line === current.at.line &&
+              request.column === current.at.column
+            )
+              request.invocation = current.invocation;
+        if (handled) continue;
         const at = location(call);
         // Constructing a source class hands its library-defined callbacks to the library.
         if (call.kind === "constructor" && call.owner && classes.has(call.owner))

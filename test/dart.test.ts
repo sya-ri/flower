@@ -8,6 +8,7 @@ import { sourceWorkspace } from "./helpers.ts";
 import { analyze } from "../src/analyze.ts";
 import { trace } from "../src/graph.ts";
 import { reach, reachability } from "../src/reachability.ts";
+import type { BoundaryRequest } from "../src/analysis-types.ts";
 import {
   createDartAdapter,
   type DartCall,
@@ -757,6 +758,14 @@ test("package:http requests read their URLs through Uri.parse in source helpers 
     kind: "call",
     external: true,
     arguments: [{ name: "url", call: url }],
+    completion: "returned",
+    ...(from === "remove"
+      ? {
+          conditions: [
+            { file: "lib/api.dart", line, column: 60, branch: "then", expression: "id.isNotEmpty" },
+          ],
+        }
+      : {}),
     file: "lib/api.dart",
     line,
   });
@@ -779,10 +788,36 @@ test("package:http requests read their URLs through Uri.parse in source helpers 
       ],
     ),
   );
+  const made: BoundaryRequest[] = [];
   const snapshot = await analyze(root, {
     adapters: [createDartAdapter([{ root: "app", path }], [dartHttpRules])],
-    resolvers: [httpResolver],
+    resolvers: [
+      {
+        protocol: "http",
+        /**
+         * Keep each request as made, then resolve it as usual.
+         */
+        resolve(request, current) {
+          made.push(request);
+          return httpResolver.resolve(request, current);
+        },
+      },
+    ],
   });
+  // A request is made as the call making it is: returned, under the guards around it.
+  assert.deepEqual(
+    made
+      .map((item) => [
+        item.method,
+        item.invocation?.completion,
+        item.invocation?.conditions.map((guard) => guard.branch),
+      ])
+      .sort(),
+    [
+      ["DELETE", "returned", ["then"]],
+      ["POST", "returned", []],
+    ],
+  );
   const requests = snapshot.unresolved
     .filter((item) => item.expression.startsWith("http:"))
     .map((item) => item.expression)
