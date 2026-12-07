@@ -965,6 +965,8 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
       "class Square extends Shape { const Square(); }",
       "abstract class Edge { const Edge(); const factory Edge.start() = _Start; }",
       "class _Start extends Edge { const _Start(); }",
+      "class Tab { int _index = 0; int get index => _index; set index(int value) => _index = value; }",
+      "void select(Tab tab) { tab.index = 1; tab.index += 1; tab.index++; }",
     ].join("\n"),
     "lib/flow.dart": [
       "abstract class Api { Future<int> load(String key); void log(String message); }",
@@ -1121,6 +1123,16 @@ test("The recorder writes analyzer-resolved declarations, calls, closures, overr
         call.target.endsWith("#Shape.new") &&
         call.from.endsWith("#Square.new"),
     ),
+  );
+  // Assignments call the setters they write.
+  assert.equal(
+    recorded.calls.filter(
+      (call) =>
+        call.kind === "set" &&
+        call.target === "set:package:sample/main.dart#Tab.index" &&
+        call.from === "package:sample/main.dart#select",
+    ).length,
+    3,
   );
   // A redirecting factory calls the constructor it names.
   assert.ok(

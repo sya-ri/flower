@@ -638,6 +638,12 @@ class _Visitor extends GeneralizingAstVisitor<void> {
         call(node, constructorName.element, 'reference', null);
       case IndexExpression(:final element?):
         call(node, element, 'call', null);
+      case CompoundAssignmentExpression(:final writeElement)
+          when writeElement is SetterElement:
+        // An assignment, `+=`, or `++` calls the setter it writes, which the analyzer keeps on the
+        // assignment rather than on the name written to.
+        call(node, writeElement, 'set', null);
+        if (branches(node)) return;
       case PatternField(:final element?) when element is GetterElement:
         // An object pattern reads the getter its field names, also as `:final name`.
         call(node, element, 'get', null);
