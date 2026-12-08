@@ -2,14 +2,88 @@
 
 Use JSON for AI investigations and standalone HTML for human exploration. Definitions and relationship occurrences have separate source spans. No command executes the analyzed application.
 
+## Trace a screen or API to storage
+
+Start here when investigating a known screen, endpoint, function, or store. Select [add-ons](addons.md#available-packages) for the source roots and the framework, transport, and storage relationships you want to follow. For example, use TypeScript, Hono, and Drizzle for an API implemented with those libraries.
+
 ```sh
-flower explore snapshot.json --branch loop --completion awaited
-flower explore snapshot.json --path src/jobs --limit 10
-flower investigate snapshot.json node-id --depth 4 --max-nodes 80 --max-edges 160
-flower investigate snapshot.json node-id --target destination-id
-flower investigate snapshot.json node-id --direction up --root /path/to/source
+flower analyze /path/to/source --config analysis-config.json --allow-addons --out /path/to/results/report.html
+flower inspect /path/to/results/report.json --search "GET /api/servers" --path apps/api --limit 5
+flower investigate /path/to/results/report.json "node-id" --direction down --depth 4
+flower investigate /path/to/results/report.json "node-id" --direction up --depth 4
+```
+
+Use an exact ID from `matches` in place of `node-id`. Search matches captured labels without regard to case and lists exact matches first. Check the file and service when labels repeat, such as for public and admin routes. Pass `nextOffset` as `--offset` for another page. Use `--target "destination-id"` to inspect the evidence between two known definitions. Use downstream traversal to find dependencies and upstream traversal to find captured callers affected by a change.
+
+Read the definitions and the call sites along each relevant path. Check `truncation` before concluding that there is no link, and inspect source and configuration for unresolved or inferred links. For a navigation or redirect, inspect its handoff separately.
+
+## Find performance improvements
+
+Start with a directory if the caller is unknown. For example, inspect job processing for calls awaited inside a loop, then follow a lead to its destination. Omit the loop filter to look for repeated calls from a screen or handler.
+
+```sh
+flower explore snapshot.json --path src/jobs --branch loop --completion awaited --limit 10
+flower investigate snapshot.json "seed-id" --target "destination-id"
+```
+
+Take the IDs from a lead's `seed` and a call's `target.id`. Use the call site and invocation metadata to verify how results are handled. Check request counts and timing in the running application to assess changes such as batching, caching, or moving work off the response path.
+
+## Find unused code, classes, and API candidates
+
+Check captured reachability and missing evidence together before removing a legacy class or route.
+
+```sh
+flower inspect snapshot.json --reachability
+flower inspect snapshot.json --unresolved
+flower inspect snapshot.json --search "LegacyExporter" --path src
 flower freshness snapshot.json /path/to/source --config analysis-config.json
 ```
+
+Check `functions.unreferenced` for captured functions, methods, and constructors with no incoming reference. For a class, also check its construction sites, static members, inheritance, and framework registrations in source. A class with implicit or uncaptured members needs direct source review.
+
+Check `routes.uncalled` for APIs with no request from a reached caller. Review its listed requests from unreached code and check public clients, webhooks, or other external callers. Declare known outside callers in the [analysis configuration](addons.md#configure-analyzers). Before removing any candidate, check excluded tests, unresolved callbacks, and configured registrations. If the captured inputs changed, rebuild the snapshot.
+
+## Find API improvements from front-end processing
+
+Start from a screen that fetches a large list and then filters, sorts, or makes a second request per row. Look for a missing server operation, a missing query parameter, or response fields that could remove a follow-up request.
+
+```sh
+flower inspect snapshot.json
+flower inspect snapshot.json --search "ServerList" --path apps/web --limit 5
+flower investigate snapshot.json "screen-id" --target "api-id"
+flower inspect snapshot.json --contracts
+```
+
+Use `dataProcessing` as a list of source locations with captured transformations. Select the front-end project and inspect the matching code to see whether it transforms fetched data or only formats it for display. Use the screen and API IDs from search or from the graph. If the API link is unresolved, check the client call, service address, and registered route in source.
+
+Compare the requested inputs and current endpoint contract. `--contracts` compares input names where the selected add-ons capture both sides. Check `undeclaredInputs`, `uncertainInputs`, and requests without input evidence before drawing a conclusion. For a response change, read the response schema or handler alongside the fields the client consumes. The report provides request and dependency evidence for this review.
+
+For each candidate, record the current call sites, the processing or request the change would remove, and where authorization and pagination should apply. For example, propose a server-side category filter when the client filters rows across paginated results, or return a summary field when each row currently needs a detail request. Check other consumers before changing an existing contract.
+
+## Trace the effects of a feature flag
+
+Before removing a flag such as `ENABLE_EXPORT`, find the calls and entry points each branch can reach.
+
+```sh
+flower inspect snapshot.json --condition ENABLE_EXPORT --path src --limit 10
+flower explore snapshot.json --condition ENABLE_EXPORT --path src --limit 10
+```
+
+Compare the guard branches and their reached APIs, screens, operations, and stores in `inspect`. Use `explore` to focus on branches that reach communication or storage. Read the flag's definition and effective environment settings before deciding which branch runs in production.
+
+## Check where shared code executes
+
+Before moving a helper or adding an environment-specific dependency, check whether there are captured browser and server callers. For example, start at a shared `loadCatalog` helper.
+
+```sh
+flower inspect snapshot.json --search "loadCatalog" --limit 5
+flower inspect snapshot.json --node "node-id"
+flower investigate snapshot.json "node-id" --direction up
+```
+
+Select the helper's ID. Read `executionContexts` and trace its incoming calls to the source evidence, such as a React Effect or an API handler. A shared helper can have several contexts. An absent context is unknown. Verify framework registrations and server/client boundaries in source when the graph ends early.
+
+## Query behavior
 
 `explore` finds starting points without a node ID. It groups captured communication and storage paths by caller and innermost recorded loop. When a branch is selected, its innermost occurrence defines the group instead. The first path edge gives the call site, direct result handling, and lexical guards. Later edges give one shortest captured route through up to three local calls to a boundary. Other destination paths may exist. Copy the group's `seed` and, optionally, a call's `target.id` into `investigate`.
 

@@ -271,6 +271,11 @@ Functions, methods, constructors, and accessors become nodes, and so do variable
 
 ## Available packages
 
+Choose the language packages for the selected source roots. Add framework or runtime rules for
+relationships the investigation needs and a resolver for each protocol it must link across services.
+The evidence column describes captured patterns. Inspect unresolved calls for patterns that need
+additional source, declarations, or configuration.
+
 | Package                 | Evidence                                                                                                                          |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `typescript`            | TypeScript / JavaScript functions, methods, import references, function callbacks, syntax metrics, and package scopes             |
@@ -306,7 +311,9 @@ Functions, methods, constructors, and accessors become nodes, and so do variable
 | `web-platform`          | Optional compiler declarations and explicit standard API boundaries for Fetch values, streams, encoding, crypto, and cancellation |
 | `node`                  | Optional Node.js and Undici declarations, standard API boundaries, and typed request / response methods                           |
 | `npm-types`             | Selected installed dependency declarations, package versions, and typed method boundaries                                         |
-| `cloudflare`            | Caller-scoped service bindings, WorkerEntrypoint methods, and Durable Object stub calls                                           |
+| `better-auth`           | Better Auth middleware context and supported provider lookups through captured plugin configuration                               |
+| `milkdown`              | Milkdown schema extension and node-view callback inputs from selected dependency declarations                                     |
+| `cloudflare`            | Caller-owned service bindings, WorkerEntrypoint and Durable Object calls, and configured R2 bucket operations                     |
 | `drizzle`               | Drizzle schemas and resolved or inferred table references                                                                         |
 | `sql`                   | Table references in literal SQL passed to TypeScript query functions                                                              |
 | `sqldelight`            | SQLDelight generated query calls, labeled `.sq` statements, and their tables                                                      |

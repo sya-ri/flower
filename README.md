@@ -4,7 +4,7 @@ FLOWer combines flow and flower. It follows source-backed dependencies from scre
 
 The core handles a common graph, source inputs, executable add-ons, traversal, and output. Languages, frameworks, runtimes, and protocol resolution belong in optional [add-ons](docs/addons.md). AI agents use JSON; developers explore standalone HTML reports.
 
-See [investigation evidence](docs/investigation.md) for bounded AI input, execution contexts, invocation conditions, storage scopes, and freshness checks.
+See [investigation workflows](docs/investigation.md) to trace dependencies, assess unused code and APIs, find performance and API improvements, trace feature flags, and check where shared code executes.
 
 ## Getting started
 
@@ -23,6 +23,7 @@ Choose the add-ons for the target and create a [configuration](docs/addons.md). 
 ```sh
 mise exec -- node dist/cli.js analyze /path/to/project --config /path/to/analysis-config.json --allow-addons --out /path/to/results/project.html
 mise exec -- node dist/cli.js inspect /path/to/results/project.json
+mise exec -- node dist/cli.js inspect /path/to/results/project.json --search "GET /api/items"
 mise exec -- node dist/cli.js inspect /path/to/results/project.json --unresolved
 mise exec -- node dist/cli.js trace /path/to/results/project.json node-id --direction down
 mise exec -- node dist/cli.js explore /path/to/results/project.json --path src --limit 10

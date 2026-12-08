@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { fixture, sourceWorkspace } from "./helpers.ts";
 import type { explore } from "../src/index.ts";
+import type { investigate } from "../src/investigate.ts";
 
 /**
  * Exercise the distributed CLI entrypoint rather than private command functions.
@@ -265,6 +266,61 @@ test("explore finds loop call sites with bounded source paths and caller-specifi
   await assert.rejects(cli("inspect", file, "--limit", "1"), /need --condition/);
   const reached = JSON.parse((await cli("inspect", file, "--reachability")).stdout);
   assert.equal(reached.format, "flower-reachability");
+});
+
+test("node search locates exact labels and pages scoped candidates for investigation", async (t) => {
+  const snapshot = fixture();
+  snapshot.nodes[0].label = "Save";
+  snapshot.nodes[0].line = 10;
+  snapshot.nodes[1].label = "Save job";
+  snapshot.nodes[4].label = "Save";
+  snapshot.nodes[4].file = "src-other/Main.java";
+  snapshot.sources = { "src/Main.java": "SOURCE_ONLY_MARKER" };
+  const root = await sourceWorkspace({ "graph.json": JSON.stringify(snapshot) });
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const file = join(root, "graph.json");
+  const first = await cli(
+    "inspect",
+    file,
+    "--search",
+    "SaVe",
+    "--path",
+    ".\\src\\",
+    "--limit",
+    "1",
+  );
+  const page = JSON.parse(first.stdout);
+  assert.equal(page.format, "flower-node-search");
+  assert.equal(page.total, 2);
+  assert.equal(page.nextOffset, 1);
+  assert.equal(page.matches[0].id, "event");
+  assert.equal(page.matches[0].file, "src/Main.java");
+  assert.ok(!first.stdout.includes("SOURCE_ONLY_MARKER"));
+  const second = JSON.parse(
+    (
+      await cli(
+        "inspect",
+        file,
+        "--search",
+        "save",
+        "--path",
+        "src",
+        "--limit",
+        "1",
+        "--offset",
+        "1",
+      )
+    ).stdout,
+  );
+  assert.equal(second.matches[0].id, "handler");
+  assert.equal(second.nextOffset, undefined);
+  const investigated: ReturnType<typeof investigate> = JSON.parse(
+    (await cli("investigate", file, page.matches[0].id)).stdout,
+  );
+  assert.ok(investigated.nodes.some(({ id }) => id === "store"));
+  await assert.rejects(cli("inspect", file, "--search", "save", "--condition", "flag"), /only one/);
+  await assert.rejects(cli("inspect", file, "--search", "save", "--limit", "101"), /Search limit/);
+  await assert.rejects(cli("inspect", file, "--search", "save", "--offset", "-1"), /Search offset/);
 });
 
 test("the same CLI discovers Python tests and explores synchronous call evidence", async (t) => {

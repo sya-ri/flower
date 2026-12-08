@@ -1,14 +1,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { glob, mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { analyze } from "../src/analyze.ts";
 import { runProcess } from "../src/addon.ts";
 import { linkRequests } from "../src/link.ts";
 import { httpResolver, createHttpResolver } from "../addons/http/src/index.ts";
 import { fixture } from "./helpers.ts";
 import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
+
+test("the add-on catalog lists each shipped package exactly once", async () => {
+  const root = new URL("../", import.meta.url);
+  const catalog = await readFile(new URL("docs/addons.md", root), "utf8");
+  const documented = [...catalog.matchAll(/^\|\s*`([a-z][a-z-]*)`\s*\|/gm)].map((row) => row[1]);
+  const packages = [];
+  for await (const manifest of glob("addons/*/package.json", { cwd: root }))
+    packages.push(basename(dirname(manifest)));
+  assert.deepEqual(documented.sort(), packages.sort());
+});
 
 test("a non-web executable add-on returns native entrypoints through JSON", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "flower-addon-"));

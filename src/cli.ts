@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { analyze } from "./analyze.ts";
 import { parseConfig, loadConfig } from "./workspace.ts";
 import { parseSnapshot } from "./model.ts";
-import { inspect, trace, unresolvedSummary } from "./graph.ts";
+import { inspect, searchNodes, trace, unresolvedSummary } from "./graph.ts";
 import { contractCoverage } from "./contracts.ts";
 import { conditions } from "./conditions.ts";
 import { reachability } from "./reachability.ts";
@@ -23,6 +23,7 @@ const help = `FLOWer
   flower render <snapshot.json> [--out flower.html]
   flower trace <snapshot.json> <node-id> [--direction up|down|both]
   flower inspect <snapshot.json> [--node node-id | --unresolved | --contracts]
+  flower inspect <snapshot.json> --search text [--path prefix] [--limit 20] [--offset 0]
   flower inspect <snapshot.json> --condition text [--path prefix] [--limit 20] [--offset 0]
   flower inspect <snapshot.json> --reachability
   flower freshness <snapshot.json> [root] [--config flower.config.json]
@@ -65,6 +66,7 @@ function argumentsFor(args: string[]) {
     "max-edges",
     "root",
     "path",
+    "search",
     "branch",
     "condition",
     "completion",
@@ -171,6 +173,7 @@ async function main(args: string[]) {
                 "node",
                 "unresolved",
                 "contracts",
+                "search",
                 "condition",
                 "reachability",
                 "path",
@@ -332,27 +335,33 @@ async function main(args: string[]) {
       console.log(JSON.stringify(reachability(snapshot), null, 2));
       return;
     }
-    if (flags.has("condition")) {
-      if (id !== undefined || flags.has("unresolved") || flags.has("contracts"))
-        throw new Error("Use --condition without --node, --unresolved, or --contracts");
-      const condition = flags.get("condition");
-      if (typeof condition !== "string") throw new Error("--condition requires text");
-      console.log(
-        JSON.stringify(
-          conditions(snapshot, {
-            condition,
-            path: flags.get("path") as string | undefined,
-            limit: flags.has("limit") ? Number(flags.get("limit")) : undefined,
-            offset: flags.has("offset") ? Number(flags.get("offset")) : undefined,
-          }),
-          null,
-          2,
-        ),
-      );
+    const search = flags.get("search");
+    const condition = flags.get("condition");
+    const query = search ?? condition;
+    if (typeof query === "string") {
+      if (
+        id !== undefined ||
+        flags.has("unresolved") ||
+        flags.has("contracts") ||
+        (search !== undefined && condition !== undefined)
+      )
+        throw new Error(
+          "Use only one of --search, --condition, --node, --unresolved, or --contracts",
+        );
+      const page = {
+        path: flags.get("path") as string | undefined,
+        limit: flags.has("limit") ? Number(flags.get("limit")) : undefined,
+        offset: flags.has("offset") ? Number(flags.get("offset")) : undefined,
+      };
+      const result =
+        search === undefined
+          ? conditions(snapshot, { condition: query, ...page })
+          : searchNodes(snapshot, query, page);
+      console.log(JSON.stringify(result, null, 2));
       return;
     }
     if (["path", "limit", "offset"].some((flag) => flags.has(flag)))
-      throw new Error("--path, --limit, and --offset need --condition");
+      throw new Error("--path, --limit, and --offset need --condition or --search");
     if (flags.has("contracts")) {
       if (id !== undefined || flags.has("unresolved"))
         throw new Error("Use --contracts without --node or --unresolved");
