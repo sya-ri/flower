@@ -1,10 +1,15 @@
 #!/usr/bin/env node
-import { lstat, readFile, mkdir, rename, writeFile } from "node:fs/promises";
-import { dirname, resolve, extname } from "node:path";
-import { randomUUID } from "node:crypto";
+import { lstat, readFile, stat } from "node:fs/promises";
+import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { analyze } from "./analyze.ts";
 import { parseConfig, loadConfig } from "./workspace.ts";
-import { parseSnapshot } from "./model.ts";
+import { parseSnapshot, type Snapshot } from "./model.ts";
+import { existingPath, writeAtomicFile } from "./file-output.ts";
+import {
+  checkSnapshotDirectory,
+  readSnapshotDirectory,
+  writeSnapshotDirectory,
+} from "./snapshot-directory.ts";
 import { inspect, searchNodes, trace, unresolvedSummary } from "./graph.ts";
 import { contractCoverage } from "./contracts.ts";
 import { conditions } from "./conditions.ts";
@@ -18,20 +23,22 @@ import { explore } from "./explore.ts";
  * CLI output remains JSON; human-facing visualization is a separate standalone artifact.
  */
 const help = `FLOWer
-  flower analyze [root] [--out flower.html] [--json flower.json] [--details]
+  flower analyze [root] [--out flower.html] [--json file.json|directory] [--details]
                  [--config flower.config.json] [--allow-addons] [--progress]
-  flower render <snapshot.json> [--out flower.html]
-  flower trace <snapshot.json> <node-id> [--direction up|down|both]
-  flower inspect <snapshot.json> [--node node-id | --unresolved | --contracts]
-  flower inspect <snapshot.json> --search text [--path prefix] [--limit 20] [--offset 0]
-  flower inspect <snapshot.json> --condition text [--path prefix] [--limit 20] [--offset 0]
-  flower inspect <snapshot.json> --reachability
-  flower freshness <snapshot.json> [root] [--config flower.config.json]
-  flower explore <snapshot.json> [--path prefix] [--branch label] [--condition text]
+  flower convert <snapshot> --json file.json|directory
+  flower render <snapshot> [--out flower.html]
+  flower trace <snapshot> <node-id> [--direction up|down|both]
+  flower inspect <snapshot> [--node node-id | --unresolved | --contracts]
+  flower inspect <snapshot> --search text [--path prefix] [--limit 20] [--offset 0]
+  flower inspect <snapshot> --condition text [--path prefix] [--limit 20] [--offset 0]
+  flower inspect <snapshot> --reachability
+  flower freshness <snapshot> [root] [--config flower.config.json]
+  flower explore <snapshot> [--path prefix] [--branch label] [--condition text]
                  [--completion label] [--limit 20] [--offset 0]
-  flower investigate <snapshot.json> <node-id> [--target node-id] [--direction up|down|both]
+  flower investigate <snapshot> <node-id> [--target node-id] [--direction up|down|both]
                      [--depth 4] [--max-nodes 80] [--max-edges 160] [--details] [--root path]
 
+Each <snapshot> accepts a JSON file or a split directory.
 Analyzers and protocol resolvers are optional add-ons. See skills/flower/references/addons.md.
 --details embeds analyzed source. Default reports and JSON contain locations only.
 Use --in-loop for branch loop and --awaited for completion awaited.
@@ -128,27 +135,43 @@ async function checkOutput(path: string, extension: string) {
  */
 async function output(path: string, text: string, extension: string) {
   const absolute = await checkOutput(path, extension);
-  await mkdir(dirname(absolute), { recursive: true });
-  const temporary = `${absolute}.${randomUUID()}.tmp`;
-  await writeFile(temporary, text, { encoding: "utf8", mode: 0o600 });
-  await replace(temporary, absolute);
+  await writeAtomicFile(absolute, text);
   return absolute;
 }
 
 /**
- * File scanners can briefly lock a freshly written report, so transient rename failures are retried.
+ * Detect existing directories first. A new extensionless path or trailing separator signals a directory.
  */
-async function replace(temporary: string, destination: string) {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await rename(temporary, destination);
-      return;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (!["EPERM", "EBUSY", "EACCES"].includes(code ?? "") || attempt >= 8) throw error;
-      await new Promise((done) => setTimeout(done, attempt * 250));
-    }
-  }
+async function snapshotDestination(path: string) {
+  const absolute = resolve(path);
+  const existing = await existingPath(absolute);
+  const directory =
+    !!existing?.isDirectory() || /[\\/]$/.test(path) || (!existing && !extname(absolute));
+  return {
+    directory,
+    path: directory ? await checkSnapshotDirectory(absolute) : await checkOutput(absolute, ".json"),
+  };
+}
+
+/**
+ * Preserve the single-file contract and load directory snapshots through their manifest.
+ */
+async function readSnapshot(path: string): Promise<Snapshot> {
+  return (await stat(path)).isDirectory()
+    ? readSnapshotDirectory(path)
+    : parseSnapshot(JSON.parse(await readFile(path, "utf8")));
+}
+
+/**
+ * Write the same graph in whichever representation the destination names.
+ */
+async function saveSnapshot(
+  destination: Awaited<ReturnType<typeof snapshotDestination>>,
+  snapshot: Snapshot,
+) {
+  return destination.directory
+    ? writeSnapshotDirectory(destination.path, snapshot)
+    : output(destination.path, JSON.stringify(snapshot, null, 2) + "\n", ".json");
 }
 
 /**
@@ -164,47 +187,57 @@ async function main(args: string[]) {
   const allowed =
     command === "analyze"
       ? ["out", "json", "config", "details", "allow-addons", "progress"]
-      : command === "render"
-        ? ["out"]
-        : command === "trace"
-          ? ["direction"]
-          : command === "inspect"
-            ? [
-                "node",
-                "unresolved",
-                "contracts",
-                "search",
-                "condition",
-                "reachability",
-                "path",
-                "limit",
-                "offset",
-              ]
-            : command === "investigate"
-              ? ["target", "direction", "depth", "max-nodes", "max-edges", "details", "root"]
-              : command === "explore"
-                ? [
-                    "path",
-                    "branch",
-                    "condition",
-                    "completion",
-                    "in-loop",
-                    "awaited",
-                    "limit",
-                    "offset",
-                  ]
-                : command === "freshness"
-                  ? ["config"]
-                  : [];
+      : command === "convert"
+        ? ["json"]
+        : command === "render"
+          ? ["out"]
+          : command === "trace"
+            ? ["direction"]
+            : command === "inspect"
+              ? [
+                  "node",
+                  "unresolved",
+                  "contracts",
+                  "search",
+                  "condition",
+                  "reachability",
+                  "path",
+                  "limit",
+                  "offset",
+                ]
+              : command === "investigate"
+                ? ["target", "direction", "depth", "max-nodes", "max-edges", "details", "root"]
+                : command === "explore"
+                  ? [
+                      "path",
+                      "branch",
+                      "condition",
+                      "completion",
+                      "in-loop",
+                      "awaited",
+                      "limit",
+                      "offset",
+                    ]
+                  : command === "freshness"
+                    ? ["config"]
+                    : [];
   for (const flag of flags.keys())
     if (!allowed.includes(flag)) throw new Error(`--${flag} is not valid for ${command}`);
   if (command === "analyze") {
     if (positionals.length > 1) throw new Error("analyze accepts one root directory");
-    const outPath = String(flags.get("out") ?? "flower.html");
+    const out = flags.get("out") as string | undefined;
+    const outPath = out ?? "flower.html";
     const jsonPath = String(flags.get("json") ?? outPath.replace(/\.html$/i, ".json"));
     if (resolve(outPath) === resolve(jsonPath))
       throw new Error("HTML and JSON output paths must differ");
-    await Promise.all([checkOutput(outPath, ".html"), checkOutput(jsonPath, ".json")]);
+    const destination = await snapshotDestination(jsonPath);
+    const htmlPath =
+      out || !destination.directory ? await checkOutput(outPath, ".html") : undefined;
+    if (htmlPath && destination.directory) {
+      const nested = relative(destination.path, htmlPath);
+      if (!isAbsolute(nested) && nested !== ".." && !nested.startsWith(".." + sep))
+        throw new Error("HTML output must be outside the snapshot directory");
+    }
     const configPath = flags.get("config");
     const config =
       typeof configPath === "string"
@@ -223,8 +256,8 @@ async function main(args: string[]) {
         ? (message) => process.stderr.write(`${message}\n`)
         : undefined,
     });
-    const htmlPath = await output(outPath, await html(snapshot), ".html");
-    const dataPath = await output(jsonPath, JSON.stringify(snapshot, null, 2) + "\n", ".json");
+    if (htmlPath) await output(htmlPath, await html(snapshot), ".html");
+    const dataPath = await saveSnapshot(destination, snapshot);
     console.log(
       JSON.stringify({
         project: snapshot.project,
@@ -239,12 +272,22 @@ async function main(args: string[]) {
     );
     return;
   }
+  if (command === "convert") {
+    const target = flags.get("json");
+    if (positionals.length !== 1 || typeof target !== "string")
+      throw new Error("convert requires a snapshot and a --json destination");
+    const destination = await snapshotDestination(target);
+    console.log(
+      JSON.stringify({ json: await saveSnapshot(destination, await readSnapshot(positionals[0])) }),
+    );
+    return;
+  }
   if (
     !["render", "trace", "inspect", "freshness", "explore", "investigate"].includes(command) ||
     !positionals[0]
   )
     throw new Error(`Unknown or incomplete command: ${command}\n${help}`);
-  const snapshot = parseSnapshot(JSON.parse(await readFile(positionals[0], "utf8")));
+  const snapshot = await readSnapshot(positionals[0]);
   if (command === "explore") {
     if (positionals.length !== 1) throw new Error("explore accepts one snapshot file");
     const result = explore(snapshot, {

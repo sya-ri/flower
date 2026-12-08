@@ -45,7 +45,7 @@ Choose the language, framework, and protocol add-ons from the [available package
 flower analyze /path/to/project --config /path/to/analysis-config.json --allow-addons --out /path/to/results/report.html
 ```
 
-Keep artifacts outside the source checkout. Use the same source revision and configuration throughout the investigation. Configure source projects and deployed services separately. Confirm service addresses, Cloudflare environment, and binding ownership from the target's configuration. Default snapshots omit source bodies. Enable `--details` only when snippets are needed and can be retained locally.
+Keep investigation artifacts outside the source checkout unless the project has a designated snapshot directory. Use `--json <directory>` to [save and reuse split snapshots](references/investigation.md#save-and-reuse-split-snapshots). Use the same source revision and configuration throughout the investigation. Configure source projects and deployed services separately. Confirm service addresses, Cloudflare environment, and binding ownership from the target's configuration. Default snapshots omit source bodies. Enable `--details` only when snippets are needed and can be retained locally.
 
 ## Choose a workflow
 

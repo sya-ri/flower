@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { fixture, sourceWorkspace } from "./helpers.ts";
@@ -117,6 +117,88 @@ test("CLI checks output conflicts before starting any analyzer", async (t) => {
     /must have .html extension/,
   );
   assert.equal(await readFile(join(root, "report.json"), "utf8"), '{"other":true}');
+});
+
+test("directory snapshots preserve the graph and only replace changed file parts", async (t) => {
+  const snapshot = fixture();
+  snapshot.nodes[1].file = "src/Handler.java";
+  snapshot.sources = { "src/Main.java": "", "src/Handler.java": "initial source" };
+  snapshot.diagnostics = [{ code: "TEST", message: "fileless diagnostic" }];
+  snapshot.callBoundaries = [];
+  const root = await sourceWorkspace({ "before.json": JSON.stringify(snapshot) });
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const directory = join(root, "snapshot.json");
+  await mkdir(directory);
+  const original = join(root, "before.json");
+  await cli("convert", original, "--json", directory);
+  const manifest = join(directory, "manifest.json");
+  const partsDirectory = join(directory, "parts");
+  const before = JSON.parse(await readFile(manifest, "utf8"));
+  const unchanged = join(partsDirectory, before.parts["src/Main.java"] + ".json");
+  const originalBytes = await readFile(unchanged, "utf8");
+  await writeFile(unchanged, originalBytes.replaceAll("\n", "\r\n"));
+  const restored = join(root, "restored.json");
+  await cli("convert", directory, "--json", restored);
+  assert.deepEqual(JSON.parse(await readFile(restored, "utf8")), snapshot);
+  const sameGraph = await cli("trace", directory, "event", "--direction", "down");
+  assert.deepEqual(
+    JSON.parse(sameGraph.stdout),
+    JSON.parse((await cli("trace", original, "event", "--direction", "down")).stdout),
+  );
+
+  snapshot.sources["src/Handler.java"] = "changed source";
+  await writeFile(original, JSON.stringify(snapshot));
+  await cli("convert", original, "--json", directory);
+  const after = JSON.parse(await readFile(manifest, "utf8"));
+  assert.equal(after.parts["src/Main.java"], before.parts["src/Main.java"]);
+  assert.notEqual(after.parts["src/Handler.java"], before.parts["src/Handler.java"]);
+  assert.equal(await readFile(unchanged, "utf8"), originalBytes.replaceAll("\n", "\r\n"));
+  assert.ok(!(await readdir(partsDirectory)).includes(before.parts["src/Handler.java"] + ".json"));
+  await cli("convert", directory, "--json", restored);
+  assert.deepEqual(JSON.parse(await readFile(restored, "utf8")), snapshot);
+
+  await writeFile(unchanged, "{}");
+  await assert.rejects(cli("inspect", directory), /does not match its digest/);
+  await assert.rejects(cli("convert", original, "--json", root), /non-snapshot directory/);
+});
+
+test("analyze writes a directory from an extensionless destination and freshness reads it", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": "export function start(){ return 1; }",
+    "flower.config.json": JSON.stringify({
+      addons: [
+        {
+          id: "typescript",
+          command: [process.execPath, resolve("addons/typescript/dist/cli.js")],
+          extensions: [".ts"],
+        },
+      ],
+    }),
+  });
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const directory = join(root, ".flower", "snapshot");
+  const run = JSON.parse(
+    (await cli("analyze", root, "--json", directory, "--allow-addons")).stdout,
+  );
+  assert.equal(run.json, directory);
+  assert.equal(run.html, undefined);
+  assert.equal(JSON.parse((await cli("freshness", directory, root)).stdout).status, "unchanged");
+  const matches = JSON.parse((await cli("inspect", directory, "--search", "start")).stdout);
+  assert.equal(matches.matches[0].file, "main.ts");
+  await writeFile(join(root, "main.ts"), "export function start(){ return 2; }");
+  await assert.rejects(cli("freshness", directory, root), { code: 2, stdout: /"main\.ts"/ });
+  await assert.rejects(
+    cli(
+      "analyze",
+      root,
+      "--json",
+      directory,
+      "--out",
+      join(directory, "report.html"),
+      "--allow-addons",
+    ),
+    /must be outside/,
+  );
 });
 
 test("explore finds loop call sites with bounded source paths and caller-specific timing", async (t) => {
