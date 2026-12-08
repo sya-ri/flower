@@ -27,6 +27,18 @@ mise exec -- pnpm run build
 
 From the FLOWer checkout, run examples through `mise exec -- node dist/cli.js` in place of `flower`. Use absolute target and config paths when working from that checkout. For a pinned skill installation, build the CLI from the same FLOWer revision so the command options match the examples.
 
+In PowerShell, a shell function wrapping mise can consume the unquoted `--`. From the built FLOWer checkout, check that this command prints the FLOWer subcommands before running an analysis:
+
+```powershell
+mise exec '--' node dist/cli.js --help
+```
+
+If mise or a Node shim tries to install tools for an existing build, use the absolute path of an installed Node executable that meets the FLOWer checkout's `package.json` requirements. Use that executable in add-on command arrays too.
+
+```powershell
+& 'C:/path/to/node.exe' 'C:/path/to/flower/dist/cli.js' --help
+```
+
 Choose the language, framework, and protocol add-ons from the [available packages](references/addons.md#available-packages). Use the [configuration guide](references/addons.md#configure-analyzers) for source roots, compatible interpreters, add-on order, and command arrays. With separate executables, run language add-ons before framework overlays and `cloudflare` before `hono` for bound HTTP transports. The coordinator runs resolvers after analyzers. Only use trusted commands with `--allow-addons`.
 
 ```sh

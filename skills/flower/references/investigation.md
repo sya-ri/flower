@@ -13,9 +13,9 @@ flower investigate /path/to/results/report.json "node-id" --direction down --dep
 flower investigate /path/to/results/report.json "node-id" --direction up --depth 4
 ```
 
-Use an exact ID from `matches` in place of `node-id`. Search matches captured labels without regard to case and lists exact matches first. Check the file and service when labels repeat, such as for public and admin routes. Pass `nextOffset` as `--offset` for another page. Use `--target "destination-id"` to inspect the evidence between two known definitions. Use downstream traversal to find dependencies and upstream traversal to find captured callers affected by a change.
+Use an exact ID from `matches` in place of `node-id`. Search matches captured labels without regard to case and lists exact matches first. When routes share a label, compare their source files and entry points. Public and admin routes can also share a service ID. Pass `nextOffset` as `--offset` for another page. Use `--target "destination-id"` to inspect the evidence between two known definitions. Use downstream traversal to find dependencies and upstream traversal to find captured callers affected by a change.
 
-Read the definitions and the call sites along each relevant path. Check `truncation` before concluding that there is no link, and inspect source and configuration for unresolved or inferred links. For a navigation or redirect, inspect its handoff separately.
+Read the definitions and the call sites along each relevant path. If `targetReached` is false, check the selected direction, depth, `truncation`, and unresolved calls. If the graph stops at a platform boundary, search for the downstream handler and confirm its registration in source or configuration. Report that boundary as a source-verified connection. Inspect navigation and redirect handoffs separately.
 
 ## Find performance improvements
 
@@ -48,15 +48,21 @@ Check `routes.uncalled` for APIs with no request from a reached caller. Review i
 Start from a screen that fetches a large list and then filters, sorts, or makes a second request per row. Look for a missing server operation, a missing query parameter, or response fields that could remove a follow-up request.
 
 ```sh
-flower inspect snapshot.json
 flower inspect snapshot.json --search "ServerList" --path apps/web --limit 5
 flower investigate snapshot.json "screen-id" --target "api-id"
+flower inspect snapshot.json --node "api-id"
 flower inspect snapshot.json --contracts
 ```
 
-Use `dataProcessing` as a list of source locations with captured transformations. Select the front-end project and inspect the matching code to see whether it transforms fetched data or only formats it for display. Use the screen and API IDs from search or from the graph. If the API link is unresolved, check the client call, service address, and registered route in source.
+Use the screen and API IDs from search or from the graph. If the API link is unresolved, check the client call, service address, and registered route in source. To discover transformation sites, filter `inspect` output to the front-end project before reading it. For example, with `jq` available:
 
-Compare the requested inputs and current endpoint contract. `--contracts` compares input names where the selected add-ons capture both sides. Check `undeclaredInputs`, `uncertainInputs`, and requests without input evidence before drawing a conclusion. For a response change, read the response schema or handler alongside the fields the client consumes. The report provides request and dependency evidence for this review.
+```sh
+flower inspect snapshot.json | jq '[.dataProcessing[] | select(.file | startswith("apps/web/")) | {id, file, line, dataTransforms}][:10]'
+```
+
+Read those source locations to see whether the code transforms fetched data or formats it for display.
+
+Compare the requested inputs and current endpoint contract. Check `node.endpoint.inputs` in the route detail and the input evidence on its incoming request edges. `--contracts` compares those names when the endpoint has captured declarations and the caller supplies captured request evidence. An empty `endpoints` array means no input contracts were captured. If the endpoint is missing from `endpoints`, inspect the request construction and the route's validator or [OpenAPI contract](addons.md#api-contracts) directly. If it is present, check `undeclaredInputs`, `uncertainInputs`, and requests without input evidence. For a response change, read the response schema or handler alongside the fields the client consumes.
 
 For each candidate, record the current call sites, the processing or request the change would remove, and where authorization and pagination should apply. For example, propose a server-side category filter when the client filters rows across paginated results, or return a summary field when each row currently needs a detail request. Check other consumers before changing an existing contract.
 
@@ -69,7 +75,9 @@ flower inspect snapshot.json --condition ENABLE_EXPORT --path src --limit 10
 flower explore snapshot.json --condition ENABLE_EXPORT --path src --limit 10
 ```
 
-Compare the guard branches and their reached APIs, screens, operations, and stores in `inspect`. Use `explore` to focus on branches that reach communication or storage. Read the flag's definition and effective environment settings before deciding which branch runs in production.
+Compare the guard branches and their reached APIs, screens, operations, and stores in `inspect`. Use `explore` to focus on branches that reach communication or storage. Each lead shows one shortest path. Check the relevant edge kinds and source before identifying reads, writes, or deletion. On a snapshot with the `CLOUDFLARE_ENVIRONMENT` diagnostic, FLOWer used top-level settings without applying named Wrangler environment overrides. Read the flag's definition and effective environment settings before deciding which branch runs in production.
+
+For work scheduled by a guarded call, look up the scheduled handler independently with `inspect --search` and investigate it as a second entry point. For example, trace a Durable Object's call to set an alarm and then trace the object's `alarm` handler. Check the call and handler in source even if there is no captured graph path between them. Check configuration, timing, and already scheduled work before reporting the effects of disabling a flag.
 
 ## Check where shared code executes
 
@@ -115,7 +123,7 @@ The Web platform add-on records standard `AbortSignal.timeout`, timer delays, an
 
 SQL add-ons distinguish read sources and write destinations, quoted text, supported CTE scopes, and upserts, including `MERGE INTO target USING source`. They do not implement every SQL dialect. `databaseScope` separates source receivers; `databaseIdentityKnown: false` explicitly avoids claiming physical database identity. Equivalent sessions may remain separate resources.
 
-Cloudflare R2 operations require configured ownership plus runtime or selected generated-binding provenance. The latter remains inferred. Captured helper calls can retain a forwarded bucket when all supplied origins agree; reassigned or opaque inputs remain uncertain. Bucket identities are scoped by deployment root. Duplicate bindings and captured binding writes do not select an arbitrary resource. Named deployment environments require explicit selection. Multipart acquisition is a possible write; individual part operations are not reconstructed.
+Cloudflare R2 operations require configured ownership plus runtime or selected generated-binding provenance. The latter remains inferred. Captured helper calls can retain a forwarded bucket when all supplied origins agree; reassigned or opaque inputs remain uncertain. Bucket identities are scoped by deployment root. Duplicate bindings and captured binding writes do not select an arbitrary resource. Check named deployment environments independently when Wrangler applies overrides. Multipart acquisition is a possible write; individual part operations are not reconstructed.
 
 ## Freshness and reproduction
 

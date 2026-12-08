@@ -70,6 +70,8 @@ Set `addons[].maxResponseBytes` to raise the default 64 MiB response limit for l
 
 Select installed rules, declaration providers, and compiler libraries inside a single TypeScript adapter to share compiler programs and source analysis. Each repeatable `--rules`, `--declarations`, or `--libraries` argument selects a `module#export`. Use an absolute JavaScript filename or a filename relative to the analyzed workspace when package resolution is unavailable. To run from a checkout on Windows, invoke `node` and pass the absolute path of `addons/typescript/dist/cli.js` before those arguments.
 
+Use the exact name exported by the add-on's built `dist/index.js`. For a React and TanStack Router front end calling a Hono API on Cloudflare, common rule selections are `jsx/dist/index.js#jsxRules`, `react/dist/index.js#reactRules`, `tanstack/dist/index.js#tanstackRules`, `cloudflare/dist/index.js#cloudflareRules`, `hono/dist/index.js#honoRules`, and `fetch/dist/index.js#fetchRules`, each under the FLOWer checkout's `addons/` directory. Add `drizzle/dist/index.js#drizzleRules` when tracing into Drizzle. Include `.ts` and `.tsx` in the adapter's extensions and keep the shared workspace packages that the two applications import in scope.
+
 ```json
 {
   "addons": [
