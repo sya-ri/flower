@@ -273,6 +273,70 @@ export function neighbors(snapshot: Snapshot, id: string, side: "up" | "down") {
 }
 
 /**
+ * Find definitions by their displayed names and return only the fields needed to select an ID.
+ */
+export function searchNodes(
+  snapshot: Snapshot,
+  query: string,
+  {
+    path,
+    limit = 20,
+    offset = 0,
+  }: {
+    /** Workspace-relative file or directory prefix for matching definitions. */
+    path?: string;
+    /** Maximum number of matches in the response. */
+    limit?: number;
+    /** Number of ordered matches to skip. */
+    offset?: number;
+  } = {},
+) {
+  const text = query.trim().toLowerCase();
+  if (!text) throw new Error("Search text must be nonempty");
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+    throw new Error("Search limit must be an integer between 1 and 100");
+  if (!Number.isSafeInteger(offset) || offset < 0)
+    throw new Error("Search offset must be a nonnegative integer");
+  const normalized = path?.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
+  const prefix = normalized === "." ? undefined : normalized;
+  const ordered = snapshot.nodes
+    .filter(
+      (node) =>
+        (!prefix || node.file === prefix || node.file.startsWith(prefix + "/")) &&
+        node.label.toLowerCase().includes(text),
+    )
+    .sort(
+      (a, b) =>
+        Number(b.label.toLowerCase() === text) - Number(a.label.toLowerCase() === text) ||
+        a.file.localeCompare(b.file) ||
+        a.line - b.line ||
+        (a.column ?? 0) - (b.column ?? 0) ||
+        a.id.localeCompare(b.id),
+    );
+  const matches = ordered
+    .slice(offset, offset + limit)
+    .map(({ id, label, kind, file, line, column, projectId, serviceId }) => ({
+      id,
+      label,
+      kind,
+      file,
+      line,
+      column,
+      projectId,
+      serviceId,
+    }));
+  return {
+    format: "flower-node-search" as const,
+    version: 1 as const,
+    selection: { query, path: prefix, offset, limit },
+    revision: snapshot.provenance?.revision,
+    total: ordered.length,
+    nextOffset: offset + matches.length < ordered.length ? offset + matches.length : undefined,
+    matches,
+  };
+}
+
+/**
  * Return source evidence useful for refactoring without prescribing architecture.
  */
 export function inspect(snapshot: Snapshot) {

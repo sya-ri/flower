@@ -23,7 +23,7 @@ mise exec -- pnpm run examples --project langflow
 
 The generator fetches each pinned public revision into a temporary directory, reads its sources without executing the application, and writes the site under `.site`. Append a local checkout path to reuse it. The checkout must match the pinned commit and have a clean worktree. The Langflow example requires a complete checkout.
 
-The published Langflow report uses source annotations and the pinned typeshed declarations selected by the [Pages workflow](../.github/workflows/pages.yml). To reproduce its Python boundary classifications, use the same files and `--python-stub-root` arguments as the workflow. See [Python type evidence](../docs/addons.md#python-type-evidence) for how to specify import roots.
+The published Langflow report uses source annotations and the pinned typeshed declarations selected by the [Pages workflow](../.github/workflows/pages.yml). To reproduce its Python boundary classifications, use the same files and `--python-stub-root` arguments as the workflow. See [Python type evidence](../skills/flower/references/addons.md#python-type-evidence) for how to specify import roots.
 
 Each report is a standalone HTML file accompanied by upstream provenance and its MIT license. The FastAPI example also supplies `snapshot.json`, `inspect.json`, and a [report with source details](https://gh.s7a.dev/flower/examples/fastapi/details.html). The published Langflow report embeds source locations and the complete dependency graph.
 

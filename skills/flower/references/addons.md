@@ -1,8 +1,10 @@
 # Add-ons
 
-Optional `AnalysisFragment.inputs` reports root-relative input fingerprints. `nodeContexts` annotates existing definitions without duplicate IDs. Edges can supply `protocol`, `executes`, `executionContexts`, and `invocation`; boundary requests retain `invocation` after linking. A request that a Kotlin or Dart rule makes at a call, such as a Ktor client or `package:http` request, carries that call's `invocation`. See [investigation semantics](investigation.md). Add-ons supply language and framework evidence; the core follows only explicit source invocations.
-
 FLOWer's core has no language parsers, framework rules, package-marker heuristics, or default protocol resolvers. Add-ons contribute portable evidence through a versioned JSON protocol. Their implementation language is independent of the analyzed language.
+
+- [Available packages](#available-packages) lists what each bundled analyzer or resolver captures.
+- [Configure analyzers](#configure-analyzers) and [compose TypeScript rules](#compose-typescript-rules) show how to run them.
+- [Analyzer protocol](#analyzer-protocol) and [resolver protocol](#resolver-protocol) describe interfaces for add-on authors.
 
 ## Configure analyzers
 
@@ -271,6 +273,11 @@ Functions, methods, constructors, and accessors become nodes, and so do variable
 
 ## Available packages
 
+Choose the language packages for the selected source roots. Add framework or runtime rules for
+relationships the investigation needs and a resolver for each protocol it must link across services.
+The evidence column describes captured patterns. Inspect unresolved calls for patterns that need
+additional source, declarations, or configuration.
+
 | Package                 | Evidence                                                                                                                          |
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `typescript`            | TypeScript / JavaScript functions, methods, import references, function callbacks, syntax metrics, and package scopes             |
@@ -306,7 +313,9 @@ Functions, methods, constructors, and accessors become nodes, and so do variable
 | `web-platform`          | Optional compiler declarations and explicit standard API boundaries for Fetch values, streams, encoding, crypto, and cancellation |
 | `node`                  | Optional Node.js and Undici declarations, standard API boundaries, and typed request / response methods                           |
 | `npm-types`             | Selected installed dependency declarations, package versions, and typed method boundaries                                         |
-| `cloudflare`            | Caller-scoped service bindings, WorkerEntrypoint methods, and Durable Object stub calls                                           |
+| `better-auth`           | Better Auth middleware context and supported provider lookups through captured plugin configuration                               |
+| `milkdown`              | Milkdown schema extension and node-view callback inputs from selected dependency declarations                                     |
+| `cloudflare`            | Caller-owned service bindings, WorkerEntrypoint and Durable Object calls, and configured R2 bucket operations                     |
 | `drizzle`               | Drizzle schemas and resolved or inferred table references                                                                         |
 | `sql`                   | Table references in literal SQL passed to TypeScript query functions                                                              |
 | `sqldelight`            | SQLDelight generated query calls, labeled `.sq` statements, and their tables                                                      |
@@ -415,6 +424,8 @@ JavaScript private names, static methods, and reserved platform methods are excl
 Hono middleware aliases and `createMiddleware` bodies retain their handler dependencies. An opaque `app.fetch(request)` dispatch links to that app's possible routes with inferred confidence; it does not prove which route runs. Middleware supplied only by an uncaptured library remains an `external-route-handler` gap rather than being silently treated as resolved.
 
 ## Analyzer protocol
+
+Optional `AnalysisFragment.inputs` reports root-relative input fingerprints. `nodeContexts` annotates existing definitions without duplicate IDs. Edges can supply `protocol`, `executes`, `executionContexts`, and `invocation`; boundary requests retain `invocation` after linking. A request that a Kotlin or Dart rule makes at a call, such as a Ktor client or `package:http` request, carries that call's `invocation`. The core follows only explicit source invocations. See [investigation semantics](investigation.md).
 
 The executable receives a UTF-8 JSON object on stdin and writes one JSON object on stdout. Logs belong on stderr. Each process has a 120-second timeout and a 64 MiB response limit.
 
