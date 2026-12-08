@@ -1594,3 +1594,62 @@ test("Dart members kept for tests and private constructors that block instances 
   assert.ok(!unreferenced.includes("Util.inspect"));
   assert.ok(!unreferenced.includes("Util._"));
 });
+
+test("The recorder identifies files outside every package by their path below the recorded root", async (t) => {
+  const dart = "dart";
+  try {
+    execFileSync(dart, ["--version"], { stdio: "pipe" });
+  } catch {
+    t.skip("dart is not installed");
+    return;
+  }
+  const recorder = resolve("addons/dart/recorder");
+  execFileSync(dart, ["pub", "get"], { cwd: recorder, stdio: "pipe" });
+  const root = await sourceWorkspace({
+    "pubspec.yaml": "name: sample\nenvironment:\n  sdk: ^3.9.0\n",
+    "lib/greeting.dart": "String greet(String name) => 'Hello, $name';\n",
+    "test/greeting_test.dart": [
+      "import 'package:sample/greeting.dart';",
+      "String expected() => 'Hello, test';",
+      "void main() { print(greet('test') == expected()); }",
+    ].join("\n"),
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  execFileSync(dart, ["pub", "get"], { cwd: root, stdio: "pipe" });
+  const output = join(root, "evidence.json");
+  execFileSync(
+    dart,
+    [
+      "run",
+      "bin/record.dart",
+      "--root",
+      root,
+      "--out",
+      output,
+      "--include",
+      "lib",
+      "--include",
+      "test",
+    ],
+    { cwd: recorder, stdio: "pipe" },
+  );
+  const recorded = JSON.parse(await readFile(output, "utf8")) as DartEvidence;
+  // A test file has no package URI; its identity must not depend on where the project is checked out.
+  assert.deepEqual(
+    recorded.files.map((file) => [file.path, file.library]),
+    [
+      ["lib/greeting.dart", "package:sample/greeting.dart"],
+      ["test/greeting_test.dart", "test/greeting_test.dart"],
+    ],
+  );
+  assert.ok(recorded.declarations.some((item) => item.id === "test/greeting_test.dart#expected"));
+  const local = recorded.calls.find((call) => call.name === "expected")!;
+  assert.equal(local.target, "test/greeting_test.dart#expected");
+  assert.equal(local.library, "test/greeting_test.dart");
+  assert.equal(
+    recorded.calls.find((call) => call.name === "greet")?.target,
+    "package:sample/greeting.dart#greet",
+  );
+  const identities = JSON.stringify([recorded.files, recorded.declarations, recorded.classes]);
+  assert.ok(!identities.includes(root), "recorded identities contain the absolute root");
+});

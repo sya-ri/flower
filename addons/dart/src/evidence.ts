@@ -277,7 +277,8 @@ export interface DartCall extends DartSpan {
    */
   owner?: string;
   /**
-   * URI of the library declaring the target.
+   * URI of the library declaring the target, or its path below the recorded root when it has only a
+   * `file:` URI, as a test file outside every package does.
    */
   library?: string;
   /**
@@ -331,7 +332,7 @@ export interface DartEvidence {
      */
     sha256: string;
     /**
-     * Library URI of the file.
+     * Library URI of the file, or its path below the recorded root when it has only a `file:` URI.
      */
     library: string;
     /**

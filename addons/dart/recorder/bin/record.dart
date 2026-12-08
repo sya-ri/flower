@@ -142,6 +142,7 @@ Future<void> main(List<String> args) async {
     exit(64);
   }
   final base = Directory(root).absolute.path;
+  projectRoot = base;
   final included = [
     for (final path in includes.isEmpty ? ['.'] : includes)
       Directory('$base/$path').absolute.uri
@@ -205,7 +206,7 @@ class Recorder {
     files.add({
       'path': relative(path),
       'sha256': sha256.convert(File(path).readAsBytesSync()).toString(),
-      'library': result.libraryElement.uri.toString(),
+      'library': libraryId(result.libraryElement),
       if (generated(result.content)) 'generated': true,
     });
     final visitor = _Visitor(this, result);
@@ -241,6 +242,23 @@ class Recorder {
   };
 }
 
+/// Absolute project root that recorded paths are relative to, set once from `--root`.
+var projectRoot = '';
+
+/// The URI that identifies a library. A library outside every package, such as a test file, has
+/// only a `file:` URI, so it is identified by its path below the project root instead, which stays
+/// the same wherever the project is checked out.
+String libraryId(LibraryElement? library) {
+  final uri = library?.uri;
+  if (uri == null) return '';
+  if (uri.isScheme('file')) {
+    final path = uri.toFilePath();
+    if (path.startsWith('$projectRoot/'))
+      return path.substring(projectRoot.length + 1);
+  }
+  return uri.toString();
+}
+
 /// Identity of an element shared by its declaration and every call to it.
 String? identity(Element? element) {
   if (element == null) return null;
@@ -251,7 +269,7 @@ String? identity(Element? element) {
     final owner = identity(variable.enclosingElement);
     return '${current is SetterElement ? 'set' : 'get'}:${owner ?? ''}.${variable.name ?? ''}';
   }
-  final library = current.library?.uri.toString() ?? '';
+  final library = libraryId(current.library);
   final name = current.name ?? '';
   final enclosing = current.enclosingElement;
   final prefix = switch (current) {
@@ -930,7 +948,7 @@ class _Visitor extends GeneralizingAstVisitor<void> {
       'target': id,
       'name': target?.name ?? '',
       if (enclosing is InstanceElement) 'owner': identity(enclosing),
-      'library': target?.library?.uri.toString(),
+      'library': target?.library == null ? null : libraryId(target?.library),
       'kind': kind,
       'targetPath': location?.source.fullName,
       if (location != null &&
