@@ -2,6 +2,20 @@
 
 Use JSON for AI investigations and standalone HTML for human exploration. Definitions and relationship occurrences have separate source spans. No command executes the analyzed application.
 
+## Save and reuse split snapshots
+
+Use `--json report.json` for a single file or `--json .flower/snapshot` for a split directory. An existing directory, a new extensionless path, or a path with a trailing separator selects directory output. In that mode, supply `--out` only when you also need an HTML report.
+
+```sh
+flower analyze /path/to/source --config analysis-config.json --allow-addons --json .flower/snapshot
+flower freshness .flower/snapshot /path/to/source --config analysis-config.json
+flower investigate .flower/snapshot "node-id"
+flower convert snapshot.json --json .flower/snapshot
+flower convert .flower/snapshot --json snapshot.json
+```
+
+Use a dedicated directory and exclude it from source discovery when it lives inside the target workspace. The manifest maps source files to content-addressed parts. Updating the same directory reuses unchanged parts and removes parts that are no longer referenced. Compare the manifest entries to see which files' graph evidence or input fingerprints changed. A normal analysis still runs the selected analyzers across their configured inputs, so it can capture changes that affect callers in other files. Conversion and queries only read saved analysis.
+
 ## Trace a screen or API to storage
 
 Start here when investigating a known screen, endpoint, function, or store. Select [add-ons](addons.md#available-packages) for the source roots and the framework, transport, and storage relationships you want to follow. For example, use TypeScript, Hono, and Drizzle for an API implemented with those libraries.

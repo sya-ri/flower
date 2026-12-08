@@ -31,7 +31,15 @@ mise exec -- node dist/cli.js investigate /path/to/results/project.json node-id 
 mise exec -- node dist/cli.js freshness /path/to/results/project.json /path/to/project
 ```
 
-`analyze` writes HTML and JSON with the same base name. Use `--json` for a different JSON path. `render snapshot.json --out report.html` renders saved analysis.
+`analyze` writes HTML and JSON with the same base name by default. With `--json`, select a `.json` file or a directory for the snapshot. A split directory writes HTML only when `--out` is supplied. All query commands accept either representation.
+
+```sh
+flower analyze /path/to/project --config analysis-config.json --allow-addons --json .flower/snapshot
+flower inspect .flower/snapshot --search "GET /api/items"
+flower convert .flower/snapshot --json snapshot.json
+```
+
+Keep the manifest and file parts together. See [split snapshots](skills/flower/references/investigation.md#save-and-reuse-split-snapshots) for updating and comparing captures.
 
 Reports omit source bodies by default. `--details` embeds analyzed source in HTML and JSON. Reports work offline: hover to trace dependencies, click to pin a selection, and press Escape to clear it. Definitions and call sites are separate.
 
