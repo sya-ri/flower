@@ -12,7 +12,7 @@ import { createTypeScriptAdapter } from "../addons/typescript/src/index.ts";
 
 test("the add-on catalog lists each shipped package exactly once", async () => {
   const root = new URL("../", import.meta.url);
-  const catalog = await readFile(new URL("docs/addons.md", root), "utf8");
+  const catalog = await readFile(new URL("skills/flower/references/addons.md", root), "utf8");
   const documented = [...catalog.matchAll(/^\|\s*`([a-z][a-z-]*)`\s*\|/gm)].map((row) => row[1]);
   const packages = [];
   for await (const manifest of glob("addons/*/package.json", { cwd: root }))

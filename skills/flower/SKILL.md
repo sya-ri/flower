@@ -13,9 +13,21 @@ Use FLOWer to collect source evidence across screens, handlers, APIs, storage, a
 
 ## Prepare the snapshot
 
-Use an installed `flower` command, a checkout supplied by the caller, or `FLOWER_HOME`. A sibling checkout is usable after verifying its Git origin. For a linked worktree, find the original checkout through its absolute Git common directory first. Use the FLOWer checkout's `mise.toml` and its [setup instructions](https://github.com/sya-ri/flower#getting-started). From that checkout, use `node /path/to/flower/dist/cli.js` in place of `flower`. FLOWer is unpublished on npm.
+Use an installed `flower` command, a checkout supplied by the caller, or `FLOWER_HOME`. Verify the Git origin before executing a sibling checkout. From a linked worktree, locate the original checkout through the absolute Git common directory first.
 
-Choose the language, framework, and protocol add-ons from the [available packages](https://github.com/sya-ri/flower/blob/main/docs/addons.md#available-packages). Use the [configuration guide](https://github.com/sya-ri/flower/blob/main/docs/addons.md#configure-analyzers) for source roots, compatible interpreters, add-on order, and command arrays. With separate executables, run language add-ons before framework overlays and `cloudflare` before `hono` for bound HTTP transports. The coordinator runs resolvers after analyzers. Only use trusted commands with `--allow-addons`.
+The skill installation provides the instructions. If the CLI is unavailable, build it from the official checkout with Git and mise.
+
+```sh
+git clone https://github.com/sya-ri/flower.git /path/to/flower
+cd /path/to/flower
+mise trust
+mise exec -- pnpm install --frozen-lockfile --ignore-scripts
+mise exec -- pnpm run build
+```
+
+From the FLOWer checkout, run examples through `mise exec -- node dist/cli.js` in place of `flower`. Use absolute target and config paths when working from that checkout. For a pinned skill installation, build the CLI from the same FLOWer revision so the command options match the examples.
+
+Choose the language, framework, and protocol add-ons from the [available packages](references/addons.md#available-packages). Use the [configuration guide](references/addons.md#configure-analyzers) for source roots, compatible interpreters, add-on order, and command arrays. With separate executables, run language add-ons before framework overlays and `cloudflare` before `hono` for bound HTTP transports. The coordinator runs resolvers after analyzers. Only use trusted commands with `--allow-addons`.
 
 ```sh
 flower analyze /path/to/project --config /path/to/analysis-config.json --allow-addons --out /path/to/results/report.html
@@ -25,18 +37,16 @@ Keep artifacts outside the source checkout. Use the same source revision and con
 
 ## Choose a workflow
 
-Use the [investigation workflows](https://github.com/sya-ri/flower/blob/main/docs/investigation.md) for command examples and output fields.
-
-- **Trace dependencies.** To find what a screen or API reads or writes, find its ID with `inspect --search`, then run `investigate` downstream. Use upstream traversal for callers, or `--target` to narrow the result to a known destination. Check IDs against the source file and service when labels repeat.
-- **Find unused code, classes, and APIs.** Start with `inspect --reachability` and `inspect --unresolved`. Check a class's constructors, members, and registrations in source. For an uncalled route, verify outside callers such as webhooks or public clients. Treat these findings as removal candidates.
-- **Find performance improvements.** To find requests or storage calls repeated inside a job, run `explore --path src/jobs --branch loop`. Pass a lead's `seed` to `investigate`. Check the actual call count, wait behavior, and runtime measurements before proposing batching, concurrency changes, or caching.
-- **Find API improvements from front-end processing.** Start with `inspect` and its `dataProcessing` entries, then trace a screen to the APIs it uses. Check current inputs with `inspect --contracts` where captured and read the response schema alongside the client code. Look for a missing API operation, a query parameter that moves filtering or sorting to the server, or a response field that could replace a follow-up request.
-- **Trace the effects of a feature flag.** Use `inspect --condition` to compare the calls and destinations each branch reaches. Use `explore --condition` to focus on communication and storage. Check the flag's effective value in the target environment.
-- **Check where shared code executes.** Search for a helper, inspect its `executionContexts`, and investigate its callers upstream. Confirm the browser or server entry points that support each context. A missing context remains unknown.
+- [Trace dependencies](references/investigation.md#trace-a-screen-or-api-to-storage) from a known screen, API, or symbol to its callers or storage.
+- [Find unused code, classes, and APIs](references/investigation.md#find-unused-code-classes-and-api-candidates) and verify possible callers before proposing removal.
+- [Find performance improvements](references/investigation.md#find-performance-improvements) by tracing repeated network or storage operations to their source.
+- [Find API improvements from front-end processing](references/investigation.md#find-api-improvements-from-front-end-processing), such as operations, request parameters, or response fields.
+- [Trace the effects of a feature flag](references/investigation.md#trace-the-effects-of-a-feature-flag) through its branches to the calls they affect.
+- [Check where shared code executes](references/investigation.md#check-where-shared-code-executes) using captured browser and server evidence.
 
 ## Verify the evidence
 
-Check `freshness`, `truncation`, `diagnostics`, and `unresolved` before making absence claims. Use a bounded `investigate` result before requesting a full trace. `coverage` is file coverage. Deployment reachability, execution order, cancellation, and physical database identity need independent evidence. Inspect navigation handoffs separately from dependencies.
+Check `freshness`, `truncation`, `diagnostics`, and `unresolved` before making absence claims. Use a bounded `investigate` result before requesting a full trace. `coverage` is file coverage. Deployment reachability, execution order, cancellation, and physical database identity need independent evidence. Inspect navigation handoffs separately from dependencies. See [graph evidence and architectural lanes](references/architecture.md) for interpretation.
 
 Verify important links at both the definition and the call site. Preserve each edge's source span, `evidence`, and `confidence`. For a shared React callback, trace `callbackBinding: true` nodes with the selected `callOwnerId` to recover the caller's value. Keep inferred, opaque, or missing boundaries visible in the result.
 

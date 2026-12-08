@@ -32,7 +32,7 @@ const help = `FLOWer
   flower investigate <snapshot.json> <node-id> [--target node-id] [--direction up|down|both]
                      [--depth 4] [--max-nodes 80] [--max-edges 160] [--details] [--root path]
 
-Analyzers and protocol resolvers are optional add-ons; see docs/addons.md.
+Analyzers and protocol resolvers are optional add-ons. See skills/flower/references/addons.md.
 --details embeds analyzed source. Default reports and JSON contain locations only.
 Use --in-loop for branch loop and --awaited for completion awaited.
 `;

@@ -2,9 +2,9 @@
 
 FLOWer combines flow and flower. It follows source-backed dependencies from screens, events, and commands through implementations, APIs, storage, and external systems.
 
-The core handles a common graph, source inputs, executable add-ons, traversal, and output. Languages, frameworks, runtimes, and protocol resolution belong in optional [add-ons](docs/addons.md). AI agents use JSON; developers explore standalone HTML reports.
+The core handles a common graph, source inputs, executable add-ons, traversal, and output. Languages, frameworks, runtimes, and protocol resolution belong in optional [add-ons](skills/flower/references/addons.md). AI agents use JSON; developers explore standalone HTML reports.
 
-See [investigation workflows](docs/investigation.md) to trace dependencies, assess unused code and APIs, find performance and API improvements, trace feature flags, and check where shared code executes.
+See [investigation workflows](skills/flower/references/investigation.md) to trace dependencies, assess unused code and APIs, find performance and API improvements, trace feature flags, and check where shared code executes.
 
 ## Getting started
 
@@ -18,7 +18,7 @@ mise exec -- pnpm run check
 mise exec -- pnpm test
 ```
 
-Choose the add-ons for the target and create a [configuration](docs/addons.md). The core does not select language analyzers automatically.
+Choose the add-ons for the target and create a [configuration](skills/flower/references/addons.md#configure-analyzers). The core does not select language analyzers automatically.
 
 ```sh
 mise exec -- node dist/cli.js analyze /path/to/project --config /path/to/analysis-config.json --allow-addons --out /path/to/results/project.html
@@ -41,13 +41,17 @@ The [public examples](https://gh.s7a.dev/flower/examples/) analyze the Full Stac
 
 Private project reports use a separate, access-controlled deployment. Keep their artifacts outside this repository and enable authentication before uploading them.
 
-The [FLOWer skill](skills/flower/SKILL.md) explains add-on selection, JSON queries, confidence, and using source evidence for refactoring proposals. Copy its directory to the skill location supported by your agent.
+The [FLOWer skill](skills/flower/SKILL.md) provides setup and bundles the configuration guide, graph reference, and worked investigations. Install it from the target Git repository with GitHub CLI.
+
+```sh
+gh skill install sya-ri/flower flower --agent codex --scope project
+```
 
 ## Projects and services
 
 Configure source ownership and deployment boundaries separately in `flower.config.json`. An add-on may provide discovery hints for its ecosystem; explicit configuration takes precedence. The core does not recognize package manifests, source languages, or framework conventions.
 
-Relationships are static dependency candidates. Each retains its source location and extraction rule. Unresolved destinations remain visible. See [Architecture](docs/architecture.md) for the graph contract and interpretation.
+Relationships are static dependency candidates. Each retains its source location and extraction rule. Unresolved destinations remain visible. See [Architecture](skills/flower/references/architecture.md) for the graph contract and interpretation.
 
 ## Development and distribution
 
