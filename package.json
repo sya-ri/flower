@@ -34,13 +34,14 @@
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "lint": "oxlint --deny-warnings",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node node_modules/@typescript/native/bin/tsc --noEmit",
     "logo": "node scripts/render-logo.ts",
     "examples": "node scripts/examples.ts"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
     "@types/node": "26.6.12",
+    "@typescript/native": "npm:typescript@7.1.2",
     "cytoscape": "3.35.1",
     "eslint-plugin-jsdoc": "65.11.0",
     "oxfmt": "0.85.0",

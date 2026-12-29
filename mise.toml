@@ -1,8 +1,8 @@
 [tools]
 # Builds the Kotlin compiler plugin; match the Kotlin version of the analyzed project.
-java = "25"
-kotlin = "2.4.21"
+java = "27"
+kotlin = "2.5.0"
 node = "26.15.1"
 "npm:cf" = "1.4.0"
 pnpm = "12.31.0"
-python = "3.14.10"
+python = "3.15.3"
