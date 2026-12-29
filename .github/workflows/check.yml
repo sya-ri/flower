@@ -16,7 +16,7 @@ jobs:
       - uses: jdx/mise-action@v5.8.0
         with:
           cache: false
-          install_args: node pnpm python
+          install_args: java kotlin node pnpm python
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm run check
       - run: pnpm test
