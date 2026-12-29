@@ -30,10 +30,10 @@ jobs:
       contents: read
       pages: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@v5.8.0
         with:
           cache: false
           install_args: node pnpm python
@@ -42,7 +42,7 @@ jobs:
       - run: pnpm run build
       - run: pnpm run examples --details
       - name: Check out pinned Python stubs for the Langflow report
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@v7.0.1
         with:
           repository: python/typeshed
           ref: 97419522cfa9b41ff97ed7c12fb698eedbafe26e
@@ -67,8 +67,8 @@ jobs:
           --python-stub-root output/typeshed/stdlib
           --python-stub-root output/typeshed/stubs/PyYAML
           --python-stub-root output/typeshed/stubs/toml
-      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
-      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+      - uses: actions/configure-pages@v6.0.0
+      - uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: .site
 
@@ -85,4 +85,4 @@ jobs:
     steps:
       - name: Deploy public examples
         id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+        uses: actions/deploy-pages@v5.0.1
