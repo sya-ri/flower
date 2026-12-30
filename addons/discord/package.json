@@ -22,6 +22,6 @@
     "@flower-code-analysis/npm-types": "workspace:*",
     "@flower-code-analysis/typescript": "workspace:*",
     "flower-code-analysis": "workspace:*",
-    "typescript": "6.0.3"
+    "typescript": "7.1.2"
   }
 }
