@@ -666,15 +666,13 @@ function environmentOrigin(
   const imported = c.imported(receiver);
   const declaration = c.declaration(receiver);
   const provider = declaration && c.declarationProvider(declaration);
-  if (
-    !(
-      (imported?.module === "node:process" && ["default", "*"].includes(imported.name)) ||
-      (provider?.standard &&
-        provider.name === "@types/node" &&
-        ts.isIdentifier(receiver) &&
-        receiver.text === "process")
-    )
-  )
+  if (!(
+    (imported?.module === "node:process" && ["default", "*"].includes(imported.name)) ||
+    (provider?.standard &&
+      provider.name === "@types/node" &&
+      ts.isIdentifier(receiver) &&
+      receiver.text === "process")
+  ))
     return;
   const location = c.location(value);
   return `The request URL can use the Node.js environment read at ${location.file}:${location.line}:${location.column}.`;

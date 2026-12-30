@@ -128,13 +128,11 @@ export function milkdownRules(c: TypeScriptContext): TypeScriptRule {
             const schema = presetSchema(node);
             for (const value of c.values(node.arguments[1]) ?? []) {
               const declaration = value.node;
-              if (
-                !(
-                  ts.isArrowFunction(declaration) ||
-                  ts.isFunctionExpression(declaration) ||
-                  ts.isFunctionDeclaration(declaration)
-                )
-              )
+              if (!(
+                ts.isArrowFunction(declaration) ||
+                ts.isFunctionExpression(declaration) ||
+                ts.isFunctionDeclaration(declaration)
+              ))
                 continue;
               for (const returned of completeFactoryReturns(declaration) ?? []) {
                 inputs.register(returned, 2, { module, exported, members: [""], providers });

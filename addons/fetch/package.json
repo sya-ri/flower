@@ -24,6 +24,6 @@
   "dependencies": {
     "@flower-code-analysis/typescript": "workspace:*",
     "flower-code-analysis": "workspace:*",
-    "typescript": "5.9.3"
+    "typescript": "6.0.3"
   }
 }

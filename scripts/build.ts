@@ -3,6 +3,20 @@ import { copyFile, readdir, readFile, mkdir } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 
 /**
+ * Emit declarations with the TypeScript 7 CLI. The analyzers and ESLint use the TypeScript 6 Compiler API.
+ */
+function emitDeclarations(project: string) {
+  execFileSync(
+    process.execPath,
+    ["node_modules/@typescript/native/bin/tsc", "--project", project],
+    {
+      stdio: "inherit",
+      windowsHide: true,
+    },
+  );
+}
+
+/**
  * Embed coordinator identity independently of the source project being analyzed.
  */
 const buildInfo = {
@@ -41,11 +55,7 @@ await build({
 await copyFile("src/viewer/style.css", "dist/assets/viewer.css");
 
 // Generate the public type declarations for the core API.
-execFileSync(
-  process.execPath,
-  ["node_modules/typescript/bin/tsc", "--project", "tsconfig.build.json"],
-  { stdio: "inherit", windowsHide: true },
-);
+emitDeclarations("tsconfig.build.json");
 
 // Build add-ons in dependency order without teaching the core about their identities.
 /**
@@ -95,11 +105,7 @@ while (pending.size) {
       .map((entry) => entry.name))
       if (!file.endsWith(".ts"))
         await copyFile(directory + "/src/" + file, directory + "/dist/" + file);
-    execFileSync(
-      process.execPath,
-      ["node_modules/typescript/bin/tsc", "--project", directory + "/tsconfig.json"],
-      { stdio: "inherit", windowsHide: true },
-    );
+    emitDeclarations(directory + "/tsconfig.json");
     built.add(name);
     pending.delete(name);
   }

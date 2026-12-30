@@ -1003,11 +1003,10 @@ export function reactProps(
       if (c.target(node.expression) || !inputValue(node.expression)) return false;
       // A method of a built-in object, such as `items.map`, is not a supplied value even when the
       // receiver is, so its callback arguments stay calls of the caller.
-      if (
-        ts.isPropertyAccessExpression(node.expression) &&
-        c.declaration(node.expression)?.getSourceFile().hasNoDefaultLib
-      )
-        return false;
+      if (ts.isPropertyAccessExpression(node.expression)) {
+        const method = c.declaration(node.expression);
+        if (method && c.declarationProvider(method)?.standard) return false;
+      }
       if (!this.connect(node, node.expression, "react-prop-callback")) return false;
       for (const argument of node.arguments) {
         const target = c.target(argument);

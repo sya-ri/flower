@@ -210,6 +210,9 @@ function Pay() {
   window.location.replace("https://pay.example.com/start");
   window.location.href = nextUrl();
   location.href = "/elsewhere";
+  interface Location { href: string }
+  const draft: Location = { href: "" };
+  draft.href = "/jp/en/orders";
   return null;
 }
 export function App() {

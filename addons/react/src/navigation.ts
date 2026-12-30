@@ -462,7 +462,11 @@ export function locationPaths(c: TypeScriptContext) {
   function documentLocation(node: ts.Expression): boolean {
     const symbol = c.type(node)?.getSymbol();
     const declared = symbol?.declarations?.[0];
-    return symbol?.name === "Location" && !!declared?.getSourceFile().hasNoDefaultLib;
+    return (
+      symbol?.name === "Location" &&
+      !!declared &&
+      c.declarationProvider(declared)?.standard === true
+    );
   }
 
   return { api, attribute, property, text, paths, suppliers, documentLocation };
