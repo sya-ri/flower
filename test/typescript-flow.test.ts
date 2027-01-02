@@ -77,6 +77,55 @@ test("captured object assignments retain lifecycle callbacks and opaque override
   }
 });
 
+test("an unknown initializer or write stops resolution before later assignments", async (t) => {
+  const root = await sourceWorkspace({
+    "main.ts": `
+      function save() {}
+      function replace() {}
+      function skipped() {}
+      export function run(input: () => void, flag: boolean) {
+        const initial = { save: input };
+        const changed = { save };
+        const known = { save };
+        if (flag) {
+          initial.save = skipped;
+          changed.save = input;
+          known.save = replace;
+        } else {
+          changed.save = skipped;
+        }
+        initial.save();
+        changed.save();
+        known.save();
+      }
+    `,
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const visited = new Set<string>();
+  const adapter = createTypeScriptAdapter([
+    () => ({
+      id: "observe-values",
+      /**
+       * Observe which writes the solver visits without supplying values or timing the traversal.
+       */
+      resolveValue(node) {
+        visited.add(node.getText());
+        return undefined;
+      },
+    }),
+  ]);
+  const snapshot = await analyze(root, { adapters: [adapter] });
+  const calls = snapshot.edges.filter((edge) => edge.kind === "call");
+  const targets = snapshot.nodes.filter((node) => calls.some((edge) => edge.to === node.id));
+  assert.deepEqual(targets.map((node) => node.label).sort(), ["replace", "save"]);
+  assert.deepEqual(snapshot.unresolved.map((item) => item.expression).sort(), [
+    "changed.save",
+    "initial.save",
+  ]);
+  assert.ok(visited.has("replace"));
+  assert.ok(!visited.has("skipped"));
+});
+
 test("runtime discriminants select source alternatives while unknown objects retain their gaps", async (t) => {
   const root = await sourceWorkspace({
     "main.ts": `function save(){}function choice(flag){return flag?{status:'ready',save}:{status:'idle'}}function invoke(input){input.save()}export function selected(flag){const value=choice(flag);if(value.status==='ready')invoke(value)}export function early(flag){const value=choice(flag);if(value.status!=='ready'||!flag)return;value.save()}export function unknown(input){const value=input;if(value.status==='ready')value.save()}export function unrelated(flag,other){const value=choice(flag);if(other.status==='ready')value.save()}export function unguarded(flag){const value=choice(flag);value.save()}export function gated(flag:boolean){const callback=flag&&save;const output=callback?callback():undefined;return output}function required(callback=save){callback()}export function defaults(flag:boolean){required(flag&&save)}`,

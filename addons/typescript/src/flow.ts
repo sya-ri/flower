@@ -1054,13 +1054,15 @@ export function sourceValues(
               (value) => !(value.absent && (value.absentPath ?? 0) === path.length),
             )
           : narrowedValues;
-      if (!assigned.length) return initial;
-      const later = assigned.map(
-        (write) => write.value && resolve(write.value, write.path, visited, awaited),
-      );
-      return initial && later.every((value) => value !== undefined)
-        ? [...initial, ...later.flatMap((value) => value!)]
-        : undefined;
+      // One unknown producer makes the whole result unknown. Avoid exploring sibling cycles.
+      if (!initial || !assigned.length) return initial;
+      const values = [...initial];
+      for (const write of assigned) {
+        const later = write.value && resolve(write.value, write.path, visited, awaited);
+        if (!later) return;
+        for (const value of later) values.push(value);
+      }
+      return values;
     }
     if (binding && ts.isParameter(binding)) return parameter(binding, path, visited);
     // Destructuring reads every pattern level, so a value missing above the binding throws first.
